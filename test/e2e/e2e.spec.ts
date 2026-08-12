@@ -47,6 +47,9 @@ test.beforeAll(async () => {
     env: { ...process.env, NODE_ENV: 'development' },
   })
   page = await electronApp.firstWindow()
+  await page.locator('.titlebar').waitFor()
+  // Visual baseline: the approved v4 default state (sidebar collapsed).
+  await page.screenshot({ path: 'test/screenshots/default.png' })
 
   const mainWin: JSHandle<BrowserWindow> = await electronApp.browserWindow(page)
   await mainWin.evaluate(async (win) => {
@@ -72,14 +75,59 @@ test.afterAll(async () => {
 
 test.describe('[Alizarin] e2e smoke', () => {
   test('window title is Alizarin', async () => {
-    const title = await page.title()
-    expect(title).toBe('Alizarin')
+    expect(await page.title()).toBe('Alizarin')
   })
 
-  test('cleaned shell loads without template demo UI', async () => {
-    const h1 = await page.$('h1')
-    const text = await h1?.textContent()
-    expect(text).toBe('Alizarin')
+  test('application shell renders with no prototype-only UI', async () => {
+    expect(await page.locator('.titlebar').count()).toBe(1)
+    expect(await page.locator('.editor-pane').count()).toBe(1)
+    // Empty-state placeholder (no sample article shipped).
+    expect(await page.locator('h1').textContent()).toBe('Alizarin')
+    // The prototype-only review dock must never ship.
+    const bodyText = await page.evaluate(() => document.body.textContent || '')
+    expect(bodyText).not.toContain('PROTOTYPE ONLY')
+  })
+})
+
+test.describe('[Alizarin] Phase 2 - application shell', () => {
+  test('sidebar is collapsed by default', async () => {
+    const state = await page.locator('.shell').getAttribute('data-sidebar')
+    expect(state).toBe('closed')
+  })
+
+  test('sidebar toggle expands then collapses the sidebar', async () => {
+    const toggle = page.locator('[aria-label="Toggle sidebar"]')
+    await toggle.click()
+    expect(await page.locator('.shell').getAttribute('data-sidebar')).toBe('open')
+    await toggle.click()
+    expect(await page.locator('.shell').getAttribute('data-sidebar')).toBe('closed')
+  })
+
+  test('Cmd/Ctrl+Shift+L toggles the sidebar', async () => {
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+    await page.keyboard.press(`${mod}+Shift+L`)
+    expect(await page.locator('.shell').getAttribute('data-sidebar')).toBe('open')
+    await page.keyboard.press(`${mod}+Shift+L`)
+    expect(await page.locator('.shell').getAttribute('data-sidebar')).toBe('closed')
+  })
+
+  test('overflow menu lists Source Mode, Toggle Sidebar, Settings entry points', async () => {
+    await page.locator('[aria-label="More"]').click()
+    const menuText = (await page.locator('.menu').textContent()) || ''
+    expect(menuText).toContain('Source Mode')
+    expect(menuText).toContain('Toggle Sidebar')
+    expect(menuText).toContain('Settings')
+    await page.keyboard.press('Escape')
+    expect(await page.locator('.menu').count()).toBe(0)
+  })
+
+  test('sidebar Files/Outline tabs switch views', async () => {
+    await page.locator('[aria-label="Toggle sidebar"]').click()
+    const tabs = page.getByRole('tab')
+    await tabs.nth(1).click() // Outline
+    await expect(page.locator('.sidebar-empty-text')).toContainText('No document open')
+    await tabs.nth(0).click() // Files
+    await expect(page.locator('.sidebar-empty-text')).toContainText('No folder open')
   })
 })
 
