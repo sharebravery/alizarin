@@ -111,12 +111,13 @@ test.describe('[Alizarin] Phase 2 - application shell', () => {
     expect(await page.locator('.shell').getAttribute('data-sidebar')).toBe('closed')
   })
 
-  test('overflow menu lists Source Mode, Toggle Sidebar, Settings entry points', async () => {
+  test('overflow menu shows Toggle Sidebar only (Source Mode / Settings hidden until implemented)', async () => {
     await page.locator('[aria-label="More"]').click()
     const menuText = (await page.locator('.menu').textContent()) || ''
-    expect(menuText).toContain('Source Mode')
     expect(menuText).toContain('Toggle Sidebar')
-    expect(menuText).toContain('Settings')
+    // Source Mode (Phase 7) and Settings (Phase 8) are not shown until implemented.
+    expect(menuText).not.toContain('Source Mode')
+    expect(menuText).not.toContain('Settings')
     await page.keyboard.press('Escape')
     expect(await page.locator('.menu').count()).toBe(0)
   })
