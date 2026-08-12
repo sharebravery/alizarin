@@ -1,24 +1,24 @@
-import { ipcRenderer, contextBridge } from 'electron'
+import { contextBridge, ipcRenderer } from 'electron'
+import type { DesktopAPI, PlatformInfo } from '../../src/shared/desktop-api'
+import { DESKTOP_APP_GET_PLATFORM } from '../shared/channels'
 
-// --------- Expose some API to the Renderer process ---------
-// NOTE: This generic `ipcRenderer` surface is the template default retained
-// for Phase 0. Phase 1 replaces it with the narrow, typed `window.desktop`
-// bridge and removes generic channel invocation from the renderer.
-contextBridge.exposeInMainWorld('ipcRenderer', {
-  on(...args: Parameters<typeof ipcRenderer.on>) {
-    const [channel, listener] = args
-    return ipcRenderer.on(channel, (event, ...args) => listener(event, ...args))
+// Phase 1: narrow, typed `window.desktop` bridge.
+//
+// The renderer must NOT use `ipcRenderer` or arbitrary channel names. It only
+// sees the `DesktopAPI` contract. IPC channel names live in
+// `electron/shared/channels.ts` and are never accepted from the renderer.
+//
+// This preload runs under `sandbox: true` + `contextIsolation: true`, so it may
+// only use the `electron` module's contextBridge / ipcRenderer APIs (no Node.js
+// APIs are available in a sandboxed preload).
+
+const api: DesktopAPI = {
+  app: {
+    // Non-destructive smoke capability: delegates to the main process via a
+    // private, named IPC channel. Performs no file or system mutation.
+    getPlatform: (): Promise<PlatformInfo> =>
+      ipcRenderer.invoke(DESKTOP_APP_GET_PLATFORM) as Promise<PlatformInfo>,
   },
-  off(...args: Parameters<typeof ipcRenderer.off>) {
-    const [channel, ...omit] = args
-    return ipcRenderer.off(channel, ...omit)
-  },
-  send(...args: Parameters<typeof ipcRenderer.send>) {
-    const [channel, ...omit] = args
-    return ipcRenderer.send(channel, ...omit)
-  },
-  invoke(...args: Parameters<typeof ipcRenderer.invoke>) {
-    const [channel, ...omit] = args
-    return ipcRenderer.invoke(channel, ...omit)
-  },
-})
+}
+
+contextBridge.exposeInMainWorld('desktop', api)

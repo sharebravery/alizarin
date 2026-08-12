@@ -40,7 +40,9 @@ test.beforeAll(async () => {
   await startXvfbOnLinux()
 
   electronApp = await electron.launch({
-    args: ['.', '--no-sandbox'],
+    // No --no-sandbox: the app must boot under the Phase 1 security posture
+    // (sandbox: true). Linux CI gets a display via Xvfb above.
+    args: ['.'],
     cwd: root,
     env: { ...process.env, NODE_ENV: 'development' },
   })
@@ -78,5 +80,39 @@ test.describe('[Alizarin] e2e smoke', () => {
     const h1 = await page.$('h1')
     const text = await h1?.textContent()
     expect(text).toBe('Alizarin')
+  })
+})
+
+test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
+  test('window.desktop is exposed as an object', async () => {
+    const type = await page.evaluate(() => typeof (window as any).desktop)
+    expect(type).toBe('object')
+  })
+
+  test('generic window.ipcRenderer is not exposed to the renderer', async () => {
+    const type = await page.evaluate(() => typeof (window as any).ipcRenderer)
+    expect(type).toBe('undefined')
+  })
+
+  test('renderer has no Node.js require (nodeIntegration false + sandbox)', async () => {
+    const type = await page.evaluate(() => typeof (window as any).require)
+    expect(type).toBe('undefined')
+  })
+
+  test('app.getPlatform() reaches main and returns platform metadata', async () => {
+    const info = await page.evaluate(() =>
+      (window as any).desktop.app.getPlatform(),
+    )
+    expect(info).toBeTruthy()
+    expect(info.platform).toBe('darwin')
+    expect(typeof info.arch).toBe('string')
+    expect(typeof info.electron).toBe('string')
+    expect(typeof info.appVersion).toBe('string')
+  })
+
+  test('window.desktop exposes no generic invoke(channel) escape hatch', async () => {
+    const desktop = await page.evaluate(() => (window as any).desktop)
+    expect(desktop.invoke).toBeUndefined()
+    expect(desktop.files).toBeUndefined() // files.* arrive in Phase 4
   })
 })
