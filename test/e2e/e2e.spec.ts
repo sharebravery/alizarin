@@ -104,7 +104,7 @@ test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
       (window as any).desktop.app.getPlatform(),
     )
     expect(info).toBeTruthy()
-    expect(info.platform).toBe('darwin')
+    expect(info.platform).toBe(process.platform)
     expect(typeof info.arch).toBe('string')
     expect(typeof info.electron).toBe('string')
     expect(typeof info.appVersion).toBe('string')
