@@ -1,8 +1,10 @@
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, shell, ipcMain } from 'electron'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import os from 'node:os'
 import { update } from './update'
+import { DESKTOP_APP_GET_PLATFORM } from '../shared/channels'
+import type { PlatformInfo, DesktopPlatform } from '../../src/shared/desktop-api'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -46,9 +48,17 @@ async function createWindow() {
     title: 'Alizarin',
     webPreferences: {
       preload,
-      // Security posture (sandbox / contextIsolation / nodeIntegration) is
-      // intentionally left at Electron defaults for Phase 0. Phase 1 freezes
-      // the secure boundary and introduces the typed `window.desktop` API.
+      // Frozen security posture (Phase 1 of docs/IMPLEMENTATION_PLAN.md):
+      //   sandbox: true          -> renderer + preload run in the Chromium
+      //                             sandbox; no Node.js APIs reachable from the
+      //                             renderer.
+      //   contextIsolation: true -> preload context is isolated from the page,
+      //                             so only `window.desktop` (exposed via
+      //                             contextBridge) crosses the boundary.
+      //   nodeIntegration: false -> the page has no require/process/global.
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
     },
   })
 
@@ -70,6 +80,16 @@ async function createWindow() {
   // wired in Phase 10).
   update(win)
 }
+
+// Typed IPC: the only non-destructive smoke capability exposed in Phase 1.
+// Returns host platform metadata, proving Renderer -> Preload -> Main works.
+// File capabilities (files.*) arrive in Phase 4.
+ipcMain.handle(DESKTOP_APP_GET_PLATFORM, (): PlatformInfo => ({
+  platform: process.platform as DesktopPlatform,
+  arch: process.arch,
+  electron: process.versions.electron,
+  appVersion: app.getVersion(),
+}))
 
 app.whenReady().then(createWindow)
 

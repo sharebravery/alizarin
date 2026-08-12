@@ -11,6 +11,31 @@ const external = Object.keys(
   'dependencies' in pkg ? (pkg.dependencies as Record<string, string>) : {},
 )
 
+// Dev-only CSP relaxation. Vite dev server + React Fast Refresh inject inline
+// scripts, and HMR needs a localhost websocket. Production uses the strict
+// policy baked into index.html (no 'unsafe-inline'); the plugin below only
+// rewrites the CSP <meta> during `vite dev` / `pnpm dev`.
+const DEV_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+  "connect-src 'self' ws://localhost:* wss://localhost:* http://localhost:*; " +
+  "img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'"
+
+// Rewrites the Content-Security-Policy <meta> in index.html for dev mode.
+// No-op in production builds, so the strict policy from index.html ships.
+function alizarinCspPlugin(isDev: boolean) {
+  return {
+    name: 'alizarin-csp',
+    transformIndexHtml(html: string) {
+      if (!isDev) return html
+      const meta = `<meta http-equiv="Content-Security-Policy" content="${DEV_CSP}" />`
+      return html.replace(
+        /<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/i,
+        meta,
+      )
+    },
+  }
+}
+
 // https://vitejs.dev/config/
 export default defineConfig(({ command }) => {
   rmSync('dist-electron', { recursive: true, force: true })
@@ -28,6 +53,7 @@ export default defineConfig(({ command }) => {
     plugins: [
       react(),
       tailwindcss(),
+      alizarinCspPlugin(isServe),
       electronSimple({
         main: {
           input: 'electron/main/index.ts',

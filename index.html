@@ -3,7 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline';" />
+    <!--
+      Production Content-Security-Policy (strict; inline script execution is
+      blocked). The `alizarin-csp` Vite plugin (vite.config.ts) rewrites this
+      <meta> to a dev-friendly policy during `pnpm dev` so Vite HMR / React Fast
+      Refresh can inject inline scripts and open the HMR websocket. The strict
+      policy below is what ships in the packaged application.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'" />
     <title>Alizarin</title>
   </head>
   <body>
