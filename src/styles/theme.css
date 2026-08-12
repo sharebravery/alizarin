@@ -1,0 +1,39 @@
+/*
+ * Alizarin theme contract - semantic CSS variables.
+ * Binding visual source: designs/alizarin/tokens.md (v4) + ARCHITECTURE §13.
+ *
+ * Pure is the default theme. Paper and Dark (Phase 8) override these tokens
+ * via [data-theme="paper"] / [data-theme="dark"] rather than forking components.
+ * --alizarin is a state signal only, never a large fill (DESIGN_HANDOFF §8).
+ */
+:root,
+[data-theme='pure'] {
+  --paper: #ffffff;
+  --paper-raised: #fbfbfc;
+  --paper-soft: #f6f6f7;
+
+  --ink: #1d1d1f;
+  --ink-2: #323235;
+  --muted: #727277;
+  --faint: #a6a6ac;
+
+  --hairline: rgba(29, 29, 31, 0.075);
+  --hairline-strong: rgba(29, 29, 31, 0.115);
+
+  --alizarin: #e32636;
+  --alizarin-strong: #c9182a;
+  --alizarin-soft: rgba(227, 38, 54, 0.075);
+  --selection: rgba(227, 38, 54, 0.105);
+  --code: #f7f7f8;
+
+  --titlebar-height: 42px;
+  --sidebar-width: 232px;
+  --content-width: 760px;
+  --focus-gutter: 42px;
+
+  --ui-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI',
+    'PingFang SC', 'Microsoft YaHei', ui-sans-serif, system-ui, sans-serif;
+  --editor-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
+    'Microsoft YaHei', ui-sans-serif, system-ui, sans-serif;
+  --mono-font: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+}

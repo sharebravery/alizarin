@@ -46,6 +46,14 @@ const indexHtml = path.join(RENDERER_DIST, 'index.html')
 async function createWindow() {
   win = new BrowserWindow({
     title: 'Alizarin',
+    width: 1260,
+    height: 824,
+    minWidth: 720,
+    minHeight: 480,
+    backgroundColor: '#FFFFFF',
+    // macOS: custom 42px titlebar with native inset traffic lights (v4 match).
+    // Other platforms fall back to the default OS frame (refined in Phase 10).
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: {
       preload,
       // Frozen security posture (Phase 1 of docs/IMPLEMENTATION_PLAN.md):

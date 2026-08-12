@@ -1,11 +1,17 @@
+import { useUiStore } from '@/stores/ui-store'
+import { Titlebar } from '@/components/Titlebar'
+import { Sidebar } from '@/components/Sidebar'
+import { EditorPane } from '@/components/EditorPane'
+
 function App() {
+  const sidebarOpen = useUiStore((s) => s.sidebarOpen)
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-white">
-      <div className="text-center">
-        <h1 className="text-2xl font-semibold text-neutral-900">Alizarin</h1>
-        <p className="mt-2 text-sm text-neutral-500">
-          Local-first Markdown editor · application shell ready
-        </p>
+    <div className="app">
+      <Titlebar />
+      <div className="shell" data-sidebar={sidebarOpen ? 'open' : 'closed'}>
+        <Sidebar />
+        <EditorPane />
       </div>
     </div>
   )
