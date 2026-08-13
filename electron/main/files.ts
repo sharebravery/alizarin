@@ -88,6 +88,13 @@ export function registerFileHandlers(registry: WindowRegistry): void {
     try {
       const content = await readFile(path, 'utf8')
       const st = await stat(path)
+      // Read finished. Advance to 'prepared' only if the window is still live and
+      // its epoch is current; a destroyed/stale window releases the reservation
+      // here (this operation's own completion path) and reports superseded.
+      const finished = registry.finishPrepareOpen(event.sender.id, reservation.reservationId)
+      if (!finished.ok) {
+        return { ok: false, error: 'superseded' }
+      }
       const file: OpenedFile = {
         path,
         content,
@@ -95,12 +102,9 @@ export function registerFileHandlers(registry: WindowRegistry): void {
         size: st.size,
         fingerprint: fingerprint(content),
       }
-      // Read finished; the token now awaits a renderer commit/abort. Ownership
-      // is still the old active file.
-      registry.markPrepared(reservation.reservationId)
       return { ok: true, operationId: reservation.reservationId, file }
     } catch (err) {
-      registry.releaseReservation(event.sender.id, reservation.reservationId)
+      registry.failOpen(event.sender.id, reservation.reservationId)
       return {
         ok: false,
         error: 'read-failed',
@@ -115,7 +119,7 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       const record = registry.resolveTrustedInvoke(event)
       if (!record) return { ok: false, error: 'superseded' }
       if (!isNonEmptyString(operationId)) return { ok: false, error: 'superseded' }
-      const committed = registry.commitReservation(event.sender.id, operationId)
+      const committed = registry.commitOpen(event.sender.id, operationId)
       if (!committed.ok) return committed
       record.context.authorizedPaths.add(committed.canonicalPath)
       return { ok: true }
@@ -130,7 +134,7 @@ export function registerFileHandlers(registry: WindowRegistry): void {
     if (!isNonEmptyString(operationId)) {
       throw new Error('Invalid open operation')
     }
-    registry.releaseReservation(event.sender.id, operationId)
+    registry.abortOpen(event.sender.id, operationId)
   })
 
   ipcMain.handle(
@@ -199,14 +203,14 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       try {
         const meta = await writeQueue.enqueue(path, () => atomicWrite(path, request.content))
         // Attach only if this operation still owns the window's document identity.
-        const committed = registry.commitReservation(event.sender.id, reservation.reservationId)
+        const committed = registry.commitSaveAs(event.sender.id, reservation.reservationId)
         if (!committed.ok) {
           return { ok: false, error: 'superseded' }
         }
         record.context.authorizedPaths.add(path)
         return { ok: true, path, ...meta }
       } catch (err) {
-        registry.releaseReservation(event.sender.id, reservation.reservationId)
+        registry.releaseSaveAs(event.sender.id, reservation.reservationId)
         return {
           ok: false,
           error: 'write-failed',

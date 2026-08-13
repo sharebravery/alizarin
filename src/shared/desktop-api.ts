@@ -45,7 +45,11 @@ export interface OpenedFile {
  */
 export type PrepareOpenOutcome =
   | { ok: true; operationId: string; file: OpenedFile }
-  | { ok: false; error: 'canceled' | 'already-open' | 'busy' | 'read-failed'; message?: string }
+  | {
+      ok: false
+      error: 'canceled' | 'already-open' | 'busy' | 'superseded' | 'read-failed'
+      message?: string
+    }
 
 /** Attach a prepared open. `superseded` means the window's identity moved on. */
 export type CommitOpenOutcome = { ok: true } | { ok: false; error: 'superseded' }

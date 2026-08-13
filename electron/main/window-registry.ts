@@ -1,4 +1,5 @@
 import type { BrowserWindow, WebContents, IpcMainInvokeEvent } from 'electron'
+import { randomUUID } from 'node:crypto'
 
 /**
  * Window-scoped state owned by the main process (ARCHITECTURE §2). `folderPath`
@@ -26,9 +27,11 @@ export interface WindowRecord {
 export type ReservationKind = 'open' | 'save-as'
 
 /**
- * A pending path reservation owned by exactly one operation token, not merely a
- * window id (STATE_AND_LIFECYCLE §8). Only the holder of `id` may commit/release
- * it, so two same-window async operations cannot free each other's reservation.
+ * A pending path reservation owned by exactly one operation token (a UUID), not
+ * merely a window id (STATE_AND_LIFECYCLE §8). Only the exact token's owning
+ * window may advance it through its own protocol. `kind` scopes the token to
+ * exactly one protocol, so an Open token can never be committed/released as a
+ * Save As and vice versa.
  *
  * `phase` distinguishes a reservation whose filesystem work is still running
  * (`in-flight`) from one whose work finished and is awaiting a renderer
@@ -49,11 +52,11 @@ export type ReserveResult =
   | { ok: true; reservationId: string }
   | { ok: false; error: 'already-open' | 'busy' }
 
+export type FinishResult = { ok: true } | { ok: false; error: 'superseded' }
+
 export type CommitResult =
   | { ok: true; canonicalPath: string }
   | { ok: false; error: 'superseded' }
-
-let reservationCounter = 0
 
 /**
  * Main-process registry of all BrowserWindows, replacing the temporary global
@@ -98,7 +101,7 @@ export class WindowRegistry {
         prepared.push(reservation.id)
       }
     }
-    for (const id of prepared) this.releaseReservation(webContentsId, id)
+    for (const id of prepared) this.releaseInternal(id)
   }
 
   /** Lookup by webContents id (used internally and in unit tests). */
@@ -145,9 +148,9 @@ export class WindowRegistry {
 
   /**
    * Reserve `canonicalPath` for an identity-changing operation and return a
-   * unique token. Rejects with `already-open` when another live window holds the
-   * path active, or `busy` when another pending reservation already targets it.
-   * The window's `activeFile` is unchanged until `commitReservation` succeeds.
+   * unique (UUID) token. Rejects with `already-open` when another live window
+   * holds the path active, or `busy` when another pending reservation targets
+   * it. The window's `activeFile` is unchanged until the operation commits.
    */
   reserve(webContentsId: number, canonicalPath: string, kind: ReservationKind): ReserveResult {
     const record = this.records.get(webContentsId)
@@ -160,7 +163,7 @@ export class WindowRegistry {
     if (this.reservedPaths.has(canonicalPath)) {
       return { ok: false, error: 'busy' }
     }
-    const id = `res-${++reservationCounter}`
+    const id = randomUUID()
     const reservation: PathReservation = {
       id,
       canonicalPath,
@@ -174,52 +177,122 @@ export class WindowRegistry {
     return { ok: true, reservationId: id }
   }
 
-  /** Mark a reservation's filesystem work as done; it now awaits commit/abort. */
-  markPrepared(reservationId: string): void {
-    const reservation = this.reservations.get(reservationId)
-    if (reservation) reservation.phase = 'prepared'
-  }
-
   /**
-   * Attach the reservation's path as the owner window's active file, then
-   * release the reservation. The caller must own the token (same window). Returns
-   * `superseded` (and does NOT attach) if the window is gone/destroyed or its
-   * epoch has moved on since reserve time - a stale operation must not overwrite
-   * the current document identity. The reservation is released either way.
+   * Finish an Open read: advance an in-flight `open` reservation to `prepared`,
+   * but only if the window still owns the token, is live, and its epoch is
+   * current. If the window was destroyed or superseded during the read, the
+   * reservation is released by this operation's own completion path and
+   * `superseded` is returned (no leak, no attach).
    */
-  commitReservation(webContentsId: number, reservationId: string): CommitResult {
+  finishPrepareOpen(webContentsId: number, reservationId: string): FinishResult {
     const reservation = this.reservations.get(reservationId)
-    if (!reservation || reservation.webContentsId !== webContentsId) {
+    if (
+      !reservation ||
+      reservation.webContentsId !== webContentsId ||
+      reservation.kind !== 'open' ||
+      reservation.phase !== 'in-flight'
+    ) {
       return { ok: false, error: 'superseded' }
     }
-    this.reservations.delete(reservationId)
-    if (this.reservedPaths.get(reservation.canonicalPath) === reservationId) {
-      this.reservedPaths.delete(reservation.canonicalPath)
-    }
-
     const record = this.records.get(webContentsId)
-    if (!record || record.window.isDestroyed()) return { ok: false, error: 'superseded' }
-    if (record.context.documentEpoch !== reservation.documentEpoch) {
+    if (
+      !record ||
+      record.window.isDestroyed() ||
+      record.context.documentEpoch !== reservation.documentEpoch
+    ) {
+      this.releaseInternal(reservation.id)
       return { ok: false, error: 'superseded' }
     }
-
-    record.context.activeFile = reservation.canonicalPath
-    record.context.documentEpoch += 1
-    return { ok: true, canonicalPath: reservation.canonicalPath }
+    reservation.phase = 'prepared'
+    return { ok: true }
   }
 
   /**
-   * Release a pending reservation without committing (read/write failed, or the
-   * operation was aborted/superseded). Only the exact token's owning window may
-   * release it.
+   * Release an in-flight Open reservation after its read failed (Main-side
+   * cleanup on the read path). Only the owning window's in-flight `open` token.
    */
-  releaseReservation(webContentsId: number, reservationId: string): void {
+  failOpen(webContentsId: number, reservationId: string): void {
     const reservation = this.reservations.get(reservationId)
-    if (!reservation || reservation.webContentsId !== webContentsId) return
-    this.reservations.delete(reservationId)
-    if (this.reservedPaths.get(reservation.canonicalPath) === reservationId) {
-      this.reservedPaths.delete(reservation.canonicalPath)
+    if (
+      !reservation ||
+      reservation.webContentsId !== webContentsId ||
+      reservation.kind !== 'open' ||
+      reservation.phase !== 'in-flight'
+    ) {
+      return
     }
+    this.releaseInternal(reservation.id)
+  }
+
+  /**
+   * Commit a prepared Open (kind=open, phase=prepared): attach the path as the
+   * owner window's active file and release the reservation. `superseded` (no
+   * attach) if the token is invalid for this protocol, the window is gone, or
+   * its epoch has moved on.
+   */
+  commitOpen(webContentsId: number, reservationId: string): CommitResult {
+    const reservation = this.reservations.get(reservationId)
+    if (
+      !reservation ||
+      reservation.webContentsId !== webContentsId ||
+      reservation.kind !== 'open' ||
+      reservation.phase !== 'prepared'
+    ) {
+      return { ok: false, error: 'superseded' }
+    }
+    return this.attachAndRelease(webContentsId, reservation)
+  }
+
+  /**
+   * Abort a prepared Open: release it without attaching. Only the owning window
+   * may release its own prepared `open` token; a Save As token is never touched.
+   */
+  abortOpen(webContentsId: number, reservationId: string): void {
+    const reservation = this.reservations.get(reservationId)
+    if (
+      !reservation ||
+      reservation.webContentsId !== webContentsId ||
+      reservation.kind !== 'open' ||
+      reservation.phase !== 'prepared'
+    ) {
+      return
+    }
+    this.releaseInternal(reservation.id)
+  }
+
+  /**
+   * Commit an in-flight Save As (kind=save-as): attach the written path as the
+   * owner window's active file and release the reservation. `superseded` (no
+   * attach) if the token is invalid for this protocol, the window is gone, or
+   * its epoch has moved on.
+   */
+  commitSaveAs(webContentsId: number, reservationId: string): CommitResult {
+    const reservation = this.reservations.get(reservationId)
+    if (
+      !reservation ||
+      reservation.webContentsId !== webContentsId ||
+      reservation.kind !== 'save-as' ||
+      reservation.phase !== 'in-flight'
+    ) {
+      return { ok: false, error: 'superseded' }
+    }
+    return this.attachAndRelease(webContentsId, reservation)
+  }
+
+  /**
+   * Release an in-flight Save As reservation without attaching (write failed).
+   * Only the owning window may release its own `save-as` token.
+   */
+  releaseSaveAs(webContentsId: number, reservationId: string): void {
+    const reservation = this.reservations.get(reservationId)
+    if (
+      !reservation ||
+      reservation.webContentsId !== webContentsId ||
+      reservation.kind !== 'save-as'
+    ) {
+      return
+    }
+    this.releaseInternal(reservation.id)
   }
 
   /**
@@ -232,5 +305,28 @@ export class WindowRegistry {
     if (!record || record.window.isDestroyed()) return
     record.context.activeFile = null
     record.context.documentEpoch += 1
+  }
+
+  /** Attach the reservation's path (epoch-checked) and always release it. */
+  private attachAndRelease(webContentsId: number, reservation: PathReservation): CommitResult {
+    this.releaseInternal(reservation.id)
+    const record = this.records.get(webContentsId)
+    if (!record || record.window.isDestroyed()) return { ok: false, error: 'superseded' }
+    if (record.context.documentEpoch !== reservation.documentEpoch) {
+      return { ok: false, error: 'superseded' }
+    }
+    record.context.activeFile = reservation.canonicalPath
+    record.context.documentEpoch += 1
+    return { ok: true, canonicalPath: reservation.canonicalPath }
+  }
+
+  /** Remove a reservation and its path entry (internal, assumes validated). */
+  private releaseInternal(reservationId: string): void {
+    const reservation = this.reservations.get(reservationId)
+    if (!reservation) return
+    this.reservations.delete(reservationId)
+    if (this.reservedPaths.get(reservation.canonicalPath) === reservationId) {
+      this.reservedPaths.delete(reservation.canonicalPath)
+    }
   }
 }
