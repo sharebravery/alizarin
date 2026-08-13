@@ -1,26 +1,44 @@
 import { useEffect, useState } from 'react'
 import { useUiStore } from '@/stores/ui-store'
+import { useFileActions } from '@/features/files/use-file-actions'
+import { DocTitle } from './DocTitle'
 import { OverflowMenu } from './OverflowMenu'
 
 export function Titlebar() {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
   const toggleSidebar = useUiStore((s) => s.toggleSidebar)
+  const { newDocument, openFile, save, saveAs } = useFileActions()
   const [menuOpen, setMenuOpen] = useState(false)
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const cmd = e.metaKey || e.ctrlKey
-      if (cmd && e.shiftKey && e.key.toLowerCase() === 'l') {
-        e.preventDefault()
-        toggleSidebar()
-      }
       if (e.key === 'Escape') {
         setMenuOpen(false)
+        return
+      }
+      const cmd = e.metaKey || e.ctrlKey
+      if (!cmd) return
+      const key = e.key.toLowerCase()
+      if (e.shiftKey && key === 'l') {
+        e.preventDefault()
+        toggleSidebar()
+      } else if (e.shiftKey && key === 's') {
+        e.preventDefault()
+        void saveAs()
+      } else if (key === 's') {
+        e.preventDefault()
+        void save()
+      } else if (key === 'n') {
+        e.preventDefault()
+        void newDocument()
+      } else if (key === 'o') {
+        e.preventDefault()
+        void openFile()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [toggleSidebar])
+  }, [toggleSidebar, newDocument, openFile, save, saveAs])
 
   return (
     <header className="titlebar">
@@ -40,7 +58,7 @@ export function Titlebar() {
         </button>
       </div>
 
-      <div className="doc-title" />
+      <DocTitle />
 
       <div className="title-right">
         <button

@@ -5,22 +5,43 @@
 // names. Channel names live in `electron/shared/channels.ts` and are private
 // to main/preload.
 //
-// Phase 1 exposes `app.getPlatform()` as a non-destructive smoke capability
-// proving Renderer -> Preload -> Main. File capabilities (files.*) are added
-// in Phase 4 and are intentionally NOT part of this interface yet.
+// Phase 1 exposed `app.getPlatform()`. Phase 4 adds `files.openFile/saveFile/
+// saveFileAs`. `openFolder`/`readFile` arrive in Phase 6.
 
 export type DesktopPlatform = 'darwin' | 'win32' | 'linux'
 
 export interface PlatformInfo {
-  /** Host operating system. */
   platform: DesktopPlatform
-  /** CPU architecture, e.g. 'arm64', 'x64'. */
   arch: string
-  /** Electron runtime version, e.g. '42.9.0'. */
   electron: string
-  /** Application version from package.json. */
   appVersion: string
 }
+
+/** A file read from disk. Content is loaded into the editor; this is the read result. */
+export interface OpenedFile {
+  path: string
+  content: string
+  mtimeMs: number
+  size: number
+  /** SHA-256 of content; recorded for Phase 5 external-change detection. */
+  fingerprint: string
+}
+
+/** Save to a known path (from a prior open or Save As). */
+export interface SaveFileRequest {
+  path: string
+  content: string
+}
+
+/** Save As: prompt for a destination, then write. */
+export interface SaveFileAsRequest {
+  content: string
+  defaultPath?: string
+}
+
+export type SaveOutcome =
+  | { ok: true; path: string; mtimeMs: number; size: number; fingerprint: string }
+  | { ok: false; error: 'canceled' | 'write-failed'; message?: string }
 
 /**
  * Narrow, typed surface exposed to the renderer as `window.desktop`.
@@ -28,10 +49,15 @@ export interface PlatformInfo {
  */
 export interface DesktopAPI {
   app: {
-    /**
-     * Returns host platform metadata. Non-destructive smoke capability that
-     * proves the renderer can reach the main process through the typed bridge.
-     */
+    /** Returns host platform metadata. Non-destructive smoke capability. */
     getPlatform(): Promise<PlatformInfo>
+  }
+  files: {
+    /** Open the native Open File dialog and read the chosen Markdown file. Null if canceled. */
+    openFile(): Promise<OpenedFile | null>
+    /** Write to a known path. Metadata is returned only after a successful write. */
+    saveFile(request: SaveFileRequest): Promise<SaveOutcome>
+    /** Open the native Save As dialog and write to the chosen path. */
+    saveFileAs(request: SaveFileAsRequest): Promise<SaveOutcome>
   }
 }

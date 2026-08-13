@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import os from 'node:os'
 import { update } from './update'
+import { registerFileHandlers } from './files'
 import { DESKTOP_APP_GET_PLATFORM } from '../shared/channels'
 import type { PlatformInfo, DesktopPlatform } from '../../src/shared/desktop-api'
 
@@ -99,7 +100,10 @@ ipcMain.handle(DESKTOP_APP_GET_PLATFORM, (): PlatformInfo => ({
   appVersion: app.getVersion(),
 }))
 
-app.whenReady().then(createWindow)
+app.whenReady().then(() => {
+  registerFileHandlers(() => win)
+  createWindow()
+})
 
 app.on('window-all-closed', () => {
   win = null
