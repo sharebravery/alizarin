@@ -35,7 +35,8 @@ function MilkdownEditor() {
     setDocumentPort({
       getMarkdown: () => {
         const editor = get()
-        return editor ? String(editor.action(getMarkdown())) : ''
+        if (!editor) throw new Error('Editor not ready')
+        return String(editor.action(getMarkdown()))
       },
       replaceMarkdown: (content) => {
         const editor = get()

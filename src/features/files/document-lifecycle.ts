@@ -2,7 +2,8 @@ import { useFileStore } from '@/stores/file-store'
 import { getDocumentPort, type DocumentPort } from '@/editor/document-port'
 import type {
   DiscardChoice,
-  OpenFileOutcome,
+  PrepareOpenOutcome,
+  CommitOpenOutcome,
   SaveFileRequest,
   SaveFileAsRequest,
   SaveOutcome,
@@ -16,22 +17,27 @@ import type {
  *
  * Responsibilities:
  * - New/Open/Save As are identity transitions; only one may run per window
- *   (Rule A).
- * - A transition awaits any in-flight write before proceeding (Rule B).
+ *   (Rule A). A public Save cannot start while a transition is active.
+ * - A transition awaits all started writes (a serialized write lane) before
+ *   changing identity (Rule B).
  * - New/Open run the dirty guard (Save / Discard / Cancel); Save re-prompts if
- *   the document is still dirty after the save (edits landed during the write).
- * - New releases Main ownership (and bumps documentEpoch) before clearing the
- *   editor/store, so Main is authoritative and never drifts behind the renderer.
+ *   the document is still dirty after the save.
+ * - Open is a two-phase handshake: prepare (Main reserves + reads, ownership
+ *   unchanged) -> load through the DocumentPort -> commit; a failed load aborts
+ *   and leaves old ownership intact; a superseded commit rolls the editor back.
+ * - New replaces the editor while Main still owns the old file, then commits
+ *   `clearActiveFile`; a failed commit rolls the editor back.
  *
  * Dependencies are injectable so the concurrency/guard logic is unit-testable
- * without Electron. The Markdown document itself never enters Zustand; the
- * controller reaches it through the `DocumentPort`.
+ * without Electron. The Markdown document itself never enters Zustand.
  */
 
 export interface LifecycleDeps {
   getPort: () => DocumentPort | null
   confirmDiscard: () => Promise<DiscardChoice>
-  openFile: () => Promise<OpenFileOutcome>
+  prepareOpen: () => Promise<PrepareOpenOutcome>
+  commitOpen: (operationId: string) => Promise<CommitOpenOutcome>
+  abortOpen: (operationId: string) => Promise<void>
   saveFile: (request: SaveFileRequest) => Promise<SaveOutcome>
   saveFileAs: (request: SaveFileAsRequest) => Promise<SaveOutcome>
   clearActiveFile: () => Promise<void>
@@ -40,22 +46,30 @@ export interface LifecycleDeps {
 const defaultDeps: LifecycleDeps = {
   getPort: getDocumentPort,
   confirmDiscard: () => window.desktop.files.confirmDiscard(),
-  openFile: () => window.desktop.files.openFile(),
+  prepareOpen: () => window.desktop.files.prepareOpen(),
+  commitOpen: (operationId) => window.desktop.files.commitOpen(operationId),
+  abortOpen: (operationId) => window.desktop.files.abortOpen(operationId),
   saveFile: (request) => window.desktop.files.saveFile(request),
   saveFileAs: (request) => window.desktop.files.saveFileAs(request),
   clearActiveFile: () => window.desktop.files.clearActiveFile(),
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
 export class DocumentLifecycleController {
+  /** The currently-running identity transition (New/Open/Save As), if any. */
   private transition: Promise<void> | null = null
-  private inFlightSave: Promise<SaveOutcome> | null = null
+  /** Tail of all in-flight writes; each write chains onto it (serialized). */
+  private writeTail: Promise<void> = Promise.resolve()
 
   constructor(private deps: LifecycleDeps = defaultDeps) {}
 
   /** Create a new untitled document (identity transition). */
   newDocument = (): Promise<void> => this.runTransition(() => this.doNew())
 
-  /** Open a file into this window (identity transition). */
+  /** Open a file into this window (identity transition, two-phase). */
   openFile = (): Promise<void> => this.runTransition(() => this.doOpen())
 
   /** Save As (identity transition: success changes the active path). */
@@ -63,15 +77,9 @@ export class DocumentLifecycleController {
 
   /** Save to the current file; untitled documents route through Save As. */
   save = async (): Promise<void> => {
-    const { current } = useFileStore.getState()
-    if (current.path === null) return this.saveAs()
-    const path = current.path
-    const port = this.deps.getPort()
-    if (!port) return
-    await this.writeAndApply((seq) => {
-      const content = port.getMarkdown()
-      return this.deps.saveFile({ path, content })
-    })
+    // Reverse gate (Rule A): no external save may start during a transition.
+    if (this.transition) return
+    await this.saveCurrent()
   }
 
   /** Only one identity transition at a time; a competing one is ignored (Rule A). */
@@ -80,6 +88,10 @@ export class DocumentLifecycleController {
     this.transition = (async () => {
       try {
         await fn()
+      } catch (err) {
+        // A transition's top-level unexpected rejection must not become an
+        // unhandled rejection; surface it as a lifecycle error instead.
+        this.reportLifecycleError(errorMessage(err))
       } finally {
         this.transition = null
       }
@@ -87,65 +99,163 @@ export class DocumentLifecycleController {
     await this.transition
   }
 
-  /** Await any in-flight write before changing document identity (Rule B). */
-  private async settleWrite(): Promise<void> {
-    if (this.inFlightSave) {
-      try {
-        await this.inFlightSave
-      } catch {
-        // A save never rejects in normal operation (typed outcomes), but a
-        // defensive catch keeps a transition from being blocked forever.
-      }
+  /** Await every write that has started so far (Rule B). */
+  private async waitForWrites(): Promise<void> {
+    await this.writeTail
+  }
+
+  /**
+   * Save the current document to its current path (or Save As if untitled).
+   * Re-reads path/content at write time, never before waiting on prior writes.
+   * Returns the save outcome (or null if the editor is unavailable).
+   */
+  private async saveCurrent(): Promise<SaveOutcome | null> {
+    return this.saveWith((content, current) =>
+      current.path === null
+        ? this.deps.saveFileAs({ content, defaultPath: current.displayName })
+        : this.deps.saveFile({ path: current.path, content }),
+    )
+  }
+
+  /** Always Save As (explicit Cmd/Ctrl+Shift+S). */
+  private async saveAsCurrent(): Promise<SaveOutcome | null> {
+    return this.saveWith((content, current) =>
+      this.deps.saveFileAs({ content, defaultPath: current.displayName }),
+    )
+  }
+
+  private async saveWith(
+    make: (content: string, current: { path: string | null; displayName: string }) => Promise<SaveOutcome>,
+  ): Promise<SaveOutcome | null> {
+    const port = this.deps.getPort()
+    if (!port) {
+      this.reportLifecycleError('Editor not ready')
+      return null
     }
+    return this.enqueueSave(() => {
+      // Re-read at actual write time: getMarkdown throws if the editor is gone,
+      // so an unready editor can never be saved as an empty document.
+      const content = port.getMarkdown()
+      const current = useFileStore.getState().current
+      return make(content, current)
+    })
+  }
+
+  /**
+   * Serialize a write onto the write lane. Captures a synchronous throw from
+   * `run` (e.g. getMarkdown on a missing editor) and a Promise rejection alike,
+   * converts both to a typed `write-failed`, and always applies the result so the
+   * store never remains stuck in `saving`.
+   */
+  private enqueueSave(run: () => Promise<SaveOutcome>): Promise<SaveOutcome> {
+    const result = this.writeTail.then(() => {
+      const seq = useFileStore.getState().beginSave()
+      return Promise.resolve()
+        .then(run)
+        .catch((err): SaveOutcome => ({
+          ok: false,
+          error: 'write-failed',
+          message: errorMessage(err),
+        }))
+        .then((outcome) => {
+          useFileStore.getState().applySaveResult(seq, outcome)
+          return outcome
+        })
+    })
+    // The tail always settles (success or failure), so the next write runs.
+    this.writeTail = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
   }
 
   private async doNew(): Promise<void> {
-    await this.settleWrite()
+    await this.waitForWrites()
     if (!(await this.guardDirty())) return
-    // Main releases active ownership + bumps documentEpoch BEFORE the editor
-    // and store are cleared, so Main stays authoritative (§13.3).
-    await this.deps.clearActiveFile()
     const port = this.deps.getPort()
-    if (!port) return
-    const result = port.replaceMarkdown('')
-    if (!result.ok) return
+    if (!port) {
+      this.reportLifecycleError('Editor not ready')
+      return
+    }
+    // Capture the old Markdown for rollback; replace the editor while Main still
+    // owns the old file (replacement is reversible, Main's release is not).
+    let previousMarkdown: string
+    try {
+      previousMarkdown = port.getMarkdown()
+    } catch (err) {
+      this.reportLifecycleError(errorMessage(err))
+      return
+    }
+    const replaced = port.replaceMarkdown('')
+    if (!replaced.ok) {
+      this.reportLifecycleError(replaced.message)
+      return
+    }
+    try {
+      await this.deps.clearActiveFile()
+    } catch (err) {
+      port.replaceMarkdown(previousMarkdown)
+      this.reportLifecycleError(errorMessage(err))
+      return
+    }
     useFileStore.getState().resetToUntitled()
   }
 
   private async doOpen(): Promise<void> {
-    await this.settleWrite()
+    await this.waitForWrites()
     if (!(await this.guardDirty())) return
-    const outcome = await this.deps.openFile()
-    if (!outcome.ok) return
     const port = this.deps.getPort()
-    if (!port) return
-    const replaced = port.replaceMarkdown(outcome.file.content)
-    if (!replaced.ok) return
+    if (!port) {
+      this.reportLifecycleError('Editor not ready')
+      return
+    }
+    const prepared = await this.deps.prepareOpen()
+    if (!prepared.ok) {
+      if (prepared.error === 'read-failed') {
+        this.reportLifecycleError(prepared.message || 'Failed to open file')
+      }
+      return
+    }
+
+    let previousMarkdown: string
+    try {
+      previousMarkdown = port.getMarkdown()
+    } catch (err) {
+      await this.deps.abortOpen(prepared.operationId)
+      this.reportLifecycleError(errorMessage(err))
+      return
+    }
+    const replaced = port.replaceMarkdown(prepared.file.content)
+    if (!replaced.ok) {
+      await this.deps.abortOpen(prepared.operationId)
+      this.reportLifecycleError(replaced.message)
+      return
+    }
+    const committed = await this.deps.commitOpen(prepared.operationId)
+    if (!committed.ok) {
+      // Superseded: roll the editor back and keep the old descriptor.
+      port.replaceMarkdown(previousMarkdown)
+      this.reportLifecycleError('Open superseded')
+      return
+    }
     useFileStore.getState().setLoaded({
-      path: outcome.file.path,
-      mtimeMs: outcome.file.mtimeMs,
-      fingerprint: outcome.file.fingerprint,
+      path: prepared.file.path,
+      mtimeMs: prepared.file.mtimeMs,
+      fingerprint: prepared.file.fingerprint,
     })
   }
 
   private async doSaveAs(): Promise<void> {
-    await this.settleWrite()
-    const port = this.deps.getPort()
-    if (!port) return
-    await this.writeAndApply((seq) => {
-      const content = port.getMarkdown()
-      return this.deps.saveFileAs({
-        content,
-        defaultPath: useFileStore.getState().current.displayName,
-      })
-    })
+    await this.waitForWrites()
+    await this.saveAsCurrent()
   }
 
   /**
    * Dirty guard (STATE_AND_LIFECYCLE §12): Save / Discard / Cancel.
    * Returns true if the identity transition may proceed. Save re-prompts when
-   * the document is still dirty after a successful save (edits landed during
-   * the write); a failed/canceled save aborts the transition.
+   * the document is still dirty after a successful save; a failed/canceled save
+   * aborts the transition.
    */
   private async guardDirty(): Promise<boolean> {
     let dirty = useFileStore.getState().current.isDirty
@@ -153,52 +263,17 @@ export class DocumentLifecycleController {
       const choice = await this.deps.confirmDiscard()
       if (choice === 'discard') return true
       if (choice === 'cancel') return false
-      const result = await this.writeAndApply((seq) => {
-        const port = this.deps.getPort()
-        if (!port) {
-          return Promise.resolve<SaveOutcome>({
-            ok: false,
-            error: 'write-failed',
-            message: 'Editor not ready',
-          })
-        }
-        const content = port.getMarkdown()
-        const { current } = useFileStore.getState()
-        if (current.path === null) {
-          return this.deps.saveFileAs({ content, defaultPath: current.displayName })
-        }
-        return this.deps.saveFile({ path: current.path, content })
-      })
-      if (!result.ok) return false
+      const saved = await this.saveCurrent()
+      // A failed/canceled save aborts the transition; a successful save that is
+      // still dirty (edits landed during the write) re-enters the guard.
+      if (saved === null || !saved.ok) return false
       dirty = useFileStore.getState().current.isDirty
     }
     return true
   }
 
-  /**
-   * Serialize a write against any in-flight write, then apply its result through
-   * the store's save-seq + edit-revision rules. `run` receives the save seq and
-   * returns the save outcome; it must not begin/apply the save itself.
-   */
-  private async writeAndApply(run: (seq: number) => Promise<SaveOutcome>): Promise<SaveOutcome> {
-    await this.settleWrite()
-    const seq = useFileStore.getState().beginSave()
-    const pending = run(seq)
-    this.inFlightSave = pending
-    let result: SaveOutcome
-    try {
-      result = await pending
-    } catch (err) {
-      result = {
-        ok: false,
-        error: 'write-failed',
-        message: err instanceof Error ? err.message : String(err),
-      }
-    } finally {
-      if (this.inFlightSave === pending) this.inFlightSave = null
-    }
-    useFileStore.getState().applySaveResult(seq, result)
-    return result
+  private reportLifecycleError(message: string): void {
+    useFileStore.getState().reportError(message)
   }
 }
 

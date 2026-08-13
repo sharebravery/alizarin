@@ -109,4 +109,27 @@ describe('file store - save race handling', () => {
     expect(s.current.isDirty).toBe(true)
     expect(s.toast).toBeNull()
   })
+
+  it('a soft-abort (canceled/busy/superseded) does not reset editVersion', () => {
+    const store = useFileStore.getState()
+    store.markEdited()
+    store.markEdited()
+    store.markEdited() // editVersion = 3
+    const seq = store.beginSave()
+
+    for (const error of ['canceled', 'busy', 'superseded', 'already-open'] as const) {
+      const store2 = useFileStore.getState()
+      const seq2 = store2.beginSave()
+      store2.applySaveResult(seq2, { ok: false, error })
+    }
+
+    const s = useFileStore.getState()
+    // editVersion must be preserved across soft-aborts: a canceled Save is not a
+    // document reset (STATE_AND_LIFECYCLE §4).
+    expect(s.editVersion).toBeGreaterThanOrEqual(3)
+    expect(s.current.isDirty).toBe(true)
+    expect(s.status).toBe('idle')
+    // The original seq is now stale (later beginSave calls bumped saveSeq).
+    expect(seq).not.toBe(s.saveSeq)
+  })
 })

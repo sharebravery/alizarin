@@ -29,6 +29,11 @@ export type ReservationKind = 'open' | 'save-as'
  * A pending path reservation owned by exactly one operation token, not merely a
  * window id (STATE_AND_LIFECYCLE §8). Only the holder of `id` may commit/release
  * it, so two same-window async operations cannot free each other's reservation.
+ *
+ * `phase` distinguishes a reservation whose filesystem work is still running
+ * (`in-flight`) from one whose work finished and is awaiting a renderer
+ * commit/abort (`prepared`). A window close must not release an in-flight
+ * reservation, but must release a prepared one (its renderer is gone).
  */
 export interface PathReservation {
   id: string
@@ -37,13 +42,16 @@ export interface PathReservation {
   /** The window's epoch captured at reserve time; commit rejects a stale one. */
   documentEpoch: number
   kind: ReservationKind
+  phase: 'in-flight' | 'prepared'
 }
 
 export type ReserveResult =
   | { ok: true; reservationId: string }
   | { ok: false; error: 'already-open' | 'busy' }
 
-export type CommitResult = { ok: true } | { ok: false; error: 'superseded' }
+export type CommitResult =
+  | { ok: true; canonicalPath: string }
+  | { ok: false; error: 'superseded' }
 
 let reservationCounter = 0
 
@@ -77,13 +85,20 @@ export class WindowRegistry {
   }
 
   /**
-   * Drop the window record only. In-flight filesystem reservations are NOT
-   * released here: the operation keeps its reservation until its own
-   * completion/failure path (STATE_AND_LIFECYCLE §8 window-close rule). A
-   * destroyed window simply cannot have a new session attached to it.
+   * Drop the window record. In-flight filesystem reservations are NOT released
+   * here (their operation keeps its reservation until its own completion/failure
+   * path), but prepared reservations are released: their renderer is gone and
+   * would otherwise never commit/abort, permanently occupying the path.
    */
   unregister(webContentsId: number): void {
     this.records.delete(webContentsId)
+    const prepared: string[] = []
+    for (const reservation of this.reservations.values()) {
+      if (reservation.webContentsId === webContentsId && reservation.phase === 'prepared') {
+        prepared.push(reservation.id)
+      }
+    }
+    for (const id of prepared) this.releaseReservation(webContentsId, id)
   }
 
   /** Lookup by webContents id (used internally and in unit tests). */
@@ -152,28 +167,37 @@ export class WindowRegistry {
       webContentsId,
       documentEpoch: record.context.documentEpoch,
       kind,
+      phase: 'in-flight',
     }
     this.reservations.set(id, reservation)
     this.reservedPaths.set(canonicalPath, id)
     return { ok: true, reservationId: id }
   }
 
+  /** Mark a reservation's filesystem work as done; it now awaits commit/abort. */
+  markPrepared(reservationId: string): void {
+    const reservation = this.reservations.get(reservationId)
+    if (reservation) reservation.phase = 'prepared'
+  }
+
   /**
    * Attach the reservation's path as the owner window's active file, then
-   * release the reservation. Returns `superseded` (and does NOT attach) if the
-   * window is gone/destroyed or its epoch has moved on since reserve time - a
-   * stale operation must not overwrite the current document identity. The
-   * reservation is released either way: this is the operation's completion path.
+   * release the reservation. The caller must own the token (same window). Returns
+   * `superseded` (and does NOT attach) if the window is gone/destroyed or its
+   * epoch has moved on since reserve time - a stale operation must not overwrite
+   * the current document identity. The reservation is released either way.
    */
-  commitReservation(reservationId: string): CommitResult {
+  commitReservation(webContentsId: number, reservationId: string): CommitResult {
     const reservation = this.reservations.get(reservationId)
-    if (!reservation) return { ok: false, error: 'superseded' }
+    if (!reservation || reservation.webContentsId !== webContentsId) {
+      return { ok: false, error: 'superseded' }
+    }
     this.reservations.delete(reservationId)
     if (this.reservedPaths.get(reservation.canonicalPath) === reservationId) {
       this.reservedPaths.delete(reservation.canonicalPath)
     }
 
-    const record = this.records.get(reservation.webContentsId)
+    const record = this.records.get(webContentsId)
     if (!record || record.window.isDestroyed()) return { ok: false, error: 'superseded' }
     if (record.context.documentEpoch !== reservation.documentEpoch) {
       return { ok: false, error: 'superseded' }
@@ -181,16 +205,17 @@ export class WindowRegistry {
 
     record.context.activeFile = reservation.canonicalPath
     record.context.documentEpoch += 1
-    return { ok: true }
+    return { ok: true, canonicalPath: reservation.canonicalPath }
   }
 
   /**
    * Release a pending reservation without committing (read/write failed, or the
-   * operation was superseded). Only the exact token holder may release it.
+   * operation was aborted/superseded). Only the exact token's owning window may
+   * release it.
    */
-  releaseReservation(reservationId: string): void {
+  releaseReservation(webContentsId: number, reservationId: string): void {
     const reservation = this.reservations.get(reservationId)
-    if (!reservation) return
+    if (!reservation || reservation.webContentsId !== webContentsId) return
     this.reservations.delete(reservationId)
     if (this.reservedPaths.get(reservation.canonicalPath) === reservationId) {
       this.reservedPaths.delete(reservation.canonicalPath)

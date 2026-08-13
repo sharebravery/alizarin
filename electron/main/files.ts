@@ -2,7 +2,9 @@ import { ipcMain, dialog } from 'electron'
 import { readFile, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import {
-  DESKTOP_FILES_OPEN_FILE,
+  DESKTOP_FILES_PREPARE_OPEN,
+  DESKTOP_FILES_COMMIT_OPEN,
+  DESKTOP_FILES_ABORT_OPEN,
   DESKTOP_FILES_SAVE_FILE,
   DESKTOP_FILES_SAVE_FILE_AS,
   DESKTOP_FILES_CLEAR_ACTIVE_FILE,
@@ -16,7 +18,8 @@ import type {
   SaveFileRequest,
   SaveFileAsRequest,
   SaveOutcome,
-  OpenFileOutcome,
+  PrepareOpenOutcome,
+  CommitOpenOutcome,
   DiscardChoice,
 } from '../../src/shared/desktop-api'
 
@@ -38,11 +41,14 @@ function isNonEmptyString(value: unknown): value is string {
  * - Window-scoped authorization: `authorizedPaths` and `activeFile` live on the
  *   sender window's context. One renderer cannot reuse another window's
  *   authorization.
- * - Identity transitions (Open/Save As) reserve their target with a unique
- *   operation token, capture the window's `documentEpoch`, and attach their
- *   result only if the epoch is still current (STATE_AND_LIFECYCLE §11 Rule C).
- * - Duplicate-open routing: opening a canonical path already active in another
- *   live window focuses that window and returns `already-open`.
+ * - Open is a two-phase handshake (STATE_AND_LIFECYCLE §13.4): `prepareOpen`
+ *   dialogs/reserves/reads but does NOT change ownership; the renderer loads the
+ *   file through its DocumentPort, then `commitOpen` attaches it (epoch-checked);
+ *   a failed load calls `abortOpen` and leaves old ownership untouched.
+ * - Save As reserves its target with a unique token, writes, then commits only
+ *   if the window's `documentEpoch` is still current (Rule C).
+ * - Duplicate-open routing: a canonical path already active in another live
+ *   window focuses that window and returns `already-open`.
  * - Each path is `resolve`d exactly once and used uniformly.
  * - Write serialization: writes to the same path are queued in order (process
  *   global). External-change detection arrives in Phase 5.
@@ -50,14 +56,13 @@ function isNonEmptyString(value: unknown): value is string {
 export function registerFileHandlers(registry: WindowRegistry): void {
   const writeQueue = createWriteQueue()
 
-  ipcMain.handle(DESKTOP_FILES_OPEN_FILE, async (event): Promise<OpenFileOutcome> => {
+  ipcMain.handle(DESKTOP_FILES_PREPARE_OPEN, async (event): Promise<PrepareOpenOutcome> => {
     const record = registry.resolveTrustedInvoke(event)
     if (!record) {
       return { ok: false, error: 'read-failed', message: 'Untrusted IPC sender' }
     }
-    const { window, context } = record
 
-    const result = await dialog.showOpenDialog(window, {
+    const result = await dialog.showOpenDialog(record.window, {
       properties: ['openFile'],
       filters: MARKDOWN_FILTERS,
     })
@@ -83,12 +88,6 @@ export function registerFileHandlers(registry: WindowRegistry): void {
     try {
       const content = await readFile(path, 'utf8')
       const st = await stat(path)
-      // Attach only if this operation still owns the window's document identity.
-      const committed = registry.commitReservation(reservation.reservationId)
-      if (!committed.ok) {
-        return { ok: false, error: 'superseded' }
-      }
-      context.authorizedPaths.add(path)
       const file: OpenedFile = {
         path,
         content,
@@ -96,15 +95,42 @@ export function registerFileHandlers(registry: WindowRegistry): void {
         size: st.size,
         fingerprint: fingerprint(content),
       }
-      return { ok: true, file }
+      // Read finished; the token now awaits a renderer commit/abort. Ownership
+      // is still the old active file.
+      registry.markPrepared(reservation.reservationId)
+      return { ok: true, operationId: reservation.reservationId, file }
     } catch (err) {
-      registry.releaseReservation(reservation.reservationId)
+      registry.releaseReservation(event.sender.id, reservation.reservationId)
       return {
         ok: false,
         error: 'read-failed',
         message: err instanceof Error ? err.message : String(err),
       }
     }
+  })
+
+  ipcMain.handle(
+    DESKTOP_FILES_COMMIT_OPEN,
+    (event, operationId: unknown): CommitOpenOutcome => {
+      const record = registry.resolveTrustedInvoke(event)
+      if (!record) return { ok: false, error: 'superseded' }
+      if (!isNonEmptyString(operationId)) return { ok: false, error: 'superseded' }
+      const committed = registry.commitReservation(event.sender.id, operationId)
+      if (!committed.ok) return committed
+      record.context.authorizedPaths.add(committed.canonicalPath)
+      return { ok: true }
+    },
+  )
+
+  ipcMain.handle(DESKTOP_FILES_ABORT_OPEN, (event, operationId: unknown): void => {
+    const record = registry.resolveTrustedInvoke(event)
+    if (!record) {
+      throw new Error('Untrusted IPC sender')
+    }
+    if (!isNonEmptyString(operationId)) {
+      throw new Error('Invalid open operation')
+    }
+    registry.releaseReservation(event.sender.id, operationId)
   })
 
   ipcMain.handle(
@@ -173,14 +199,14 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       try {
         const meta = await writeQueue.enqueue(path, () => atomicWrite(path, request.content))
         // Attach only if this operation still owns the window's document identity.
-        const committed = registry.commitReservation(reservation.reservationId)
+        const committed = registry.commitReservation(event.sender.id, reservation.reservationId)
         if (!committed.ok) {
           return { ok: false, error: 'superseded' }
         }
         record.context.authorizedPaths.add(path)
         return { ok: true, path, ...meta }
       } catch (err) {
-        registry.releaseReservation(reservation.reservationId)
+        registry.releaseReservation(event.sender.id, reservation.reservationId)
         return {
           ok: false,
           error: 'write-failed',

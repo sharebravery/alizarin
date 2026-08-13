@@ -5,11 +5,11 @@
 // names. Channel names live in `electron/shared/channels.ts` and are private
 // to main/preload.
 //
-// Phase 1 exposed `app.getPlatform()`. Phase 4 added `files.openFile/saveFile/
-// saveFileAs`. Phase 4.6 adds `app.newWindow()` and a typed `openFile` outcome.
-// Phase 4.7 distinguishes lifecycle-relevant non-success cases (`already-open`,
-// `busy`, `superseded`) and adds the dirty-guard `confirmDiscard()`.
-// `openFolder`/`readFile` arrive in Phase 6.
+// Phase 1 exposed `app.getPlatform()`. Phase 4 added `files.saveFile/saveFileAs`.
+// Phase 4.6 adds `app.newWindow()` and a typed `openFile` outcome. Phase 4.7
+// replaces one-shot open with the `prepareOpen/commitOpen/abortOpen` two-phase
+// handshake, distinguishes `already-open`/`busy`/`superseded`, and adds the
+// dirty-guard `confirmDiscard()`. `openFolder`/`readFile` arrive in Phase 6.
 
 export type DesktopPlatform = 'darwin' | 'win32' | 'linux'
 
@@ -31,21 +31,24 @@ export interface OpenedFile {
 }
 
 /**
- * Typed outcome of `files.openFile()`. Control-flow-distinct cases are NOT
- * collapsed into `canceled` (STATE_AND_LIFECYCLE §14):
+ * Phase 4.7 two-phase Open: `prepareOpen()` dialogs + reserves + reads the file
+ * but does NOT change Main ownership; `commitOpen()` attaches it only after the
+ * renderer has loaded it through the DocumentPort; `abortOpen()` releases the
+ * reservation without attaching. The operation token is opaque and window-bound.
+ *
+ * Control-flow-distinct cases are NOT collapsed into `canceled`
+ * (STATE_AND_LIFECYCLE §14):
  * - `canceled`: user dismissed the native dialog.
  * - `already-open`: the chosen file is active in another window (owner focused).
  * - `busy`: the path has a competing pending reservation.
- * - `superseded`: the window's document identity changed while reading.
  * - `read-failed`: dialog succeeded but the read failed.
  */
-export type OpenFileOutcome =
-  | { ok: true; file: OpenedFile }
-  | { ok: false; error: 'canceled' }
-  | { ok: false; error: 'already-open' }
-  | { ok: false; error: 'busy' }
-  | { ok: false; error: 'superseded' }
-  | { ok: false; error: 'read-failed'; message: string }
+export type PrepareOpenOutcome =
+  | { ok: true; operationId: string; file: OpenedFile }
+  | { ok: false; error: 'canceled' | 'already-open' | 'busy' | 'read-failed'; message?: string }
+
+/** Attach a prepared open. `superseded` means the window's identity moved on. */
+export type CommitOpenOutcome = { ok: true } | { ok: false; error: 'superseded' }
 
 /** Save to a known path (from a prior open or Save As). */
 export interface SaveFileRequest {
@@ -82,8 +85,12 @@ export interface DesktopAPI {
     newWindow(): Promise<void>
   }
   files: {
-    /** Open the native Open File dialog and read the chosen Markdown file. */
-    openFile(): Promise<OpenFileOutcome>
+    /** Phase 4.7 two-phase Open: dialog + reserve + read (no ownership change). */
+    prepareOpen(): Promise<PrepareOpenOutcome>
+    /** Attach a prepared open after the renderer has loaded it. */
+    commitOpen(operationId: string): Promise<CommitOpenOutcome>
+    /** Release a prepared open without attaching. */
+    abortOpen(operationId: string): Promise<void>
     /** Write to a known path. Metadata is returned only after a successful write. */
     saveFile(request: SaveFileRequest): Promise<SaveOutcome>
     /** Open the native Save As dialog and write to the chosen path. */

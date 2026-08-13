@@ -544,16 +544,16 @@ test.describe('[Alizarin] Phase 4.6 - multi-window', () => {
     await expect.poll(() => electronApp.windows().length).toBe(1)
   })
 
-  test('openFile returns typed canceled / read-failed outcomes', async () => {
+  test('prepareOpen returns typed canceled / read-failed outcomes', async () => {
     await electronApp.evaluate(({ dialog }) => {
       dialog.showOpenDialog = () => Promise.resolve({ canceled: true, filePaths: [] })
     })
-    const canceled = await page.evaluate(() => (window as any).desktop.files.openFile())
+    const canceled = await page.evaluate(() => (window as any).desktop.files.prepareOpen())
     expect(canceled.ok).toBe(false)
     if (!canceled.ok) expect(canceled.error).toBe('canceled')
 
     await stubOpenDialog(path.join(tmpDir, 'missing.md'))
-    const failed = await page.evaluate(() => (window as any).desktop.files.openFile())
+    const failed = await page.evaluate(() => (window as any).desktop.files.prepareOpen())
     expect(failed.ok).toBe(false)
     if (!failed.ok) expect(failed.error).toBe('read-failed')
   })
@@ -593,7 +593,9 @@ test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
         invoke: typeof d.invoke,
         files: typeof d.files,
         newWindow: typeof d.app?.newWindow,
-        openFile: typeof d.files?.openFile,
+        prepareOpen: typeof d.files?.prepareOpen,
+        commitOpen: typeof d.files?.commitOpen,
+        abortOpen: typeof d.files?.abortOpen,
         saveFile: typeof d.files?.saveFile,
         saveFileAs: typeof d.files?.saveFileAs,
         confirmDiscard: typeof d.files?.confirmDiscard,
@@ -604,7 +606,9 @@ test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
     expect(info.invoke).toBe('undefined')
     expect(info.files).toBe('object')
     expect(info.newWindow).toBe('function')
-    expect(info.openFile).toBe('function')
+    expect(info.prepareOpen).toBe('function')
+    expect(info.commitOpen).toBe('function')
+    expect(info.abortOpen).toBe('function')
     expect(info.saveFile).toBe('function')
     expect(info.saveFileAs).toBe('function')
     expect(info.confirmDiscard).toBe('function')

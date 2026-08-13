@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { DocumentLifecycleController, type LifecycleDeps } from '../src/features/files/document-lifecycle'
 import { useFileStore } from '../src/stores/file-store'
-import type { OpenFileOutcome, SaveOutcome } from '../src/shared/desktop-api'
+import type {
+  PrepareOpenOutcome,
+  CommitOpenOutcome,
+  SaveOutcome,
+} from '../src/shared/desktop-api'
 import type { DocumentPort as EditorDocumentPort } from '../src/editor/document-port'
 
 const okSave = (path = '/a.md'): SaveOutcome => ({
@@ -12,8 +16,9 @@ const okSave = (path = '/a.md'): SaveOutcome => ({
   fingerprint: 'fp',
 })
 
-const okOpen = (path = '/b.md', content = '# B'): OpenFileOutcome => ({
+const okPrepare = (path = '/b.md', content = '# B'): PrepareOpenOutcome => ({
   ok: true,
+  operationId: 'op-1',
   file: { path, content, mtimeMs: 3, size: content.length, fingerprint: 'fpB' },
 })
 
@@ -34,25 +39,30 @@ function makePort(overrides: Partial<EditorDocumentPort> = {}): EditorDocumentPo
 }
 
 interface DepOverrides {
-  port?: EditorDocumentPort
+  port?: EditorDocumentPort | null
+  getPort?: LifecycleDeps['getPort']
   confirmDiscard?: LifecycleDeps['confirmDiscard']
-  openFile?: LifecycleDeps['openFile']
+  prepareOpen?: LifecycleDeps['prepareOpen']
+  commitOpen?: LifecycleDeps['commitOpen']
+  abortOpen?: LifecycleDeps['abortOpen']
   saveFile?: LifecycleDeps['saveFile']
   saveFileAs?: LifecycleDeps['saveFileAs']
   clearActiveFile?: LifecycleDeps['clearActiveFile']
 }
 
 function makeController(overrides: DepOverrides = {}) {
-  const port = overrides.port ?? makePort()
+  const port = overrides.port === undefined ? makePort() : overrides.port
   const deps: LifecycleDeps = {
-    getPort: () => port,
+    getPort: overrides.getPort ?? (() => port),
     confirmDiscard: overrides.confirmDiscard ?? (async () => 'cancel'),
-    openFile: overrides.openFile ?? (async () => ({ ok: false, error: 'canceled' })),
+    prepareOpen: overrides.prepareOpen ?? (async () => ({ ok: false, error: 'canceled' })),
+    commitOpen: overrides.commitOpen ?? (async () => ({ ok: true })),
+    abortOpen: overrides.abortOpen ?? (async () => {}),
     saveFile: overrides.saveFile ?? (async () => okSave()),
     saveFileAs: overrides.saveFileAs ?? (async () => okSave('/b.md')),
     clearActiveFile: overrides.clearActiveFile ?? (async () => {}),
   }
-  return { controller: new DocumentLifecycleController(deps), port, deps }
+  return { controller: new DocumentLifecycleController(deps), port: port as EditorDocumentPort, deps }
 }
 
 function loadDirty(path = '/a.md') {
@@ -144,7 +154,6 @@ describe('DocumentLifecycleController - dirty guard (New)', () => {
     const choices: ('save' | 'discard')[] = ['save', 'discard']
     let call = 0
     const confirm = vi.fn(async () => choices[call++] ?? 'cancel')
-    // Simulate an edit landing during the save, so the document is still dirty.
     const saveFile = vi.fn(async (): Promise<SaveOutcome> => {
       useFileStore.getState().markEdited()
       return okSave()
@@ -154,8 +163,6 @@ describe('DocumentLifecycleController - dirty guard (New)', () => {
 
     await controller.newDocument()
 
-    // The guard re-prompts after a save that left the document dirty, and only
-    // proceeds once the second choice (discard) allows it.
     expect(confirm).toHaveBeenCalledTimes(2)
     expect(saveFile).toHaveBeenCalledTimes(1)
     expect(useFileStore.getState().current.path).toBeNull()
@@ -166,34 +173,36 @@ describe('DocumentLifecycleController - dirty guard (Open)', () => {
   beforeEach(() => useFileStore.getState().resetToUntitled())
 
   it('Cancel does not open a new file', async () => {
-    const openFile = vi.fn(async (): Promise<OpenFileOutcome> => okOpen())
-    const { controller } = makeController({ confirmDiscard: async () => 'cancel', openFile })
+    const prepareOpen = vi.fn(async (): Promise<PrepareOpenOutcome> => okPrepare())
+    const { controller } = makeController({ confirmDiscard: async () => 'cancel', prepareOpen })
     loadDirty()
 
     await controller.openFile()
 
-    expect(openFile).not.toHaveBeenCalled()
+    expect(prepareOpen).not.toHaveBeenCalled()
     expect(useFileStore.getState().current.path).toBe('/a.md')
   })
 
   it('Save failure/conflict does not switch documents', async () => {
-    const openFile = vi.fn(async (): Promise<OpenFileOutcome> => okOpen())
+    const prepareOpen = vi.fn(async (): Promise<PrepareOpenOutcome> => okPrepare())
     const { controller } = makeController({
       confirmDiscard: async () => 'save',
       saveFile: async () => ({ ok: false, error: 'write-failed', message: 'boom' }),
-      openFile,
+      prepareOpen,
     })
     loadDirty()
 
     await controller.openFile()
 
-    expect(openFile).not.toHaveBeenCalled()
+    expect(prepareOpen).not.toHaveBeenCalled()
     expect(useFileStore.getState().current.path).toBe('/a.md')
   })
 
-  it('a clean document opens and loads through the port', async () => {
+  it('a clean document opens via prepare -> load -> commit', async () => {
+    const commitOpen = vi.fn(async (): Promise<CommitOpenOutcome> => ({ ok: true }))
     const { controller, port } = makeController({
-      openFile: async () => okOpen('/b.md', '# B'),
+      prepareOpen: async () => okPrepare('/b.md', '# B'),
+      commitOpen,
       confirmDiscard: async () => {
         throw new Error('should not prompt when clean')
       },
@@ -202,32 +211,132 @@ describe('DocumentLifecycleController - dirty guard (Open)', () => {
     await controller.openFile()
 
     expect(port.replaced).toEqual(['# B'])
+    expect(commitOpen).toHaveBeenCalledWith('op-1')
     expect(useFileStore.getState().current.path).toBe('/b.md')
   })
 
-  it('replaceMarkdown failure surfaces and does not load', async () => {
-    const port = makePort({
-      replaceMarkdown: () => ({ ok: false, message: 'replace failed' }),
+  it('replaceMarkdown failure aborts the open and keeps the old document', async () => {
+    const port = makePort({ replaceMarkdown: () => ({ ok: false, message: 'replace failed' }) })
+    const abortOpen = vi.fn(async () => {})
+    const { controller } = makeController({
+      port,
+      prepareOpen: async () => okPrepare('/b.md', '# B'),
+      abortOpen,
     })
-    const { controller } = makeController({ port, openFile: async () => okOpen('/b.md', '# B') })
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
 
     await controller.openFile()
 
-    expect(useFileStore.getState().current.path).toBeNull()
+    expect(abortOpen).toHaveBeenCalledWith('op-1')
+    expect(useFileStore.getState().current.path).toBe('/a.md')
+    expect(useFileStore.getState().status).toBe('error')
+  })
+
+  it('a superseded Open commit rolls back the editor and keeps the old descriptor', async () => {
+    const port = makePort()
+    const commitOpen = vi.fn(async (): Promise<CommitOpenOutcome> => ({ ok: false, error: 'superseded' }))
+    const { controller } = makeController({
+      port,
+      prepareOpen: async () => okPrepare('/b.md', '# B'),
+      commitOpen,
+    })
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
+
+    await controller.openFile()
+
+    expect(port.replaced).toEqual(['# B', '# current'])
+    expect(useFileStore.getState().current.path).toBe('/a.md')
+    expect(useFileStore.getState().status).toBe('error')
   })
 })
 
-describe('DocumentLifecycleController - identity transition serialization', () => {
+describe('DocumentLifecycleController - New identity handshake', () => {
+  beforeEach(() => useFileStore.getState().resetToUntitled())
+
+  it('a New replacement failure does not change Main ownership', async () => {
+    const port = makePort({ replaceMarkdown: () => ({ ok: false, message: 'replace failed' }) })
+    let cleared = 0
+    const { controller } = makeController({
+      port,
+      clearActiveFile: async () => {
+        cleared++
+      },
+    })
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
+
+    await controller.newDocument()
+
+    expect(cleared).toBe(0)
+    expect(useFileStore.getState().current.path).toBe('/a.md')
+    expect(useFileStore.getState().status).toBe('error')
+  })
+
+  it('a failed New commit rolls the editor back and keeps the old descriptor', async () => {
+    const port = makePort()
+    const { controller } = makeController({
+      port,
+      clearActiveFile: async () => {
+        throw new Error('clear failed')
+      },
+    })
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
+
+    await controller.newDocument()
+
+    expect(port.replaced).toEqual(['', '# current'])
+    expect(useFileStore.getState().current.path).toBe('/a.md')
+    expect(useFileStore.getState().status).toBe('error')
+  })
+
+  it('New does not change Main identity when the editor is unavailable', async () => {
+    let cleared = 0
+    const { controller } = makeController({
+      getPort: () => null,
+      clearActiveFile: async () => {
+        cleared++
+      },
+    })
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
+
+    await controller.newDocument()
+
+    expect(cleared).toBe(0)
+    expect(useFileStore.getState().current.path).toBe('/a.md')
+  })
+})
+
+describe('DocumentLifecycleController - save/write robustness', () => {
+  beforeEach(() => useFileStore.getState().resetToUntitled())
+
+  it('a synchronous getMarkdown throw is a write-failed, not a stuck saving state', async () => {
+    const port = makePort({
+      getMarkdown: () => {
+        throw new Error('Editor not ready')
+      },
+    })
+    const saveFile = vi.fn(async (): Promise<SaveOutcome> => okSave())
+    const { controller } = makeController({ port, saveFile })
+    loadDirty()
+
+    await controller.save()
+
+    expect(saveFile).not.toHaveBeenCalled()
+    expect(useFileStore.getState().status).toBe('error')
+    expect(useFileStore.getState().current.isDirty).toBe(true)
+  })
+})
+
+describe('DocumentLifecycleController - write lane and transition mutex', () => {
   beforeEach(() => useFileStore.getState().resetToUntitled())
 
   it('only one identity transition runs at a time', async () => {
-    let resolveOpen!: (v: OpenFileOutcome) => void
-    const openDeferred = new Promise<OpenFileOutcome>((r) => {
-      resolveOpen = r
+    let resolvePrepare!: (v: PrepareOpenOutcome) => void
+    const prepareDeferred = new Promise<PrepareOpenOutcome>((r) => {
+      resolvePrepare = r
     })
     let cleared = 0
     const { controller } = makeController({
-      openFile: () => openDeferred,
+      prepareOpen: () => prepareDeferred,
       clearActiveFile: async () => {
         cleared++
       },
@@ -238,24 +347,54 @@ describe('DocumentLifecycleController - identity transition serialization', () =
     await newP
     expect(cleared).toBe(0)
 
-    resolveOpen(okOpen('/b.md', '# B'))
+    resolvePrepare(okPrepare('/b.md', '# B'))
     await openP
-    expect(cleared).toBe(0) // open never clears; it loads /b.md
+    expect(cleared).toBe(0)
     expect(useFileStore.getState().current.path).toBe('/b.md')
   })
 
-  it('a transition awaits an in-flight save before proceeding', async () => {
-    let saveStarted = false
-    let resolveSave!: (v: SaveOutcome) => void
-    const saveDeferred = new Promise<SaveOutcome>((r) => {
-      resolveSave = r
+  it('public Save cannot start during an active Save As transition', async () => {
+    let resolveSaveAs!: (v: SaveOutcome) => void
+    const saveAsDeferred = new Promise<SaveOutcome>((r) => {
+      resolveSaveAs = r
+    })
+    let saveAsStarted = false
+    const saveFile = vi.fn(async (): Promise<SaveOutcome> => okSave())
+    const { controller } = makeController({
+      saveFile,
+      saveFileAs: async () => {
+        saveAsStarted = true
+        return saveAsDeferred
+      },
+    })
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
+
+    const saveAsP = controller.saveAs()
+    await vi.waitFor(() => expect(saveAsStarted).toBe(true))
+
+    await controller.save() // gated out: no new write to the old path
+    expect(saveFile).not.toHaveBeenCalled()
+
+    resolveSaveAs(okSave('/b.md'))
+    await saveAsP
+  })
+
+  it('a transition awaits all queued writes (two rapid saves)', async () => {
+    let calls = 0
+    let resolve1!: (v: SaveOutcome) => void
+    let resolve2!: (v: SaveOutcome) => void
+    const d1 = new Promise<SaveOutcome>((r) => {
+      resolve1 = r
+    })
+    const d2 = new Promise<SaveOutcome>((r) => {
+      resolve2 = r
     })
     let cleared = 0
     const { controller } = makeController({
       confirmDiscard: async () => 'discard',
       saveFile: async () => {
-        saveStarted = true
-        return saveDeferred
+        calls++
+        return calls === 1 ? d1 : d2
       },
       clearActiveFile: async () => {
         cleared++
@@ -263,15 +402,21 @@ describe('DocumentLifecycleController - identity transition serialization', () =
     })
     loadDirty()
 
-    const saveP = controller.save()
-    await vi.waitFor(() => expect(saveStarted).toBe(true))
+    const s1 = controller.save()
+    await vi.waitFor(() => expect(calls).toBe(1))
+    const s2 = controller.save()
+    await Promise.resolve()
+    expect(calls).toBe(1) // save2 is queued behind save1 (serialized)
 
     const newP = controller.newDocument()
-    expect(cleared).toBe(0) // still blocked on the in-flight save
+    resolve1(okSave())
+    await vi.waitFor(() => expect(calls).toBe(2))
+    expect(cleared).toBe(0) // still blocked on the second write
 
-    resolveSave(okSave())
-    await saveP
+    resolve2(okSave())
+    await s1
+    await s2
     await newP
-    expect(cleared).toBe(1) // New proceeded only after the save settled
+    expect(cleared).toBe(1)
   })
 })

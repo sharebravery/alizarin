@@ -2,7 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   DesktopAPI,
   PlatformInfo,
-  OpenFileOutcome,
+  PrepareOpenOutcome,
+  CommitOpenOutcome,
   SaveFileRequest,
   SaveFileAsRequest,
   SaveOutcome,
@@ -11,7 +12,9 @@ import type {
 import {
   DESKTOP_APP_GET_PLATFORM,
   DESKTOP_APP_NEW_WINDOW,
-  DESKTOP_FILES_OPEN_FILE,
+  DESKTOP_FILES_PREPARE_OPEN,
+  DESKTOP_FILES_COMMIT_OPEN,
+  DESKTOP_FILES_ABORT_OPEN,
   DESKTOP_FILES_SAVE_FILE,
   DESKTOP_FILES_SAVE_FILE_AS,
   DESKTOP_FILES_CLEAR_ACTIVE_FILE,
@@ -36,8 +39,12 @@ const api: DesktopAPI = {
       ipcRenderer.invoke(DESKTOP_APP_NEW_WINDOW) as Promise<void>,
   },
   files: {
-    openFile: (): Promise<OpenFileOutcome> =>
-      ipcRenderer.invoke(DESKTOP_FILES_OPEN_FILE) as Promise<OpenFileOutcome>,
+    prepareOpen: (): Promise<PrepareOpenOutcome> =>
+      ipcRenderer.invoke(DESKTOP_FILES_PREPARE_OPEN) as Promise<PrepareOpenOutcome>,
+    commitOpen: (operationId: string): Promise<CommitOpenOutcome> =>
+      ipcRenderer.invoke(DESKTOP_FILES_COMMIT_OPEN, operationId) as Promise<CommitOpenOutcome>,
+    abortOpen: (operationId: string): Promise<void> =>
+      ipcRenderer.invoke(DESKTOP_FILES_ABORT_OPEN, operationId) as Promise<void>,
     saveFile: (request: SaveFileRequest): Promise<SaveOutcome> =>
       ipcRenderer.invoke(DESKTOP_FILES_SAVE_FILE, request) as Promise<SaveOutcome>,
     saveFileAs: (request: SaveFileAsRequest): Promise<SaveOutcome> =>
