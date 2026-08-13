@@ -10,10 +10,11 @@ Before starting any phase, read:
 
 1. `docs/PRD.md`
 2. `docs/ARCHITECTURE.md`
-3. `docs/DESIGN_HANDOFF.md`
-4. this file
-5. `designs/alizarin/README.md`
-6. the current approved prototype and design tokens
+3. `docs/STATE_AND_LIFECYCLE.md`
+4. `docs/DESIGN_HANDOFF.md`
+5. this file
+6. `designs/alizarin/README.md`
+7. the current approved prototype and design tokens
 
 ### Rules for every phase
 
@@ -26,6 +27,7 @@ Before starting any phase, read:
 - Do not add speculative abstractions, dependencies, backend services, telemetry, AI, or plugin systems.
 - Treat **single application instance + hybrid window/sidebar navigation** as the v0.1 document model: each BrowserWindow has one active document and one optional folder context; sidebar file selection normally switches the current window's active document; explicit New Window / Open in New Window provides parallel work.
 - Continue using Electron IPC internally through the narrow typed `window.desktop` capability surface. Do **not** restore the base template's generic renderer-facing `window.ipcRenderer` or arbitrary channel invocation.
+- Treat `docs/STATE_AND_LIFECYCLE.md` as binding for state authority, async document transitions, path reservations, FileSession ownership, dirty guards and later Source/Sidebar integration.
 
 ---
 
@@ -254,7 +256,92 @@ Remove the temporary singleton-window assumptions and close the remaining Electr
 
 ### Gate
 
-Do not start Phase 5 until this phase is merged and the multi-window/active-file security boundary is stable.
+Phase 4.6 establishes the window/security boundary. **Do not jump directly to Phase 5. Complete Phase 4.7 first.**
+
+---
+
+## Phase 4.7 — Document lifecycle coordinator
+
+### Goal
+
+Centralize document identity/state transitions before Phase 5 adds Main-owned FileSession baselines and before Phase 6 adds rapid sidebar switching. Eliminate renderer/Main divergence caused by async New/Open/Save As/close timing.
+
+`docs/STATE_AND_LIFECYCLE.md` is the binding design for this phase.
+
+### Renderer lifecycle tasks
+
+- introduce one `DocumentLifecycleController` / equivalent used by titlebar, overflow menu and later sidebar commands;
+- classify New/Open/Sidebar switch/Save As as document-identity transitions;
+- allow only one identity transition per BrowserWindow at a time;
+- track in-flight save/write work and do not replace document identity until that work has settled;
+- retain the existing edit-revision rule: a successful save clears dirty only when no newer edit occurred during the save;
+- keep stale-result protection as defense-in-depth, but do not use it as a substitute for lifecycle serialization;
+- separate document-reset state updates from save-cancel/error updates; canceled Save must not behave like a document reset.
+
+### Dirty-guard tasks
+
+Implement the core dirty decision flow now for **New** and **Open File**:
+
+```text
+Save / Discard / Cancel
+```
+
+- `Save`: await save; proceed only if the document is actually clean afterward. If edits occurred during the save and it remains dirty, re-evaluate the guard instead of switching anyway;
+- `Discard`: proceed with the requested identity transition;
+- `Cancel`: leave editor/session unchanged.
+
+Phase 6 reuses this exact guard for Sidebar switching. Phase 9 extends it to window close/application quit; Phase 9 must not invent a second policy.
+
+### Editor-boundary tasks
+
+- evolve the Phase 4 `EditorHandle` into a small `DocumentPort` boundary that file/lifecycle code can use without Milkdown-specific branching;
+- `replaceMarkdown` must return a success/failure result;
+- use `try/finally` around programmatic dirty-suppression so a replacement exception cannot leave dirty tracking disabled;
+- keep full Markdown text out of Zustand.
+
+### Main lifecycle tasks
+
+- add a monotonic `documentEpoch` (or equivalent generation) per window;
+- identity-changing async work captures the epoch and may attach its result only if it is still current;
+- replace window-id-only pending path reservation semantics with a unique operation/reservation token;
+- only the exact reservation token may commit/release itself;
+- if a BrowserWindow disappears while filesystem work is still running, do not attach a session to that destroyed window;
+- do not release an in-flight filesystem operation's reservation merely because the BrowserWindow object was unregistered; release it from the operation completion/failure path;
+- keep trusted-main-frame IPC validation and current multi-window isolation intact.
+
+### Outcome/API tasks
+
+Where lifecycle control needs distinct behavior, stop overloading every non-success as `canceled`. Add typed cases as needed, such as:
+
+- `already-open`;
+- `busy`;
+- `superseded`;
+- existing `read-failed` / `write-failed`.
+
+Do not expose generic IPC to achieve this.
+
+### Required regression tests
+
+- Save As starts, then New is requested: the old Save As result cannot later reattach itself as the current Main document/session;
+- Open starts, then a newer identity transition is requested: stale result cannot replace the current document;
+- two same-window identity transitions cannot own/release the same pending reservation accidentally;
+- dirty New: Save/Discard/Cancel all preserve the documented behavior;
+- dirty Open: Save failure/conflict/cancel does not switch documents;
+- programmatic editor replacement failure restores dirty-listener operation and surfaces failure;
+- window destruction during in-flight identity filesystem work does not attach active ownership to a destroyed window;
+- Phase 4.6 duplicate-file/multi-window security tests remain green.
+
+### Do not
+
+- implement Phase 5 external-change conflict detection;
+- implement Phase 6 folder listing/sidebar file switching;
+- implement Source Mode;
+- redesign the UI beyond the minimum native/application dirty decision flow;
+- add new persistence/backend dependencies.
+
+### Gate
+
+Do not start Phase 5 until renderer/Main agree on document identity after every success/failure/cancel/stale path and the lifecycle tests above pass.
 
 ---
 
@@ -263,6 +350,8 @@ Do not start Phase 5 until this phase is merged and the multi-window/active-file
 ### Goal
 
 Prove Alizarin does not damage real Markdown documents and cannot silently overwrite externally changed files.
+
+**Prerequisite:** Phase 4.7 is merged. Follow `docs/STATE_AND_LIFECYCLE.md` for `FileSession`, canonical path, path reservation, raw-byte baseline and text-envelope rules.
 
 ### Markdown tasks
 
@@ -273,29 +362,35 @@ Prove Alizarin does not damage real Markdown documents and cannot silently overw
 - test links, image paths, lists, code, tables, mixed Chinese/English, heading structure;
 - include CRLF/LF, UTF-8 BOM/no-final-newline loss detection;
 - include frontmatter/raw HTML loss-detection fixtures even if advanced editing is not yet supported;
-- relative image paths must remain portable relative Markdown paths after round trip.
+- relative image paths must remain portable relative Markdown paths after round trip;
+- do not silently allow a known lossy unsupported construct: either preserve it safely or block destructive WYSIWYG replacement/save for that document.
 
 ### File-safety tasks
 
-- implement main-process `FileSession` baseline tracking for the active file owned through each window context;
+- introduce one Main-only canonical-path helper; `path.resolve()` alone is not canonical ownership identity;
+- implement Main-issued `FileSession` identity and prefer opaque `sessionId` for ordinary Save instead of renderer-selected path authority;
+- move on-disk baseline/fingerprint authority fully into Main; simplify/remove renderer baseline metadata not needed for presentation;
+- fingerprint actual disk bytes for conflict baseline and track BOM/line-ending/final-newline envelope separately;
 - maintain a canonical-path ownership index so the same file cannot become active in two competing windows;
-- make main process, not renderer/Zustand, the final authority for on-disk baseline/fingerprint comparison;
+- generalize same-path serialization so Open baseline reads and conflict/write decisions for one canonical path share one path coordinator;
 - run conflict check and write inside the same per-path serialized operation queue;
 - distinguish a real external change from a preceding Alizarin save in the same queue;
 - minimize the final check→replace race window;
 - add a typed `conflict` save outcome;
 - never overwrite on conflict;
 - remove any prepared temp file on conflict/failure;
-- refresh the main-owned baseline only after successful replacement.
+- refresh the Main-owned baseline only after successful replacement.
 
 ### Required concurrency tests
 
 - two overlapping saves from one Alizarin active-file session complete in order and do **not** create a false external conflict;
 - a real external edit between open/save is detected;
 - external delete/replacement is detected safely;
+- raw-byte-only external changes such as BOM/line-ending changes are not silently ignored;
 - failed/conflicting writes leave no temp artifacts;
-- renderer stale metadata cannot override main's filesystem authority;
-- independent windows saving different files do not interfere with one another.
+- renderer stale metadata cannot override Main's filesystem authority;
+- independent windows saving different files do not interfere with one another;
+- a symlink alias cannot trivially create a second active session for the same real file.
 
 ### Acceptance
 
@@ -324,13 +419,16 @@ Implement the Typora-style lightweight navigation model: **one active document p
 - if an explicit Open Folder root already contains the active file, keep that root instead of shrinking to the file's parent;
 - when an untitled document is first saved and no context exists, initialize the context from the save destination's parent directory;
 - switching files through Files must keep the current folder context stable;
-- folder context is window-local navigation metadata, not a proprietary workspace format.
+- folder context is window-local navigation metadata, not a proprietary workspace format;
+- keep the canonical folder root/capability in Main; renderer receives display/relative entries rather than arbitrary traversal authority;
+- do not follow directory symlinks outside the approved root.
 
 ### Files tasks
 
 - list `.md` / `.markdown` files and required directory structure for the approved folder context through narrow main/preload capabilities;
 - do not expose raw arbitrary filesystem traversal to renderer code;
-- selecting a file in Files normally switches the active document **in the current window** after the dirty-document guard succeeds;
+- selecting a file in Files normally switches the active document **in the current window** using the Phase 4.7 lifecycle controller and dirty guard;
+- serialize/guard rapid sidebar switches; do not run unrestricted parallel reads and apply whichever completion happens last;
 - add **Open in New Window** for explicit parallel viewing/editing;
 - if the selected canonical file is already active in another Alizarin window, focus that owner window rather than opening a competing editor;
 - keep the active-file indicator in sync with the current editor document.
@@ -340,6 +438,7 @@ Implement the Typora-style lightweight navigation model: **one active document p
 - derive Outline from the current window's active document headings;
 - navigate to headings;
 - refresh Outline when the active file changes;
+- do not serialize the full Markdown document into Zustand merely to build Outline;
 - persist sidebar expanded/collapsed preference if enabled;
 - preserve v5 active/hover visual language.
 
@@ -348,6 +447,7 @@ Implement the Typora-style lightweight navigation model: **one active document p
 - direct Open File with no context exposes sibling Markdown files from its parent directory;
 - explicit Open Folder keeps its root while files inside nested directories are selected;
 - sidebar selection replaces the active document in the same window only after dirty-state handling permits it;
+- rapid repeated sidebar selection cannot apply an older read result over a newer intent;
 - Open in New Window leaves the original window/document intact;
 - duplicate canonical file selection focuses the existing owner window;
 - two windows can hold different folder contexts without state/capability leakage;
@@ -382,7 +482,8 @@ Add raw Markdown editing without creating a second competing document model.
 - toggle with `Cmd/Ctrl + /` and menu command;
 - WYSIWYG → Source serialization;
 - Source → WYSIWYG parse/update with failure protection;
-- evolve the editor boundary so file actions ask for the authoritative Markdown from the active editor mode rather than branching on Milkdown/CodeMirror outside `src/editor/`;
+- extend the Phase 4.7 `DocumentPort` so file actions ask for authoritative Markdown from the active editor mode rather than branching on Milkdown/CodeMirror outside `src/editor/`;
+- define authority explicitly: ProseMirror while WYSIWYG is active, CodeMirror while Source Mode is active;
 - theme CodeMirror using Alizarin semantic tokens;
 - add mode-switch round-trip tests;
 - preserve dirty/file metadata correctly across mode switches, same-window file switching and windows.
@@ -412,7 +513,8 @@ Complete the approved v0.1 interaction shell after core editing/file safety work
 - editor font size setting;
 - optional word count setting, off by default;
 - remember-sidebar-state setting;
-- persist app-level preferences once and apply them consistently to existing/new windows.
+- implement one application-level preferences authority and propagate validated changes to existing/new windows;
+- if preference updates are pushed to renderer windows, expose a named typed subscription capability rather than generic `ipcRenderer.on(channel)`.
 
 ### Acceptance
 
@@ -428,7 +530,7 @@ Complete the approved v0.1 interaction shell after core editing/file safety work
 
 ### Goal
 
-Treat runtime quality and document lifecycle safety as features and remove edge-case regressions.
+Treat runtime quality and document lifecycle safety as features and remove edge-case regressions. Reuse the Phase 4.7 lifecycle/dirty policy and extend it to window close/application quit rather than creating a second state machine.
 
 ### Test matrix
 
@@ -484,6 +586,7 @@ Produce an installable, reviewable v0.1 candidate that behaves like a real deskt
 - do **not** register generic `.txt` in v0.1;
 - do not intentionally force Alizarin to become the user's default Markdown handler;
 - handle platform file-open entry points in main (including already-running application requests) and route them through the canonical file/window-session path;
+- unify macOS `open-file`, launch argv and `second-instance` into one Main routing path; buffer requests that arrive before app readiness;
 - if an OS-open target is already active in Alizarin, focus its owner window;
 - otherwise create an appropriate new editor window rather than unexpectedly replacing unrelated work in the currently focused window;
 - initialize the new window's folder context from the OS-opened file's parent directory unless a stronger explicit context applies;
