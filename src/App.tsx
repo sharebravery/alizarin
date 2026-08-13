@@ -2,6 +2,7 @@ import { useUiStore } from '@/stores/ui-store'
 import { Titlebar } from '@/components/Titlebar'
 import { Sidebar } from '@/components/Sidebar'
 import { EditorPane } from '@/components/EditorPane'
+import { Toast } from '@/components/Toast'
 
 function App() {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
@@ -13,6 +14,7 @@ function App() {
         <Sidebar />
         <EditorPane />
       </div>
+      <Toast />
     </div>
   )
 }

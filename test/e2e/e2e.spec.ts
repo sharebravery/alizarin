@@ -1,5 +1,7 @@
 import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import {
   type ElectronApplication,
   type Page,
@@ -15,6 +17,7 @@ const MOD = process.platform === 'darwin' ? 'Meta' : 'Control'
 let electronApp: ElectronApplication
 let page: Page
 let xvfbProcess: ChildProcess | undefined
+let tmpDir: string
 const consoleErrors: string[] = []
 
 function startXvfbOnLinux(): Promise<void> {
@@ -37,9 +40,34 @@ function startXvfbOnLinux(): Promise<void> {
   })
 }
 
+/** Stub the native Open File dialog to return a fixed path (or canceled). */
+async function stubOpenDialog(filePath: string | null): Promise<void> {
+  await electronApp.evaluate(({ dialog }, p) => {
+    dialog.showOpenDialog = () =>
+      Promise.resolve(
+        p === null
+          ? { canceled: true, filePaths: [] }
+          : { canceled: false, filePaths: [p] },
+      )
+  }, filePath)
+}
+
+/** Stub the native Save As dialog to return a fixed path (or canceled). */
+async function stubSaveDialog(filePath: string | null): Promise<void> {
+  await electronApp.evaluate(({ dialog }, p) => {
+    dialog.showSaveDialog = () =>
+      Promise.resolve(
+        p === null
+          ? { canceled: true, filePath: undefined }
+          : { canceled: false, filePath: p },
+      )
+  }, filePath)
+}
+
 test.beforeAll(async () => {
   test.setTimeout(30000)
   await startXvfbOnLinux()
+  tmpDir = mkdtempSync(path.join(tmpdir(), 'alizarin-e2e-'))
 
   electronApp = await electron.launch({
     // No --no-sandbox: the app must boot under the Phase 1 security posture
@@ -49,15 +77,12 @@ test.beforeAll(async () => {
     env: { ...process.env, NODE_ENV: 'development' },
   })
   page = await electronApp.firstWindow()
-  // Capture console errors / page errors so the editor can be checked for CSP
-  // violations under the strict Phase 1 production CSP.
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text())
   })
   page.on('pageerror', (err) => consoleErrors.push(String(err)))
 
   await page.locator('.titlebar').waitFor()
-  // Visual baseline: the approved v4 default state (sidebar collapsed, empty editor).
   await page.screenshot({ path: 'test/screenshots/default.png' })
 
   const mainWin: JSHandle<BrowserWindow> = await electronApp.browserWindow(page)
@@ -71,14 +96,15 @@ test.afterAll(async () => {
     await page.screenshot({ path: 'test/screenshots/e2e.png' })
     await page.close()
   }
-
   if (electronApp) {
     await electronApp.close()
   }
-
   if (xvfbProcess?.pid) {
     process.kill(-xvfbProcess.pid)
     xvfbProcess = undefined
+  }
+  if (tmpDir) {
+    rmSync(tmpDir, { recursive: true, force: true })
   }
 })
 
@@ -117,9 +143,13 @@ test.describe('[Alizarin] Phase 2 - application shell', () => {
     expect(await page.locator('.shell').getAttribute('data-sidebar')).toBe('closed')
   })
 
-  test('overflow menu shows Toggle Sidebar only (Source Mode / Settings hidden until implemented)', async () => {
+  test('overflow menu shows file commands + Toggle Sidebar (no Source/Settings yet)', async () => {
     await page.locator('[aria-label="More"]').click()
     const menuText = (await page.locator('.menu').textContent()) || ''
+    expect(menuText).toContain('New Document')
+    expect(menuText).toContain('Open File')
+    expect(menuText).toContain('Save')
+    expect(menuText).toContain('Save As')
     expect(menuText).toContain('Toggle Sidebar')
     expect(menuText).not.toContain('Source Mode')
     expect(menuText).not.toContain('Settings')
@@ -134,7 +164,6 @@ test.describe('[Alizarin] Phase 2 - application shell', () => {
     await expect(page.locator('.sidebar-empty-text')).toContainText('No document open')
     await tabs.nth(0).click() // Files
     await expect(page.locator('.sidebar-empty-text')).toContainText('No folder open')
-    // Leave the sidebar closed for subsequent editor tests.
     await page.locator('[aria-label="Toggle sidebar"]').click()
   })
 })
@@ -218,10 +247,74 @@ test.describe('[Alizarin] Phase 3 - editor', () => {
   })
 
   test('no CSP violations from the editor', async () => {
-    // Give deferred console errors a moment to surface.
     await page.waitForTimeout(500)
     const csp = consoleErrors.filter((e) => /Content Security Policy|Refused to/i.test(e))
     expect(csp).toEqual([])
+  })
+})
+
+test.describe('[Alizarin] Phase 4 - file lifecycle', () => {
+  test('new document, edit, Save As writes the file and clears dirty', async () => {
+    const docPath = path.join(tmpDir, 'a.md')
+    await stubSaveDialog(docPath)
+
+    await page.keyboard.press(`${MOD}+n`)
+    await page.locator('.ProseMirror').click()
+    await page.keyboard.type('# Hello Alizarin')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('Some content.')
+
+    // Untitled + dirty before save
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(1)
+
+    // Save (untitled -> Save As via the mocked dialog)
+    await page.keyboard.press(`${MOD}+s`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('a.md')
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(0)
+
+    // File on disk has the content (write was real, not optimistic)
+    expect(existsSync(docPath)).toBe(true)
+    const onDisk = readFileSync(docPath, 'utf8')
+    expect(onDisk).toContain('Hello Alizarin')
+    expect(onDisk).toContain('Some content.')
+  })
+
+  test('open loads the file content into the editor', async () => {
+    await stubOpenDialog(path.join(tmpDir, 'a.md'))
+    await page.keyboard.press(`${MOD}+n`)
+    await page.keyboard.press(`${MOD}+o`)
+    await expect(page.locator('.ProseMirror')).toContainText('Hello Alizarin')
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('a.md')
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(0)
+  })
+
+  test('edit, save, reopen preserves content', async () => {
+    // a.md is open from the previous test.
+    await page.locator('.ProseMirror').click()
+    await page.keyboard.type(' MARKER_EDIT')
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(1)
+    await page.keyboard.press(`${MOD}+s`)
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(0)
+
+    await page.keyboard.press(`${MOD}+n`)
+    await page.keyboard.press(`${MOD}+o`)
+    await expect(page.locator('.ProseMirror')).toContainText('MARKER_EDIT')
+  })
+
+  test('a failed write is reported as an error, never as success', async () => {
+    const badPath = path.join(tmpDir, 'no-such-dir', 'b.md')
+    await stubSaveDialog(badPath)
+    await page.keyboard.press(`${MOD}+n`)
+    await page.locator('.ProseMirror').click()
+    await page.keyboard.type('fail test')
+    await page.keyboard.press(`${MOD}+s`)
+
+    await expect(page.locator('.toast-error')).toBeVisible()
+    await expect(page.locator('.toast-error')).toContainText('Save failed')
+    // Not shown as saved: still Untitled, file not created
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    expect(existsSync(badPath)).toBe(false)
   })
 })
 
@@ -242,9 +335,7 @@ test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
   })
 
   test('app.getPlatform() reaches main and returns platform metadata', async () => {
-    const info = await page.evaluate(() =>
-      (window as any).desktop.app.getPlatform(),
-    )
+    const info = await page.evaluate(() => (window as any).desktop.app.getPlatform())
     expect(info).toBeTruthy()
     expect(info.platform).toBe(process.platform)
     expect(typeof info.arch).toBe('string')
@@ -252,9 +343,28 @@ test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
     expect(typeof info.appVersion).toBe('string')
   })
 
-  test('window.desktop exposes no generic invoke(channel) escape hatch', async () => {
-    const desktop = await page.evaluate(() => (window as any).desktop)
-    expect(desktop.invoke).toBeUndefined()
-    expect(desktop.files).toBeUndefined() // files.* arrive in Phase 4
+  test('window.desktop is a narrow typed bridge (no generic invoke, no raw fs)', async () => {
+    // Check types inside the renderer (functions do not survive serialization
+    // back to the test runner, so inspect them in-page and return strings).
+    const info = await page.evaluate(() => {
+      const d = (window as any).desktop
+      return {
+        invoke: typeof d.invoke,
+        files: typeof d.files,
+        openFile: typeof d.files?.openFile,
+        saveFile: typeof d.files?.saveFile,
+        saveFileAs: typeof d.files?.saveFileAs,
+        readFile: typeof d.files?.readFile,
+        openFolder: typeof d.files?.openFolder,
+      }
+    })
+    expect(info.invoke).toBe('undefined')
+    expect(info.files).toBe('object')
+    expect(info.openFile).toBe('function')
+    expect(info.saveFile).toBe('function')
+    expect(info.saveFileAs).toBe('function')
+    // readFile/openFolder arrive in Phase 6; no raw filesystem on the renderer.
+    expect(info.readFile).toBe('undefined')
+    expect(info.openFolder).toBe('undefined')
   })
 })

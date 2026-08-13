@@ -1,16 +1,39 @@
 import { useUiStore } from '@/stores/ui-store'
+import { useFileActions } from '@/features/files/use-file-actions'
 
 /**
- * Overflow menu. Only Toggle Sidebar is wired in Phase 2. Source Mode (Phase 7)
- * and Settings (Phase 8) are intentionally not rendered until they are
- * implemented, so no placeholder controls imply unsupported features
- * (DESIGN_HANDOFF §15, PRD §4.6).
+ * Overflow menu. File commands (New/Open/Save/Save As) are wired in Phase 4.
+ * Source Mode (Phase 7) and Settings (Phase 8) remain absent until implemented.
  */
 export function OverflowMenu({ onClose }: { onClose: () => void }) {
   const toggleSidebar = useUiStore((s) => s.toggleSidebar)
+  const { newDocument, openFile, save, saveAs } = useFileActions()
+
+  const run = (fn: () => Promise<void>) => {
+    void fn()
+    onClose()
+  }
 
   return (
     <div className="menu" role="menu" aria-label="Application menu">
+      <button type="button" role="menuitem" onClick={() => run(newDocument)}>
+        <span>New Document</span>
+        <span className="shortcut">⌘N</span>
+      </button>
+      <button type="button" role="menuitem" onClick={() => run(openFile)}>
+        <span>Open File…</span>
+        <span className="shortcut">⌘O</span>
+      </button>
+      <hr />
+      <button type="button" role="menuitem" onClick={() => run(save)}>
+        <span>Save</span>
+        <span className="shortcut">⌘S</span>
+      </button>
+      <button type="button" role="menuitem" onClick={() => run(saveAs)}>
+        <span>Save As…</span>
+        <span className="shortcut">⇧⌘S</span>
+      </button>
+      <hr />
       <button
         type="button"
         role="menuitem"
