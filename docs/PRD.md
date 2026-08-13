@@ -14,7 +14,7 @@ The core experience is deliberately simple:
 
 Markdown files remain ordinary `.md` files on disk. Alizarin must not require an account, proprietary document format, cloud service, or backend to perform its core job.
 
-Alizarin is a document editor, not a single-window utility. The application may run as one OS application instance while supporting multiple independent editor windows at the same time.
+Alizarin uses a **single application instance with a Typora-style hybrid document model**: a window edits one active document at a time, its Files sidebar provides fast switching among Markdown files in that window's folder context, and additional windows are available when the user wants documents or folders open side by side.
 
 The product goal is not to reproduce every feature of a knowledge-management tool or IDE. The goal is to make everyday Markdown writing feel fast, safe, visually refined, and native to a desktop writing workflow.
 
@@ -54,6 +54,7 @@ Alizarin must never silently damage or overwrite user content.
 - External file changes must not be silently overwritten.
 - Markdown round-trip behavior must be tested with real fixtures.
 - A failed save must be visible and recoverable.
+- Switching files or windows must never discard a dirty document silently.
 - Multiple windows must not weaken file authorization or conflict protection.
 
 Autosave is **not required for v0.1**. `Cmd/Ctrl + S` is the primary save action. Autosave may be evaluated later after conflict handling is proven safe.
@@ -62,15 +63,25 @@ Autosave is **not required for v0.1**. `Cmd/Ctrl + S` is the primary save action
 
 Chinese pinyin IME composition, undo/redo, selection, punctuation, and Chinese/English mixed editing are not secondary polish. Regressions here block release.
 
-### 3.6 Multi-window is normal document behavior
+### 3.6 Window, document and folder-context model
 
-v0.1 must support one application process with multiple BrowserWindows.
+v0.1 uses **one application instance with multiple BrowserWindows when useful**, but it does not force one file per window.
 
-- Each window owns its own active editor/document state.
-- Multiple different Markdown documents may be open in different windows simultaneously.
-- Opening a canonical file that is already open in another Alizarin window should focus the existing window rather than silently create two competing editors for the same file.
-- Closing one window must not close unrelated document windows.
-- App-global preferences may be shared across windows, but document/selection/history/dirty state is window-local.
+Each editor window has:
+
+- exactly one active Markdown document/editor at a time;
+- zero or one folder context used by the Files sidebar;
+- window-local selection, undo/redo history, dirty/save/error state and Source Mode state.
+
+Normal interaction:
+
+- clicking another file in the Files sidebar switches the **active document in the same window** after the dirty-document guard succeeds;
+- **Open File** normally opens/replaces the active document in the current window after the dirty-document guard succeeds;
+- **Open in New Window** explicitly opens a sidebar file in another Alizarin window;
+- **New Window** creates another independent editor window;
+- OS-originated file opens should not unexpectedly replace work in the currently focused editor window; they should route to an existing owner window for that file or an appropriate new window.
+
+One canonical file should have at most one active Alizarin editing authority in v0.1. If the same canonical file is already active in another window, Alizarin focuses that window instead of creating a competing editor.
 
 The current early implementation's single `BrowserWindow` variable is temporary implementation debt, not a product constraint.
 
@@ -84,14 +95,15 @@ Must support:
 - create an additional editor window without quitting/restarting the application;
 - open a local `.md` or `.markdown` file;
 - open a local folder as a lightweight file context;
+- switch among Markdown files in the current window's folder context;
+- explicitly open a file in a new window;
 - edit Markdown in live/WYSIWYG mode;
 - save to the current file;
 - Save As for a new/untitled document;
-- keep independent active documents in multiple windows;
 - detect a material external change before overwriting an already-open file;
 - surface dirty/saving/error state without a permanent status bar.
 
-The normal application model is **single application instance, multiple windows**, not single window.
+The normal model is **one active document per window plus sidebar file switching**, with multi-window available for parallel work. Tabs are not required for v0.1.
 
 ### 4.2 WYSIWYG Markdown editing
 
@@ -121,7 +133,7 @@ The UI must not expose unsupported formatting controls merely because a generic 
 - Switching modes must not lose content.
 - Source Mode state is window-local.
 
-### 4.4 Sidebar
+### 4.4 Sidebar and folder context
 
 The sidebar is optional and **collapsed by default on first run**.
 
@@ -130,13 +142,27 @@ It contains two views:
 - Files
 - Outline
 
+The Files view is a lightweight folder navigator, not a recent-files list.
+
+Folder-context rules:
+
+1. **Open Folder** explicitly sets that window's folder context to the selected folder.
+2. Opening a single file when the window has no explicit folder context sets the file's parent directory as the initial folder context.
+3. If the current window already has an explicit folder context and a selected file is inside it, keep that context instead of shrinking it to the file's immediate parent directory.
+4. Saving an untitled document may establish the save destination's parent directory as the folder context when the window does not already have one.
+5. A window may have no folder context, for example a fresh untitled document before Save As.
+
 Required v0.1 behavior:
 
 - toggle sidebar with the titlebar control or `Cmd/Ctrl + Shift + L`;
-- show Markdown files for the folder/context associated with that window;
+- show `.md` / `.markdown` files and the necessary directory structure for that window's folder context;
+- do not turn Files into a general-purpose code/project explorer in v0.1;
 - indicate the active file with the approved accent-rule language;
+- clicking another Markdown file switches the active document in the same window after the dirty-document guard;
+- provide **Open in New Window** for a file when the user wants parallel viewing/editing;
+- if a selected canonical file is active in another Alizarin window, focus that window instead of creating a second editing authority;
 - derive Outline from that window's active document headings;
-- clicking an outline item navigates to the heading;
+- clicking an Outline item navigates to the heading;
 - optionally remember the user's last sidebar collapsed/expanded state.
 
 Not required in v0.1:
@@ -196,7 +222,11 @@ Do **not** register or take ownership of generic `.txt` files in v0.1.
 
 Installation must not intentionally force Alizarin to become the user's default Markdown handler. The OS/user remains in control of the default application choice.
 
-When the OS asks an already-running Alizarin application to open a Markdown file, Alizarin should route that request into an appropriate document window. If that canonical file is already open, focus the existing window.
+When the OS asks Alizarin to open a Markdown file:
+
+- if that canonical file is already active, focus its existing Alizarin window;
+- otherwise open it in an appropriate new editor window rather than unexpectedly replacing unrelated unsaved work in the currently focused window;
+- initialize that new window's folder context from the file's parent directory unless a stronger explicit context applies.
 
 ## 5. Default application state
 
@@ -211,7 +241,7 @@ On first run / first clean launch:
 - no account/cloud UI;
 - document surface receives visual priority.
 
-The user may create additional windows immediately. Multiple windows are not an advanced mode.
+The user may create additional windows immediately. Multiple windows are normal desktop behavior, but ordinary file navigation should remain efficient inside one window through the Files sidebar.
 
 When an existing preference has been intentionally persisted, the app may restore that preference unless it conflicts with a safety requirement.
 
@@ -231,7 +261,7 @@ Do **not** implement:
 - custom sync service;
 - full workspace/project management;
 - multi-root workspaces;
-- tabs as a replacement for the required multi-window model;
+- tabs as a replacement for the approved window + sidebar model;
 - global search/command palette unless a later phase explicitly promotes it;
 - Mermaid, Math, linting, broken-link analysis, or frontmatter UI unless separately approved.
 
@@ -242,9 +272,10 @@ Do **not** implement:
 1. Open Alizarin.
 2. Open a `.md`/`.markdown` file.
 3. Document appears in live/WYSIWYG mode.
-4. User edits using keyboard and normal Markdown semantics.
-5. User presses `Cmd/Ctrl + S`.
-6. Save succeeds without changing semantic content beyond the editor's documented Markdown canonicalization rules.
+4. Its parent directory becomes the folder context if no stronger explicit context exists.
+5. User edits using keyboard and normal Markdown semantics.
+6. User presses `Cmd/Ctrl + S`.
+7. Save succeeds without changing semantic content beyond the editor's documented Markdown canonicalization rules.
 
 ### Flow B — create a new file
 
@@ -253,24 +284,34 @@ Do **not** implement:
 3. Press Save.
 4. Choose a `.md` destination.
 5. Continue editing the saved file.
+6. If the window had no folder context, use the destination's parent directory as its context.
 
-### Flow C — work with multiple documents
+### Flow C — navigate files in one window
 
-1. Keep one document open in the first window.
-2. Create another Alizarin window or open another Markdown file through the OS/application.
-3. Edit the second document independently.
-4. Saving, undo history, selection, dirty state and conflicts remain independent per window.
+1. Open a Markdown file or folder.
+2. Expand Files in the sidebar.
+3. Select another Markdown file in that folder context.
+4. Resolve any dirty-document decision for the current document.
+5. The selected file becomes the active document in the **same window**.
+6. Sidebar context remains stable.
+
+### Flow D — work with documents side by side
+
+1. Keep one document active in the first window.
+2. Choose **Open in New Window** for another file, or use **New Window** and open a document there.
+3. Edit the windows independently.
+4. Saving, selection, undo history, dirty state and conflicts remain independent per active document/window.
 5. Closing one window leaves unrelated windows intact.
 
-### Flow D — work inside a folder
+### Flow E — work inside an explicitly opened folder
 
 1. Open Folder.
-2. Sidebar may be expanded by the user.
-3. Files view lists relevant Markdown files for that window/context.
-4. Select a file and edit it.
-5. Switch to Outline to navigate headings.
+2. That folder becomes the window's explicit folder context.
+3. Files lists relevant Markdown files under that context.
+4. Selecting files changes the active document without changing the explicit root.
+5. Switch to Outline to navigate the current document's headings.
 
-### Flow E — inspect/edit raw Markdown
+### Flow F — inspect/edit raw Markdown
 
 1. Open a document.
 2. Press `Cmd/Ctrl + /`.
@@ -278,12 +319,12 @@ Do **not** implement:
 4. Switch back.
 5. No content is lost or semantically corrupted.
 
-### Flow F — open from the operating system
+### Flow G — open from the operating system
 
 1. User opens a registered `.md`/`.markdown` file from Finder/Explorer/the desktop shell.
-2. Alizarin launches or receives the open request in its existing application instance.
-3. The file opens in an appropriate editor window.
-4. If the same canonical file is already open, its existing window is focused instead of creating a competing editor.
+2. Alizarin launches or receives the request in its existing application instance.
+3. If the file is already active, focus its existing window.
+4. Otherwise open it in an appropriate new editor window with its parent directory as the initial folder context.
 
 ## 8. File-safety acceptance criteria
 
@@ -292,6 +333,7 @@ A v0.1 release candidate is blocked if any of the following occurs:
 - opening and saving a supported fixture loses content;
 - code fences, URLs, list structure, table structure, image paths, or headings are materially changed unexpectedly;
 - the app silently overwrites a file that changed externally after it was opened;
+- switching files silently discards dirty content;
 - two Alizarin windows can unknowingly create competing write authority for the same canonical file;
 - a failed save is presented as successful;
 - an unrelated renderer window can write to another window's authorized file session;
@@ -311,6 +353,7 @@ Implementation must follow the approved design handoff:
 - no permanent bottom status bar;
 - titlebar remains minimal;
 - floating formatting UI appears only contextually;
+- sidebar file switching feels like lightweight document navigation, not an IDE workspace;
 - every editor window follows the same Alizarin visual language;
 - prototype-only review controls must never ship.
 
@@ -318,14 +361,14 @@ See `docs/DESIGN_HANDOFF.md` and `designs/alizarin/`.
 
 ## 10. Success definition for v0.1
 
-Alizarin v0.1 is successful when a user can reliably use it as a daily local Markdown editor for ordinary technical writing, including working with several documents in parallel, without needing to think about the editor's internal model.
+Alizarin v0.1 is successful when a user can reliably use it as a daily local Markdown editor for ordinary technical writing: quickly switch nearby files in one window, open another window when parallel work is useful, and never have to think about the editor's internal model.
 
 The release is not judged by feature count. It is judged by:
 
 1. editing feel;
 2. Markdown fidelity;
 3. file safety;
-4. multi-window document workflow;
+4. window + sidebar document workflow;
 5. Chinese IME quality;
 6. visual polish;
 7. low interface friction.
