@@ -34,7 +34,7 @@ Do not wrap every editor element in generic application components merely to reu
 
 ### Application state
 
-- Zustand for renderer-local app/UI/current-document metadata
+- Zustand for renderer-local UI/current-document/folder-context presentation metadata
 - ProseMirror/Milkdown owns WYSIWYG document, selection, transactions, history and composition state
 - CodeMirror owns Source Mode editor state while Source Mode is active
 - app-level preferences are logically shared across windows and must not become contradictory per-window copies
@@ -45,29 +45,54 @@ Do not wrap every editor element in generic application components merely to reu
 - Playwright for Electron/application end-to-end flows
 - real Markdown fixture corpus for round-trip tests
 
-## 2. Application and window model
+## 2. Application, window and folder-context model
 
-Alizarin uses **one application instance/process with multiple BrowserWindows**.
+Alizarin uses **one application instance/process with multiple BrowserWindows**, but does not force one file per window.
 
 `app.requestSingleInstanceLock()` is an application-process constraint only. It must never be treated as a single-window product requirement.
 
-v0.1 window model:
+Each BrowserWindow has one `WindowContext`:
+
+```ts
+type WindowContext = {
+  windowId: number
+  folderPath: string | null       // canonical folder context for Files sidebar
+  folderIsExplicit: boolean       // true when chosen through Open Folder
+  activeFile: FileSession | null  // exactly one active document at a time
+}
+```
+
+v0.1 behavior:
 
 - multiple BrowserWindows may exist simultaneously;
-- each BrowserWindow contains one renderer and one active document/editor context at a time;
-- ProseMirror/CodeMirror/editor history/selection/dirty state are local to that window;
+- each window has exactly one active document/editor at a time;
+- Files sidebar navigation may replace the active document **inside the same window** after the dirty-document guard succeeds;
+- a window may have a folder context containing many Markdown files even though only one is active in the editor;
+- **Open in New Window** / **New Window** are explicit parallel-work actions, not the default result of every file selection;
+- ProseMirror/CodeMirror/editor history/selection/dirty state are local to the active document in that window;
 - closing one window does not close unrelated windows;
 - application-level preferences may be shared across windows;
-- one canonical file should have at most one active Alizarin editing authority in v0.1; opening the same canonical file again focuses its existing window instead of creating a competing editor.
+- one canonical file should have at most one active Alizarin editing authority in v0.1; opening the same canonical file again focuses its existing owner window instead of creating a competing editor.
 
 Main process owns a `WindowRegistry` rather than a singleton global `win`:
 
 ```text
 WindowRegistry
-windowId/webContentsId -> BrowserWindow + document/file-session identity
+windowId/webContentsId -> BrowserWindow + WindowContext
 ```
 
-Do not encode application logic around “the window”. APIs that require a parent window must resolve the BrowserWindow from the IPC/event sender or an explicit trusted window id.
+Do not encode application logic around “the window”. APIs requiring a parent window must resolve the BrowserWindow from the trusted IPC/event sender or an explicit trusted internal window id.
+
+### Folder-context rules
+
+1. **Open Folder** sets `folderPath` explicitly and `folderIsExplicit = true`.
+2. Opening a single file when no explicit folder context exists initializes `folderPath` from that file's parent directory.
+3. If an explicit folder context already contains the opened/selected file, keep the explicit root; do not shrink it to the file's immediate parent.
+4. Saving an untitled document may initialize the parent directory as the folder context if none exists.
+5. Switching files through the Files sidebar keeps the current folder context stable.
+6. An OS-originated file open should normally route to its existing owner window or an appropriate new window rather than replace unrelated work in the currently focused window.
+
+Folder context is navigation metadata, not document content and not a proprietary workspace format.
 
 ## 3. Repository shape
 
@@ -124,6 +149,24 @@ Electron main process
 Filesystem / native dialogs / OS integration
 ```
 
+### IPC policy versus the base template
+
+Alizarin **does use Electron IPC internally**, but must not restore the base template's generic renderer-facing `window.ipcRenderer` bridge.
+
+The template's generic `on/off/send/invoke(channel, ...)` surface is demonstration scaffolding, not Alizarin's production capability model.
+
+Renderer code should call named business capabilities such as:
+
+```ts
+window.desktop.files.openFile()
+window.desktop.files.openFolder()
+window.desktop.files.openFileInNewWindow(...)
+window.desktop.files.saveFile(...)
+window.desktop.app.newWindow()
+```
+
+Exact names may vary, but the renderer must never choose arbitrary IPC channel names.
+
 ### Required navigation policy
 
 An Alizarin renderer window is for Alizarin content only.
@@ -137,7 +180,7 @@ An Alizarin renderer window is for Alizarin content only.
 
 Every privileged IPC handler must validate that the event came from a trusted Alizarin main frame/window before filesystem or OS work occurs.
 
-With multiple windows, sender validation is also a correctness boundary: one renderer must not operate another window's file capability accidentally.
+With multiple windows, sender validation is also a correctness boundary: one renderer must not operate another window's file or folder capability accidentally.
 
 ### Prohibited
 
@@ -149,7 +192,7 @@ window.ipcRenderer.invoke(channel, ...)
 
 or any generic channel escape hatch to the renderer.
 
-Do not expose raw `fs`, `path`, `shell`, or arbitrary command execution through preload.
+Do not expose raw `fs`, `path`, `shell`, arbitrary directory traversal, or arbitrary command execution through preload.
 
 ## 5. Preload responsibilities
 
@@ -169,8 +212,10 @@ window.desktop = {
   files: {
     openFile(): Promise<OpenOutcome>
     openFolder(): Promise<OpenFolderOutcome>
+    openFileInNewWindow(pathOrEntry: FileEntryRef): Promise<OpenOutcome>
     saveFile(request: SaveFileRequest): Promise<SaveOutcome>
     saveFileAs(request: SaveFileAsRequest): Promise<SaveOutcome>
+    listFolderContext(): Promise<FolderListingOutcome>
   },
   app: {
     getPlatform(): Promise<PlatformInfo>
@@ -179,17 +224,17 @@ window.desktop = {
 }
 ```
 
-Exact names may vary. Never accept arbitrary IPC operation names from the renderer.
+This is conceptual. Exact names and whether a sidebar entry uses an opaque ref or validated canonical path may vary. Never accept arbitrary IPC operation names from the renderer.
 
 ## 6. Main process responsibilities
 
 The main process owns:
 
 - application and BrowserWindow lifecycle;
-- `WindowRegistry`;
-- window-scoped file authorization/session registry;
-- native Open / Save dialogs;
-- validated filesystem reads/writes;
+- `WindowRegistry` and `WindowContext`;
+- window-scoped file/folder authorization and session registry;
+- native Open / Save / Open Folder dialogs;
+- validated filesystem reads/writes and folder listings;
 - external file metadata/fingerprint checks;
 - canonical-path duplicate-open routing;
 - OS file-open routing;
@@ -207,6 +252,7 @@ Each renderer owns only the state for its BrowserWindow:
 - Milkdown Core editor UI;
 - CodeMirror Source Mode UI;
 - sidebar and outline presentation;
+- current folder-context presentation;
 - dirty/save/error presentation metadata;
 - contextual formatting controls;
 - non-privileged window-local interaction state.
@@ -217,7 +263,7 @@ Renderer requests native/file actions only through `window.desktop`.
 
 ### 8.1 ProseMirror / Milkdown owns
 
-Per window:
+For the active document in a window:
 
 - current WYSIWYG document tree;
 - current selection;
@@ -225,6 +271,8 @@ Per window:
 - undo/redo history;
 - composition/IME interaction;
 - editor-specific plugin state.
+
+Switching the active file in the same window replaces the editor document only after lifecycle/dirty protection allows the switch.
 
 ### 8.2 CodeMirror owns
 
@@ -241,6 +289,7 @@ Window-local application state such as:
 - sidebar open/collapsed;
 - active sidebar view: Files / Outline;
 - current file presentation metadata;
+- current folder-context presentation metadata;
 - dirty/save/error metadata;
 - non-document navigation/UI state.
 
@@ -290,15 +339,14 @@ src/editor/
 
 By Phase 7, file actions should depend on an editor/document port that returns the authoritative Markdown for the currently active mode rather than branching on Milkdown/CodeMirror details outside `src/editor/`.
 
-## 10. File session model
+## 10. File and folder session model
 
 Filesystem consistency authority belongs to the **main process**, not Zustand and not the renderer.
 
-Main maintains a window-scoped file/session registry conceptually like:
+The active file session is conceptually:
 
 ```ts
 type FileSession = {
-  windowId: number
   path: string | null              // canonical resolved path
   knownMtimeMs: number | null
   knownSize: number | null
@@ -306,12 +354,15 @@ type FileSession = {
 }
 ```
 
+It is owned through the window's `WindowContext`, while the canonical-path ownership index lets main answer “is this file already active elsewhere?”.
+
 Rules:
 
-- a path becomes writable for a window only through an approved native Open/Save As/OS-open flow;
-- authorization is scoped to the owning trusted renderer/window, not one global `Set<string>` shared by all windows;
-- canonical paths are used for session identity, write-queue keys and actual writes;
-- opening an already-active canonical file should focus its existing window rather than grant a second competing editing session;
+- a path becomes writable for a window only through an approved native Open/Save As/sidebar selection/OS-open flow;
+- folder listing capability is scoped to the approved folder context, not arbitrary filesystem traversal;
+- canonical paths are used for session identity, duplicate-open checks, write-queue keys and actual writes;
+- switching the active file releases/replaces the previous active file authority only after dirty-state lifecycle rules permit it;
+- opening an already-active canonical file focuses its existing owner window rather than granting a second competing editing session;
 - renderer metadata may mirror known values for UI purposes, but main is the final filesystem authority.
 
 ## 11. Save safety and concurrency
@@ -321,7 +372,7 @@ All operations for the same canonical path that participate in conflict/write de
 Before replacing an existing file:
 
 1. enter the per-path queue;
-2. compare current disk state/fingerprint with main's last known baseline for that file session;
+2. compare current disk state/fingerprint with main's last known baseline for that active file session;
 3. distinguish a real external material change from an earlier Alizarin save in the same queue;
 4. if materially changed externally, return a typed `conflict` outcome and do not overwrite;
 5. prepare/write the intended Markdown safely;
@@ -361,7 +412,7 @@ type OpenOutcome =
   | { ok: false; error: 'canceled' | 'read-failed'; message?: string }
 ```
 
-The same principle applies to future folder/read operations.
+The same principle applies to folder/list/read operations.
 
 ## 14. Markdown round-trip strategy
 
@@ -424,12 +475,15 @@ OS open request / launch argv / second-instance / macOS open-file
     ↓
 canonicalize Markdown path
     ↓
-existing FileSession?
+existing active owner?
     ├─ yes -> focus owning window
-    └─ no  -> create/select window -> authorize/read -> open document
+    └─ no  -> create appropriate new window
+              -> initialize parent folder context
+              -> authorize/read
+              -> make file active
 ```
 
-Do not put OS argument parsing in renderer code.
+Do not put OS argument parsing in renderer code, and do not replace unrelated work in the currently focused editor window merely because the OS delivered another file-open request.
 
 ## 17. Updater architecture
 
@@ -458,10 +512,11 @@ An execution agent may make local implementation choices inside this architectur
 - Electron → Tauri or another shell;
 - Milkdown Core + `@milkdown/react`/ProseMirror → another editor stack;
 - Markdown source-of-truth policy;
-- preload/IPC security model;
-- single application instance + multi-window product model;
+- typed preload/IPC security model or restore generic renderer-facing `ipcRenderer`;
+- single application instance + hybrid window/sidebar document model;
 - one canonical file / one active editing authority rule for v0.1;
 - main-process filesystem/session authority;
+- folder-context semantics into a proprietary workspace/project model;
 - state ownership boundaries;
 - local-first/no-backend core architecture;
 - repository into a monorepo;
