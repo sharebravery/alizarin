@@ -118,7 +118,14 @@ export const useFileStore = create<FileState>((set) => ({
       if (seq !== s.saveSeq) return s
 
       if (!result.ok) {
-        if (result.error === 'canceled') {
+        // Soft aborts: the write never (or should no longer) change identity.
+        // Return to idle, keep dirty, and do not surface an error toast.
+        if (
+          result.error === 'canceled' ||
+          result.error === 'already-open' ||
+          result.error === 'busy' ||
+          result.error === 'superseded'
+        ) {
           return { ...bumpDoc() }
         }
         return {

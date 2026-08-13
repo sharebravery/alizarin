@@ -7,6 +7,8 @@
 //
 // Phase 1 exposed `app.getPlatform()`. Phase 4 added `files.openFile/saveFile/
 // saveFileAs`. Phase 4.6 adds `app.newWindow()` and a typed `openFile` outcome.
+// Phase 4.7 distinguishes lifecycle-relevant non-success cases (`already-open`,
+// `busy`, `superseded`) and adds the dirty-guard `confirmDiscard()`.
 // `openFolder`/`readFile` arrive in Phase 6.
 
 export type DesktopPlatform = 'darwin' | 'win32' | 'linux'
@@ -28,10 +30,21 @@ export interface OpenedFile {
   fingerprint: string
 }
 
-/** Typed outcome of `files.openFile()`: success, user cancel, or a read failure. */
+/**
+ * Typed outcome of `files.openFile()`. Control-flow-distinct cases are NOT
+ * collapsed into `canceled` (STATE_AND_LIFECYCLE §14):
+ * - `canceled`: user dismissed the native dialog.
+ * - `already-open`: the chosen file is active in another window (owner focused).
+ * - `busy`: the path has a competing pending reservation.
+ * - `superseded`: the window's document identity changed while reading.
+ * - `read-failed`: dialog succeeded but the read failed.
+ */
 export type OpenFileOutcome =
   | { ok: true; file: OpenedFile }
   | { ok: false; error: 'canceled' }
+  | { ok: false; error: 'already-open' }
+  | { ok: false; error: 'busy' }
+  | { ok: false; error: 'superseded' }
   | { ok: false; error: 'read-failed'; message: string }
 
 /** Save to a known path (from a prior open or Save As). */
@@ -48,7 +61,14 @@ export interface SaveFileAsRequest {
 
 export type SaveOutcome =
   | { ok: true; path: string; mtimeMs: number; size: number; fingerprint: string }
-  | { ok: false; error: 'canceled' | 'write-failed'; message?: string }
+  | {
+      ok: false
+      error: 'canceled' | 'already-open' | 'busy' | 'superseded' | 'write-failed'
+      message?: string
+    }
+
+/** The three-way choice of the dirty-document guard. */
+export type DiscardChoice = 'save' | 'discard' | 'cancel'
 
 /**
  * Narrow, typed surface exposed to the renderer as `window.desktop`.
@@ -68,7 +88,9 @@ export interface DesktopAPI {
     saveFile(request: SaveFileRequest): Promise<SaveOutcome>
     /** Open the native Save As dialog and write to the chosen path. */
     saveFileAs(request: SaveFileAsRequest): Promise<SaveOutcome>
-    /** Release the window's active-file ownership (New Document). */
+    /** Release the window's active-file ownership + bump documentEpoch (New Document). */
     clearActiveFile(): Promise<void>
+    /** Native dirty-guard prompt: Save / Discard / Cancel. */
+    confirmDiscard(): Promise<DiscardChoice>
   }
 }

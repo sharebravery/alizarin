@@ -64,6 +64,14 @@ async function stubSaveDialog(filePath: string | null): Promise<void> {
   }, filePath)
 }
 
+/** Stub the dirty-guard prompt to return a fixed Save/Discard/Cancel choice. */
+async function stubDiscardChoice(choice: 'save' | 'discard' | 'cancel'): Promise<void> {
+  const response = choice === 'save' ? 0 : choice === 'discard' ? 1 : 2
+  await electronApp.evaluate(({ dialog }, r) => {
+    dialog.showMessageBox = () => Promise.resolve({ response: r, checkboxChecked: false })
+  }, response)
+}
+
 test.beforeAll(async () => {
   test.setTimeout(30000)
   await startXvfbOnLinux()
@@ -81,6 +89,13 @@ test.beforeAll(async () => {
     if (msg.type() === 'error') consoleErrors.push(msg.text())
   })
   page.on('pageerror', (err) => consoleErrors.push(String(err)))
+
+  // Default dirty-guard resolution: silently discard. This preserves the pre-4.7
+  // behavior for existing tests that press New/Open while a document is dirty;
+  // the dedicated Phase 4.7 tests override this per-test via stubDiscardChoice.
+  await electronApp.evaluate(({ dialog }) => {
+    dialog.showMessageBox = () => Promise.resolve({ response: 1, checkboxChecked: false })
+  })
 
   await page.locator('.titlebar').waitFor()
   await page.screenshot({ path: 'test/screenshots/default.png' })
@@ -581,6 +596,7 @@ test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
         openFile: typeof d.files?.openFile,
         saveFile: typeof d.files?.saveFile,
         saveFileAs: typeof d.files?.saveFileAs,
+        confirmDiscard: typeof d.files?.confirmDiscard,
         readFile: typeof d.files?.readFile,
         openFolder: typeof d.files?.openFolder,
       }
@@ -591,8 +607,93 @@ test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
     expect(info.openFile).toBe('function')
     expect(info.saveFile).toBe('function')
     expect(info.saveFileAs).toBe('function')
+    expect(info.confirmDiscard).toBe('function')
     // readFile/openFolder arrive in Phase 6; no raw filesystem on the renderer.
     expect(info.readFile).toBe('undefined')
     expect(info.openFolder).toBe('undefined')
+  })
+})
+
+test.describe('[Alizarin] Phase 4.7 - document lifecycle', () => {
+  test('dirty New with Cancel keeps the document unchanged', async () => {
+    await stubDiscardChoice('discard')
+    await page.keyboard.press(`${MOD}+n`)
+    await page.locator('.ProseMirror').click()
+    await page.keyboard.type('dirty content')
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(1)
+
+    await stubDiscardChoice('cancel')
+    await page.keyboard.press(`${MOD}+n`)
+    await page.waitForTimeout(200)
+
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(1)
+    await expect(page.locator('.ProseMirror')).toContainText('dirty content')
+  })
+
+  test('dirty New with Discard switches to a fresh untitled document', async () => {
+    await stubDiscardChoice('discard')
+    await page.keyboard.press(`${MOD}+n`)
+    await page.locator('.ProseMirror').click()
+    await page.keyboard.type('to be discarded')
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(1)
+
+    await stubDiscardChoice('discard')
+    await page.keyboard.press(`${MOD}+n`)
+
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(0)
+    await expect(page.locator('.ProseMirror')).not.toContainText('to be discarded')
+  })
+
+  test('dirty New with Save writes the document before switching', async () => {
+    await stubDiscardChoice('discard')
+    await page.keyboard.press(`${MOD}+n`)
+    await page.locator('.ProseMirror').click()
+    await page.keyboard.type('saved content')
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(1)
+
+    const docPath = path.join(tmpDir, 'guard-save.md')
+    await stubDiscardChoice('save')
+    await stubSaveDialog(docPath)
+    await page.keyboard.press(`${MOD}+n`)
+
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    expect(existsSync(docPath)).toBe(true)
+    expect(readFileSync(docPath, 'utf8')).toContain('saved content')
+  })
+
+  test('dirty Open with Cancel keeps the current document', async () => {
+    await stubDiscardChoice('discard')
+    await page.keyboard.press(`${MOD}+n`)
+    await page.locator('.ProseMirror').click()
+    await page.keyboard.type('keep me')
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(1)
+
+    await stubDiscardChoice('cancel')
+    await page.keyboard.press(`${MOD}+o`)
+    await page.waitForTimeout(200)
+
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    await expect(page.locator('.ProseMirror')).toContainText('keep me')
+  })
+
+  test('dirty Open with a failed save does not switch documents', async () => {
+    await stubDiscardChoice('discard')
+    await page.keyboard.press(`${MOD}+n`)
+    await page.locator('.ProseMirror').click()
+    await page.keyboard.type('unsaved content')
+    await expect(page.locator('.doc-title .dirty-dot')).toHaveCount(1)
+
+    const targetPath = path.join(tmpDir, 'guard-target.md')
+    writeFileSync(targetPath, '# target')
+    await stubDiscardChoice('save')
+    await stubSaveDialog(path.join(tmpDir, 'no-such-dir', 'x.md')) // write fails
+    await stubOpenDialog(targetPath)
+    await page.keyboard.press(`${MOD}+o`)
+
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    await expect(page.locator('.ProseMirror')).toContainText('unsaved content')
+    await expect(page.locator('.ProseMirror')).not.toContainText('target')
   })
 })

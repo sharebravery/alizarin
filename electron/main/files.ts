@@ -6,6 +6,7 @@ import {
   DESKTOP_FILES_SAVE_FILE,
   DESKTOP_FILES_SAVE_FILE_AS,
   DESKTOP_FILES_CLEAR_ACTIVE_FILE,
+  DESKTOP_FILES_CONFIRM_DISCARD,
 } from '../shared/channels'
 import { createWriteQueue } from './write-queue'
 import { atomicWrite, fingerprint } from './atomic-write'
@@ -16,6 +17,7 @@ import type {
   SaveFileAsRequest,
   SaveOutcome,
   OpenFileOutcome,
+  DiscardChoice,
 } from '../../src/shared/desktop-api'
 
 const MARKDOWN_FILTERS = [
@@ -36,8 +38,11 @@ function isNonEmptyString(value: unknown): value is string {
  * - Window-scoped authorization: `authorizedPaths` and `activeFile` live on the
  *   sender window's context. One renderer cannot reuse another window's
  *   authorization.
+ * - Identity transitions (Open/Save As) reserve their target with a unique
+ *   operation token, capture the window's `documentEpoch`, and attach their
+ *   result only if the epoch is still current (STATE_AND_LIFECYCLE §11 Rule C).
  * - Duplicate-open routing: opening a canonical path already active in another
- *   live window focuses that window instead of a competing session.
+ *   live window focuses that window and returns `already-open`.
  * - Each path is `resolve`d exactly once and used uniformly.
  * - Write serialization: writes to the same path are queued in order (process
  *   global). External-change detection arrives in Phase 5.
@@ -62,21 +67,28 @@ export function registerFileHandlers(registry: WindowRegistry): void {
 
     const path = resolve(result.filePaths[0])
 
-    // Pending reservation: the old activeFile stays until the read succeeds.
-    if (!registry.reserveActiveFile(event.sender.id, path)) {
-      const owner = registry.findByActiveFile(path, event.sender.id)
-      if (owner && !owner.window.isDestroyed()) {
-        if (owner.window.isMinimized()) owner.window.restore()
-        owner.window.focus()
+    // Operation-token reservation (old activeFile is untouched until commit).
+    const reservation = registry.reserve(event.sender.id, path, 'open')
+    if (!reservation.ok) {
+      if (reservation.error === 'already-open') {
+        const owner = registry.findByActiveFile(path, event.sender.id)
+        if (owner && !owner.window.isDestroyed()) {
+          if (owner.window.isMinimized()) owner.window.restore()
+          owner.window.focus()
+        }
       }
-      return { ok: false, error: 'canceled' }
+      return { ok: false, error: reservation.error }
     }
 
     try {
       const content = await readFile(path, 'utf8')
       const st = await stat(path)
+      // Attach only if this operation still owns the window's document identity.
+      const committed = registry.commitReservation(reservation.reservationId)
+      if (!committed.ok) {
+        return { ok: false, error: 'superseded' }
+      }
       context.authorizedPaths.add(path)
-      registry.commitActiveFile(event.sender.id, path)
       const file: OpenedFile = {
         path,
         content,
@@ -86,7 +98,7 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       }
       return { ok: true, file }
     } catch (err) {
-      registry.releaseReservation(event.sender.id, path)
+      registry.releaseReservation(reservation.reservationId)
       return {
         ok: false,
         error: 'read-failed',
@@ -145,23 +157,30 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       if (result.canceled || !result.filePath) return { ok: false, error: 'canceled' }
       const path = resolve(result.filePath)
 
-      // Pending reservation: the old activeFile stays until the write succeeds.
-      if (!registry.reserveActiveFile(event.sender.id, path)) {
-        const owner = registry.findByActiveFile(path, event.sender.id)
-        if (owner && !owner.window.isDestroyed()) {
-          if (owner.window.isMinimized()) owner.window.restore()
-          owner.window.focus()
+      // Operation-token reservation (old activeFile is untouched until commit).
+      const reservation = registry.reserve(event.sender.id, path, 'save-as')
+      if (!reservation.ok) {
+        if (reservation.error === 'already-open') {
+          const owner = registry.findByActiveFile(path, event.sender.id)
+          if (owner && !owner.window.isDestroyed()) {
+            if (owner.window.isMinimized()) owner.window.restore()
+            owner.window.focus()
+          }
         }
-        return { ok: false, error: 'canceled' }
+        return { ok: false, error: reservation.error }
       }
 
       try {
         const meta = await writeQueue.enqueue(path, () => atomicWrite(path, request.content))
+        // Attach only if this operation still owns the window's document identity.
+        const committed = registry.commitReservation(reservation.reservationId)
+        if (!committed.ok) {
+          return { ok: false, error: 'superseded' }
+        }
         record.context.authorizedPaths.add(path)
-        registry.commitActiveFile(event.sender.id, path)
         return { ok: true, path, ...meta }
       } catch (err) {
-        registry.releaseReservation(event.sender.id, path)
+        registry.releaseReservation(reservation.reservationId)
         return {
           ok: false,
           error: 'write-failed',
@@ -171,13 +190,32 @@ export function registerFileHandlers(registry: WindowRegistry): void {
     },
   )
 
-  // New Document releases the window's active-file ownership (duplicate-open
-  // routing must not consider a stale file still owned by this window).
+  // New Document releases the window's active-file ownership and bumps its
+  // documentEpoch, so any older in-flight Open/Save As cannot reattach itself.
   ipcMain.handle(DESKTOP_FILES_CLEAR_ACTIVE_FILE, (event): void => {
     const record = registry.resolveTrustedInvoke(event)
     if (!record) {
       throw new Error('Untrusted IPC sender')
     }
-    record.context.activeFile = null
+    registry.clearActiveFile(event.sender.id)
+  })
+
+  // Dirty-guard prompt (STATE_AND_LIFECYCLE §12): Save / Discard / Cancel.
+  ipcMain.handle(DESKTOP_FILES_CONFIRM_DISCARD, async (event): Promise<DiscardChoice> => {
+    const record = registry.resolveTrustedInvoke(event)
+    if (!record) {
+      throw new Error('Untrusted IPC sender')
+    }
+    const result = await dialog.showMessageBox(record.window, {
+      type: 'warning',
+      message: 'Discard unsaved changes?',
+      detail: 'The current document has unsaved changes.',
+      buttons: ['Save', 'Discard', 'Cancel'],
+      defaultId: 0,
+      cancelId: 2,
+    })
+    if (result.response === 0) return 'save'
+    if (result.response === 1) return 'discard'
+    return 'cancel'
   })
 }

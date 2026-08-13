@@ -6,6 +6,7 @@ import type {
   SaveFileRequest,
   SaveFileAsRequest,
   SaveOutcome,
+  DiscardChoice,
 } from '../../src/shared/desktop-api'
 import {
   DESKTOP_APP_GET_PLATFORM,
@@ -14,9 +15,10 @@ import {
   DESKTOP_FILES_SAVE_FILE,
   DESKTOP_FILES_SAVE_FILE_AS,
   DESKTOP_FILES_CLEAR_ACTIVE_FILE,
+  DESKTOP_FILES_CONFIRM_DISCARD,
 } from '../shared/channels'
 
-// Phase 1/4/4.6: narrow, typed `window.desktop` bridge.
+// Phase 1/4/4.6/4.7: narrow, typed `window.desktop` bridge.
 //
 // The renderer must NOT use `ipcRenderer` or arbitrary channel names. It only
 // sees the `DesktopAPI` contract. IPC channel names live in
@@ -42,6 +44,8 @@ const api: DesktopAPI = {
       ipcRenderer.invoke(DESKTOP_FILES_SAVE_FILE_AS, request) as Promise<SaveOutcome>,
     clearActiveFile: (): Promise<void> =>
       ipcRenderer.invoke(DESKTOP_FILES_CLEAR_ACTIVE_FILE) as Promise<void>,
+    confirmDiscard: (): Promise<DiscardChoice> =>
+      ipcRenderer.invoke(DESKTOP_FILES_CONFIRM_DISCARD) as Promise<DiscardChoice>,
   },
 }
 
