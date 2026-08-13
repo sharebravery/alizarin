@@ -62,10 +62,11 @@ export function registerFileHandlers(registry: WindowRegistry): void {
 
     const path = resolve(result.filePaths[0])
 
-    // Duplicate-open routing: focus the existing live owner window.
-    const owner = registry.findByActiveFile(path, event.sender.id)
-    if (owner) {
-      if (!owner.window.isDestroyed()) {
+    // Atomic claim: only one live window may own this canonical path.
+    const previousActiveFile = context.activeFile
+    if (!registry.claimActiveFile(event.sender.id, path)) {
+      const owner = registry.findByActiveFile(path, event.sender.id)
+      if (owner && !owner.window.isDestroyed()) {
         if (owner.window.isMinimized()) owner.window.restore()
         owner.window.focus()
       }
@@ -76,7 +77,6 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       const content = await readFile(path, 'utf8')
       const st = await stat(path)
       context.authorizedPaths.add(path)
-      context.activeFile = path
       const file: OpenedFile = {
         path,
         content,
@@ -86,6 +86,7 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       }
       return { ok: true, file }
     } catch (err) {
+      context.activeFile = previousActiveFile
       return {
         ok: false,
         error: 'read-failed',
@@ -105,7 +106,10 @@ export function registerFileHandlers(registry: WindowRegistry): void {
         return { ok: false, error: 'write-failed', message: 'Invalid save request' }
       }
       const path = resolve(request.path)
-      if (!context.authorizedPaths.has(path)) {
+      // Normal Save requires both authorization AND current active-file
+      // ownership; a stale authorization (e.g. after New Document) must not
+      // allow writing to a path now owned by another window.
+      if (!context.authorizedPaths.has(path) || context.activeFile !== path) {
         return { ok: false, error: 'write-failed', message: 'Path not authorized' }
       }
       try {
@@ -141,11 +145,11 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       if (result.canceled || !result.filePath) return { ok: false, error: 'canceled' }
       const path = resolve(result.filePath)
 
-      // One canonical file / one active editing authority: if another live
-      // window already owns this path, do not write; focus the owner instead.
-      const owner = registry.findByActiveFile(path, event.sender.id)
-      if (owner) {
-        if (!owner.window.isDestroyed()) {
+      // Atomic claim: only one live window may own this canonical path.
+      const previousActiveFile = record.context.activeFile
+      if (!registry.claimActiveFile(event.sender.id, path)) {
+        const owner = registry.findByActiveFile(path, event.sender.id)
+        if (owner && !owner.window.isDestroyed()) {
           if (owner.window.isMinimized()) owner.window.restore()
           owner.window.focus()
         }
@@ -155,10 +159,9 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       record.context.authorizedPaths.add(path)
       try {
         const meta = await writeQueue.enqueue(path, () => atomicWrite(path, request.content))
-        // Claim the active file only after a successful write (ARCHITECTURE §10).
-        record.context.activeFile = path
         return { ok: true, path, ...meta }
       } catch (err) {
+        record.context.activeFile = previousActiveFile
         return {
           ok: false,
           error: 'write-failed',

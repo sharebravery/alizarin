@@ -496,6 +496,39 @@ test.describe('[Alizarin] Phase 4.6 - multi-window', () => {
     await expect.poll(() => electronApp.windows().length).toBe(1)
   })
 
+  test('stale authorization does not allow saving a file released to another window', async () => {
+    // A (window 1) opens owner.md, then New Document (releases activeFile).
+    const ownerPath = path.join(tmpDir, 'owner.md')
+    writeFileSync(ownerPath, '# owner')
+    await stubOpenDialog(ownerPath)
+    await page.keyboard.press(`${MOD}+o`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('owner.md')
+
+    await page.keyboard.press(`${MOD}+n`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    await page.waitForTimeout(300) // clearActiveFile IPC completes
+
+    // B (window 2) opens owner.md, becoming its owner.
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+    const page2 = electronApp.windows()[1]
+    await page2.locator('.ProseMirror').waitFor()
+    await stubOpenDialog(ownerPath)
+    await page2.keyboard.press(`${MOD}+o`)
+    await expect(page2.locator('.doc-title .doc-name')).toHaveText('owner.md')
+
+    // A (window 1) directly saves to owner.md with a stale authorization.
+    const result = await page.evaluate(
+      (p) => (window as any).desktop.files.saveFile({ path: p, content: 'stale sneaky' }),
+      ownerPath,
+    )
+    expect(result.ok).toBe(false)
+    expect(readFileSync(ownerPath, 'utf8')).toBe('# owner') // disk unchanged
+
+    await page2.close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
+  })
+
   test('openFile returns typed canceled / read-failed outcomes', async () => {
     await electronApp.evaluate(({ dialog }) => {
       dialog.showOpenDialog = () => Promise.resolve({ canceled: true, filePaths: [] })

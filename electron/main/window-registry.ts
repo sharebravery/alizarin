@@ -85,4 +85,19 @@ export class WindowRegistry {
     }
     return undefined
   }
+
+  /**
+   * Atomically claim `canonicalPath` for the given window: returns true only if
+   * no other live window currently owns the path, and sets the window's
+   * `activeFile` to it. Synchronous (no await), so the check and the claim
+   * cannot interleave with another window's claim. The caller must restore the
+   * previous `activeFile` if its subsequent read/write fails.
+   */
+  claimActiveFile(webContentsId: number, canonicalPath: string): boolean {
+    const record = this.records.get(webContentsId)
+    if (!record || record.window.isDestroyed()) return false
+    if (this.findByActiveFile(canonicalPath, webContentsId)) return false
+    record.context.activeFile = canonicalPath
+    return true
+  }
 }

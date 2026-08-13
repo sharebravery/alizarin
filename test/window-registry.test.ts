@@ -109,4 +109,26 @@ describe('WindowRegistry', () => {
     const event = { sender: { id: 10, mainFrame }, senderFrame: mainFrame }
     expect(registry.resolveTrustedInvoke(event as never)).toBeUndefined()
   })
+
+  it('claimActiveFile: only one window can claim a path; release allows another', () => {
+    const registry = new WindowRegistry()
+    registry.register(mockWindow(10) as never)
+    registry.register(mockWindow(20) as never)
+
+    expect(registry.claimActiveFile(10, '/a.md')).toBe(true)
+    // Second window cannot claim the same path while the first holds it.
+    expect(registry.claimActiveFile(20, '/a.md')).toBe(false)
+
+    // Release window 10's claim; window 20 can now claim.
+    registry.resolveFromSender({ id: 10 } as never)!.context.activeFile = null
+    expect(registry.claimActiveFile(20, '/a.md')).toBe(true)
+    expect(registry.resolveFromSender({ id: 20 } as never)!.context.activeFile).toBe('/a.md')
+  })
+
+  it('claimActiveFile rejects unknown or destroyed windows', () => {
+    const registry = new WindowRegistry()
+    registry.register(mockWindow(10, true) as never) // destroyed
+    expect(registry.claimActiveFile(10, '/a.md')).toBe(false)
+    expect(registry.claimActiveFile(99, '/a.md')).toBe(false)
+  })
 })
