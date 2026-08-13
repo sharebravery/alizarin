@@ -1,0 +1,29 @@
+[package]
+name = "alizarin"
+version = "0.1.0"
+description = "Alizarin - local-first Markdown desktop editor"
+authors = ["Alizarin"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "alizarin_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+# E2E-only: compiles the WebdriverIO test plugins (embedded WebDriver server
+# + execute/mock API). Never enabled in normal or release builds; activated
+# only by `tauri build --features e2e` in the `test:e2e` script. Keeping these
+# optional ensures a normal `tauri build` contains zero WDIO code.
+e2e = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-plugin-wdio = { version = "1", optional = true }
+tauri-plugin-wdio-webdriver = { version = "1", optional = true }

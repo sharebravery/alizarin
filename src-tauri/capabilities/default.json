@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "R0 minimal capability for the main window. No filesystem, dialog, or WDIO permissions.",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:window:default"]
+}
