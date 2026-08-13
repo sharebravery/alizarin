@@ -57,8 +57,10 @@ export class WindowRegistry {
   resolveTrustedInvoke(event: IpcMainInvokeEvent): WindowRecord | undefined {
     const record = this.records.get(event.sender.id)
     if (!record || record.window.isDestroyed()) return undefined
+    // `senderFrame` is null after the frame has navigated or been destroyed, so
+    // a null frame must be rejected; only the window's actual main frame counts.
     const frame = event.senderFrame
-    if (frame !== null && frame !== event.sender.mainFrame) return undefined
+    if (!frame || frame !== event.sender.mainFrame) return undefined
     return record
   }
 

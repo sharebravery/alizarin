@@ -140,6 +140,18 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       })
       if (result.canceled || !result.filePath) return { ok: false, error: 'canceled' }
       const path = resolve(result.filePath)
+
+      // One canonical file / one active editing authority: if another live
+      // window already owns this path, do not write; focus the owner instead.
+      const owner = registry.findByActiveFile(path, event.sender.id)
+      if (owner) {
+        if (!owner.window.isDestroyed()) {
+          if (owner.window.isMinimized()) owner.window.restore()
+          owner.window.focus()
+        }
+        return { ok: false, error: 'canceled' }
+      }
+
       record.context.authorizedPaths.add(path)
       try {
         const meta = await writeQueue.enqueue(path, () => atomicWrite(path, request.content))

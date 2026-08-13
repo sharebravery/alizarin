@@ -469,6 +469,33 @@ test.describe('[Alizarin] Phase 4.6 - multi-window', () => {
     await expect.poll(() => electronApp.windows().length).toBe(1)
   })
 
+  test('Save As to an already-active file is blocked and keeps the owner', async () => {
+    // Self-contained: window 1 opens owner.md.
+    const ownerPath = path.join(tmpDir, 'owner.md')
+    writeFileSync(ownerPath, '# owner')
+    await stubOpenDialog(ownerPath)
+    await page.keyboard.press(`${MOD}+o`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('owner.md')
+
+    // Window 2 tries Save As to the same owner.md.
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+    const page2 = electronApp.windows()[1]
+    await page2.locator('.ProseMirror').waitFor()
+    await page2.locator('.ProseMirror').click()
+    await page2.keyboard.type('B content')
+
+    await stubSaveDialog(ownerPath)
+    await page2.keyboard.press(`${MOD}+Shift+s`)
+
+    // Disk unchanged; window 2 stays Untitled (does not gain ownership).
+    await expect(page2.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    expect(readFileSync(ownerPath, 'utf8')).toBe('# owner')
+
+    await page2.close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
+  })
+
   test('openFile returns typed canceled / read-failed outcomes', async () => {
     await electronApp.evaluate(({ dialog }) => {
       dialog.showOpenDialog = () => Promise.resolve({ canceled: true, filePaths: [] })

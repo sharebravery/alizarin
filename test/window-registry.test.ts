@@ -19,13 +19,6 @@ function mockWindow(id: number, destroyed = false): MockWindow {
   }
 }
 
-function mockEvent(id: number, senderFrame: object | null) {
-  return {
-    sender: { id, mainFrame: {} },
-    senderFrame,
-  }
-}
-
 describe('WindowRegistry', () => {
   it('registers and resolves windows by webContents id', () => {
     const registry = new WindowRegistry()
@@ -86,23 +79,34 @@ describe('WindowRegistry', () => {
     expect(registry.findByActiveFile('/a.md', 10)).toBeUndefined()
   })
 
-  it('resolveTrustedInvoke accepts the main frame and rejects subframes/destroyed', () => {
+  it('resolveTrustedInvoke accepts only the main frame', () => {
     const registry = new WindowRegistry()
     registry.register(mockWindow(10, false) as never)
 
-    // Main frame (senderFrame null) -> resolved.
-    expect(registry.resolveTrustedInvoke(mockEvent(10, null) as never)).toBeDefined()
+    const mainFrame = {}
+
+    // Main frame (senderFrame === sender.mainFrame) -> resolved.
+    const main = { sender: { id: 10, mainFrame }, senderFrame: mainFrame }
+    expect(registry.resolveTrustedInvoke(main as never)).toBeDefined()
+
+    // Null senderFrame (navigated/destroyed frame) -> rejected.
+    const nullFrame = { sender: { id: 10, mainFrame }, senderFrame: null }
+    expect(registry.resolveTrustedInvoke(nullFrame as never)).toBeUndefined()
 
     // Subframe (senderFrame !== mainFrame) -> rejected.
-    expect(registry.resolveTrustedInvoke(mockEvent(10, { sub: true }) as never)).toBeUndefined()
+    const subframe = { sender: { id: 10, mainFrame }, senderFrame: {} }
+    expect(registry.resolveTrustedInvoke(subframe as never)).toBeUndefined()
 
     // Unknown sender -> rejected.
-    expect(registry.resolveTrustedInvoke(mockEvent(99, null) as never)).toBeUndefined()
+    const unknown = { sender: { id: 99, mainFrame }, senderFrame: mainFrame }
+    expect(registry.resolveTrustedInvoke(unknown as never)).toBeUndefined()
   })
 
   it('resolveTrustedInvoke rejects a destroyed window', () => {
     const registry = new WindowRegistry()
     registry.register(mockWindow(10, true) as never) // destroyed
-    expect(registry.resolveTrustedInvoke(mockEvent(10, null) as never)).toBeUndefined()
+    const mainFrame = {}
+    const event = { sender: { id: 10, mainFrame }, senderFrame: mainFrame }
+    expect(registry.resolveTrustedInvoke(event as never)).toBeUndefined()
   })
 })
