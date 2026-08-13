@@ -18,6 +18,13 @@ export interface DocumentPort {
   replaceMarkdown(markdown: string): EditorResult
   /** Active editor mode ('wysiwyg' in v0.1; 'source' arrives in Phase 7). */
   getMode(): 'wysiwyg'
+  /**
+   * Lock/unlock user editing. The WYSIWYG implementation must genuinely disable
+   * ProseMirror input (EditorView.setProps editable), not a CSS/pointer-events
+   * mask. Used to freeze the old document while an identity transition reads and
+   * swaps it, so no keystroke is silently dropped.
+   */
+  setEditable(editable: boolean): EditorResult
 }
 
 let port: DocumentPort | null = null

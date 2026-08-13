@@ -61,6 +61,10 @@ export function registerFileHandlers(registry: WindowRegistry): void {
     if (!record) {
       return { ok: false, error: 'read-failed', message: 'Untrusted IPC sender' }
     }
+    // Cache the primitive sender id BEFORE the first await: after the dialog/read
+    // the WebContents may be destroyed and reading event.sender.id would throw
+    // "Object has been destroyed". All completion paths use senderId only.
+    const senderId = event.sender.id
 
     const result = await dialog.showOpenDialog(record.window, {
       properties: ['openFile'],
@@ -73,10 +77,10 @@ export function registerFileHandlers(registry: WindowRegistry): void {
     const path = resolve(result.filePaths[0])
 
     // Operation-token reservation (old activeFile is untouched until commit).
-    const reservation = registry.reserve(event.sender.id, path, 'open')
+    const reservation = registry.reserve(senderId, path, 'open')
     if (!reservation.ok) {
       if (reservation.error === 'already-open') {
-        const owner = registry.findByActiveFile(path, event.sender.id)
+        const owner = registry.findByActiveFile(path, senderId)
         if (owner && !owner.window.isDestroyed()) {
           if (owner.window.isMinimized()) owner.window.restore()
           owner.window.focus()
@@ -91,7 +95,7 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       // Read finished. Advance to 'prepared' only if the window is still live and
       // its epoch is current; a destroyed/stale window releases the reservation
       // here (this operation's own completion path) and reports superseded.
-      const finished = registry.finishPrepareOpen(event.sender.id, reservation.reservationId)
+      const finished = registry.finishPrepareOpen(senderId, reservation.reservationId)
       if (!finished.ok) {
         return { ok: false, error: 'superseded' }
       }
@@ -104,7 +108,7 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       }
       return { ok: true, operationId: reservation.reservationId, file }
     } catch (err) {
-      registry.failOpen(event.sender.id, reservation.reservationId)
+      registry.failOpen(senderId, reservation.reservationId)
       return {
         ok: false,
         error: 'read-failed',
@@ -177,6 +181,8 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       if (request == null || typeof request.content !== 'string') {
         return { ok: false, error: 'write-failed', message: 'Invalid save request' }
       }
+      // Cache the primitive sender id BEFORE the first await (see prepareOpen).
+      const senderId = event.sender.id
       const defaultPath = isNonEmptyString(request.defaultPath)
         ? request.defaultPath
         : 'Untitled.md'
@@ -188,10 +194,10 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       const path = resolve(result.filePath)
 
       // Operation-token reservation (old activeFile is untouched until commit).
-      const reservation = registry.reserve(event.sender.id, path, 'save-as')
+      const reservation = registry.reserve(senderId, path, 'save-as')
       if (!reservation.ok) {
         if (reservation.error === 'already-open') {
-          const owner = registry.findByActiveFile(path, event.sender.id)
+          const owner = registry.findByActiveFile(path, senderId)
           if (owner && !owner.window.isDestroyed()) {
             if (owner.window.isMinimized()) owner.window.restore()
             owner.window.focus()
@@ -203,14 +209,14 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       try {
         const meta = await writeQueue.enqueue(path, () => atomicWrite(path, request.content))
         // Attach only if this operation still owns the window's document identity.
-        const committed = registry.commitSaveAs(event.sender.id, reservation.reservationId)
+        const committed = registry.commitSaveAs(senderId, reservation.reservationId)
         if (!committed.ok) {
           return { ok: false, error: 'superseded' }
         }
         record.context.authorizedPaths.add(path)
         return { ok: true, path, ...meta }
       } catch (err) {
-        registry.releaseSaveAs(event.sender.id, reservation.reservationId)
+        registry.releaseSaveAs(senderId, reservation.reservationId)
         return {
           ok: false,
           error: 'write-failed',

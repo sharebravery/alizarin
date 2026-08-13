@@ -24,8 +24,10 @@ const okPrepare = (path = '/b.md', content = '# B'): PrepareOpenOutcome => ({
 
 function makePort(overrides: Partial<EditorDocumentPort> = {}): EditorDocumentPort & {
   replaced: string[]
+  editableLog: boolean[]
 } {
   const replaced: string[] = []
+  const editableLog: boolean[] = []
   return {
     getMarkdown: () => '# current',
     replaceMarkdown: (md) => {
@@ -33,8 +35,13 @@ function makePort(overrides: Partial<EditorDocumentPort> = {}): EditorDocumentPo
       return { ok: true }
     },
     getMode: () => 'wysiwyg',
+    setEditable: (editable) => {
+      editableLog.push(editable)
+      return { ok: true }
+    },
     ...overrides,
     replaced,
+    editableLog,
   }
 }
 
@@ -418,5 +425,149 @@ describe('DocumentLifecycleController - write lane and transition mutex', () => 
     await s2
     await newP
     expect(cleared).toBe(1)
+  })
+})
+
+describe('DocumentLifecycleController - editable lock during identity transitions', () => {
+  beforeEach(() => useFileStore.getState().resetToUntitled())
+
+  it('Open locks editing before prepareOpen and restores it on success', async () => {
+    const prepareOpen = vi.fn(async (): Promise<PrepareOpenOutcome> => okPrepare())
+    const { controller, port } = makeController({ prepareOpen })
+
+    await controller.openFile()
+
+    expect(port.editableLog).toEqual([false, true])
+    expect(prepareOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it('Open keeps the editor locked across a deferred read', async () => {
+    let resolvePrepare!: (v: PrepareOpenOutcome) => void
+    const prepareDeferred = new Promise<PrepareOpenOutcome>((r) => {
+      resolvePrepare = r
+    })
+    const { controller, port } = makeController({ prepareOpen: () => prepareDeferred })
+
+    const openP = controller.openFile()
+    await vi.waitFor(() => expect(port.editableLog).toEqual([false]))
+    // Still locked while the read is pending (not just around replaceMarkdown).
+    expect(port.editableLog).toEqual([false])
+
+    resolvePrepare(okPrepare())
+    await openP
+    expect(port.editableLog).toEqual([false, true])
+  })
+
+  it('Open keeps the editor locked across a deferred commit', async () => {
+    let resolveCommit!: (v: CommitOpenOutcome) => void
+    const commitDeferred = new Promise<CommitOpenOutcome>((r) => {
+      resolveCommit = r
+    })
+    const { controller, port } = makeController({
+      prepareOpen: async () => okPrepare(),
+      commitOpen: () => commitDeferred,
+    })
+
+    const openP = controller.openFile()
+    await vi.waitFor(() => expect(port.replaced).toEqual(['# B']))
+    // Candidate is loaded but still locked until commit resolves.
+    expect(port.editableLog).toEqual([false])
+
+    resolveCommit({ ok: true })
+    await openP
+    expect(port.editableLog).toEqual([false, true])
+  })
+
+  it('Open canceled / read-failed / replace-failed / superseded all restore editing', async () => {
+    const aborted: string[] = []
+    const { controller, port } = makeController({
+      prepareOpen: async () => ({ ok: false, error: 'canceled' }),
+      abortOpen: async (id) => {
+        aborted.push(id)
+      },
+    })
+    await controller.openFile()
+    expect(port.editableLog).toEqual([false, true])
+
+    // read-failed
+    const c2 = makeController({
+      prepareOpen: async () => ({ ok: false, error: 'read-failed', message: 'boom' }),
+    }).controller
+    await c2.openFile()
+
+    // replace-failed
+    const p3 = makePort({ replaceMarkdown: () => ({ ok: false, message: 'replace failed' }) })
+    const c3 = makeController({
+      port: p3,
+      prepareOpen: async () => okPrepare(),
+      abortOpen: async (id) => {
+        aborted.push(id)
+      },
+    }).controller
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
+    await c3.openFile()
+    expect(aborted).toContain('op-1')
+
+    // commit-superseded
+    const p4 = makePort()
+    const c4 = makeController({
+      port: p4,
+      prepareOpen: async () => okPrepare(),
+      commitOpen: async () => ({ ok: false, error: 'superseded' }),
+    }).controller
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
+    await c4.openFile()
+    expect(p4.editableLog).toEqual([false, true])
+    expect(p4.replaced).toEqual(['# B', '# current']) // rolled back
+  })
+
+  it('New success / replace-failed / clear-failed all restore editing', async () => {
+    // success
+    const { controller, port } = makeController()
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
+    await controller.newDocument()
+    expect(port.editableLog).toEqual([false, true])
+
+    // replace-failed: no clearActiveFile
+    let cleared = 0
+    const p2 = makePort({ replaceMarkdown: () => ({ ok: false, message: 'replace failed' }) })
+    const c2 = makeController({
+      port: p2,
+      clearActiveFile: async () => {
+        cleared++
+      },
+    }).controller
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
+    await c2.newDocument()
+    expect(cleared).toBe(0)
+    expect(p2.editableLog).toEqual([false, true])
+
+    // clear-failed: rollback
+    const p3 = makePort()
+    const c3 = makeController({
+      port: p3,
+      clearActiveFile: async () => {
+        throw new Error('clear failed')
+      },
+    }).controller
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
+    await c3.newDocument()
+    expect(p3.editableLog).toEqual([false, true])
+    expect(p3.replaced).toEqual(['', '# current']) // rolled back
+  })
+
+  it('a setEditable(false) failure aborts the transition before any Main identity change', async () => {
+    const port = makePort({
+      setEditable: (editable) => (editable ? { ok: true } : { ok: false, message: 'lock failed' }),
+    })
+    const prepareOpen = vi.fn(async (): Promise<PrepareOpenOutcome> => okPrepare())
+    const { controller } = makeController({ port, prepareOpen })
+    useFileStore.getState().setLoaded({ path: '/a.md', mtimeMs: 1, fingerprint: 'fp' })
+
+    await controller.openFile()
+
+    expect(prepareOpen).not.toHaveBeenCalled()
+    expect(useFileStore.getState().current.path).toBe('/a.md')
+    expect(useFileStore.getState().status).toBe('error')
   })
 })

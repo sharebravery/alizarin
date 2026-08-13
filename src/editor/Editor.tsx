@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
 import { getMarkdown, replaceAll } from '@milkdown/kit/utils'
+import { editorViewCtx } from '@milkdown/kit/core'
 import { createEditor } from './create-editor'
 import { setDocumentPort, runSuppressed } from './document-port'
 import { useFileStore } from '@/stores/file-store'
@@ -51,6 +52,20 @@ function MilkdownEditor() {
         }
       },
       getMode: () => 'wysiwyg',
+      setEditable: (editable) => {
+        const editor = get()
+        if (!editor) return { ok: false, message: 'Editor not ready' }
+        try {
+          // Genuinely lock ProseMirror input via the EditorView editable prop
+          // (not a CSS/pointer-events mask, which IME/keyboard would bypass).
+          editor.action((ctx) => {
+            ctx.get(editorViewCtx).setProps({ editable: () => editable })
+          })
+          return { ok: true }
+        } catch (err) {
+          return { ok: false, message: err instanceof Error ? err.message : String(err) }
+        }
+      },
     })
     return () => setDocumentPort(null)
   }, [get])

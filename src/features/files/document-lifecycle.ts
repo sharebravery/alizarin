@@ -178,28 +178,40 @@ export class DocumentLifecycleController {
       this.reportLifecycleError('Editor not ready')
       return
     }
-    // Capture the old Markdown for rollback; replace the editor while Main still
-    // owns the old file (replacement is reversible, Main's release is not).
-    let previousMarkdown: string
-    try {
-      previousMarkdown = port.getMarkdown()
-    } catch (err) {
-      this.reportLifecycleError(errorMessage(err))
-      return
-    }
-    const replaced = port.replaceMarkdown('')
-    if (!replaced.ok) {
-      this.reportLifecycleError(replaced.message)
+    // Lock editing before any identity change so no keystroke is silently dropped
+    // between the replacement and the Main commit (STATE_AND_LIFECYCLE §5).
+    const locked = port.setEditable(false)
+    if (!locked.ok) {
+      this.reportLifecycleError(locked.message)
       return
     }
     try {
-      await this.deps.clearActiveFile()
-    } catch (err) {
-      port.replaceMarkdown(previousMarkdown)
-      this.reportLifecycleError(errorMessage(err))
-      return
+      // Capture the old Markdown for rollback; replace the editor while Main still
+      // owns the old file (replacement is reversible, Main's release is not).
+      let previousMarkdown: string
+      try {
+        previousMarkdown = port.getMarkdown()
+      } catch (err) {
+        this.reportLifecycleError(errorMessage(err))
+        return
+      }
+      const replaced = port.replaceMarkdown('')
+      if (!replaced.ok) {
+        this.reportLifecycleError(replaced.message)
+        return
+      }
+      try {
+        await this.deps.clearActiveFile()
+      } catch (err) {
+        port.replaceMarkdown(previousMarkdown)
+        this.reportLifecycleError(errorMessage(err))
+        return
+      }
+      useFileStore.getState().resetToUntitled()
+    } finally {
+      const restored = port.setEditable(true)
+      if (!restored.ok) this.reportLifecycleError(restored.message)
     }
-    useFileStore.getState().resetToUntitled()
   }
 
   private async doOpen(): Promise<void> {
@@ -210,40 +222,52 @@ export class DocumentLifecycleController {
       this.reportLifecycleError('Editor not ready')
       return
     }
-    const prepared = await this.deps.prepareOpen()
-    if (!prepared.ok) {
-      if (prepared.error === 'read-failed') {
-        this.reportLifecycleError(prepared.message || 'Failed to open file')
-      }
+    // Lock editing before the dialog/read so the old document cannot produce new
+    // edits that the candidate replace would then overwrite.
+    const locked = port.setEditable(false)
+    if (!locked.ok) {
+      this.reportLifecycleError(locked.message)
       return
     }
-
-    let previousMarkdown: string
     try {
-      previousMarkdown = port.getMarkdown()
-    } catch (err) {
-      await this.deps.abortOpen(prepared.operationId)
-      this.reportLifecycleError(errorMessage(err))
-      return
+      const prepared = await this.deps.prepareOpen()
+      if (!prepared.ok) {
+        if (prepared.error === 'read-failed') {
+          this.reportLifecycleError(prepared.message || 'Failed to open file')
+        }
+        return
+      }
+
+      let previousMarkdown: string
+      try {
+        previousMarkdown = port.getMarkdown()
+      } catch (err) {
+        await this.deps.abortOpen(prepared.operationId)
+        this.reportLifecycleError(errorMessage(err))
+        return
+      }
+      const replaced = port.replaceMarkdown(prepared.file.content)
+      if (!replaced.ok) {
+        await this.deps.abortOpen(prepared.operationId)
+        this.reportLifecycleError(replaced.message)
+        return
+      }
+      const committed = await this.deps.commitOpen(prepared.operationId)
+      if (!committed.ok) {
+        // Superseded: roll the editor back and keep the old descriptor.
+        port.replaceMarkdown(previousMarkdown)
+        this.reportLifecycleError('Open superseded')
+        return
+      }
+      useFileStore.getState().setLoaded({
+        path: prepared.file.path,
+        mtimeMs: prepared.file.mtimeMs,
+        fingerprint: prepared.file.fingerprint,
+      })
+    } finally {
+      const restored = port.setEditable(true)
+      if (!restored.ok) this.reportLifecycleError(restored.message)
     }
-    const replaced = port.replaceMarkdown(prepared.file.content)
-    if (!replaced.ok) {
-      await this.deps.abortOpen(prepared.operationId)
-      this.reportLifecycleError(replaced.message)
-      return
-    }
-    const committed = await this.deps.commitOpen(prepared.operationId)
-    if (!committed.ok) {
-      // Superseded: roll the editor back and keep the old descriptor.
-      port.replaceMarkdown(previousMarkdown)
-      this.reportLifecycleError('Open superseded')
-      return
-    }
-    useFileStore.getState().setLoaded({
-      path: prepared.file.path,
-      mtimeMs: prepared.file.mtimeMs,
-      fingerprint: prepared.file.fingerprint,
-    })
   }
 
   private async doSaveAs(): Promise<void> {
