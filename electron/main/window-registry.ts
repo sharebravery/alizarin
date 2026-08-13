@@ -28,6 +28,13 @@ export interface WindowRecord {
  */
 export class WindowRegistry {
   private records = new Map<number, WindowRecord>()
+  /**
+   * Process-synchronous pending reservations: `canonicalPath -> webContentsId`.
+   * A path is reserved while an Open/Save As is in flight, before the operation
+   * has committed. The window's `activeFile` is NOT changed until commit, so a
+   * failed operation leaves prior ownership untouched (no restore dance).
+   */
+  private pendingReservations = new Map<string, number>()
 
   register(window: BrowserWindow): void {
     const id = window.webContents.id
@@ -42,6 +49,10 @@ export class WindowRegistry {
 
   unregister(webContentsId: number): void {
     this.records.delete(webContentsId)
+    // Drop any pending reservations this window still held (window closed mid-op).
+    for (const [path, ownerId] of this.pendingReservations) {
+      if (ownerId === webContentsId) this.pendingReservations.delete(path)
+    }
   }
 
   /** Lookup by webContents id (used internally and in unit tests). */
@@ -87,17 +98,46 @@ export class WindowRegistry {
   }
 
   /**
-   * Atomically claim `canonicalPath` for the given window: returns true only if
-   * no other live window currently owns the path, and sets the window's
-   * `activeFile` to it. Synchronous (no await), so the check and the claim
-   * cannot interleave with another window's claim. The caller must restore the
-   * previous `activeFile` if its subsequent read/write fails.
+   * Reserve `canonicalPath` for the given window (pending reservation). The
+   * window's `activeFile` is NOT changed here; it only changes on
+   * `commitActiveFile`. Returns false if the window is unknown/destroyed, if the
+   * path is already held active by another live window, or if another window
+   * already holds a pending reservation for it. Synchronous (no await) so the
+   * reserve check and the reservation cannot interleave with another window.
    */
-  claimActiveFile(webContentsId: number, canonicalPath: string): boolean {
+  reserveActiveFile(webContentsId: number, canonicalPath: string): boolean {
     const record = this.records.get(webContentsId)
     if (!record || record.window.isDestroyed()) return false
+    // Held active by another live window.
     if (this.findByActiveFile(canonicalPath, webContentsId)) return false
-    record.context.activeFile = canonicalPath
+    // Pending-reserved by another window.
+    const reservedBy = this.pendingReservations.get(canonicalPath)
+    if (reservedBy !== undefined && reservedBy !== webContentsId) return false
+    this.pendingReservations.set(canonicalPath, webContentsId)
     return true
+  }
+
+  /**
+   * Commit a reservation: switch the window's `activeFile` to the new path and
+   * release the pending reservation. Only called after the read/write succeeded.
+   */
+  commitActiveFile(webContentsId: number, canonicalPath: string): void {
+    const record = this.records.get(webContentsId)
+    if (record && !record.window.isDestroyed()) {
+      record.context.activeFile = canonicalPath
+    }
+    if (this.pendingReservations.get(canonicalPath) === webContentsId) {
+      this.pendingReservations.delete(canonicalPath)
+    }
+  }
+
+  /**
+   * Release a pending reservation without committing (read/write failed). The
+   * window's `activeFile` stays where it was, so prior ownership is preserved.
+   */
+  releaseReservation(webContentsId: number, canonicalPath: string): void {
+    if (this.pendingReservations.get(canonicalPath) === webContentsId) {
+      this.pendingReservations.delete(canonicalPath)
+    }
   }
 }

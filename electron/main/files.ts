@@ -62,9 +62,8 @@ export function registerFileHandlers(registry: WindowRegistry): void {
 
     const path = resolve(result.filePaths[0])
 
-    // Atomic claim: only one live window may own this canonical path.
-    const previousActiveFile = context.activeFile
-    if (!registry.claimActiveFile(event.sender.id, path)) {
+    // Pending reservation: the old activeFile stays until the read succeeds.
+    if (!registry.reserveActiveFile(event.sender.id, path)) {
       const owner = registry.findByActiveFile(path, event.sender.id)
       if (owner && !owner.window.isDestroyed()) {
         if (owner.window.isMinimized()) owner.window.restore()
@@ -77,6 +76,7 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       const content = await readFile(path, 'utf8')
       const st = await stat(path)
       context.authorizedPaths.add(path)
+      registry.commitActiveFile(event.sender.id, path)
       const file: OpenedFile = {
         path,
         content,
@@ -86,7 +86,7 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       }
       return { ok: true, file }
     } catch (err) {
-      context.activeFile = previousActiveFile
+      registry.releaseReservation(event.sender.id, path)
       return {
         ok: false,
         error: 'read-failed',
@@ -145,9 +145,8 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       if (result.canceled || !result.filePath) return { ok: false, error: 'canceled' }
       const path = resolve(result.filePath)
 
-      // Atomic claim: only one live window may own this canonical path.
-      const previousActiveFile = record.context.activeFile
-      if (!registry.claimActiveFile(event.sender.id, path)) {
+      // Pending reservation: the old activeFile stays until the write succeeds.
+      if (!registry.reserveActiveFile(event.sender.id, path)) {
         const owner = registry.findByActiveFile(path, event.sender.id)
         if (owner && !owner.window.isDestroyed()) {
           if (owner.window.isMinimized()) owner.window.restore()
@@ -156,12 +155,13 @@ export function registerFileHandlers(registry: WindowRegistry): void {
         return { ok: false, error: 'canceled' }
       }
 
-      record.context.authorizedPaths.add(path)
       try {
         const meta = await writeQueue.enqueue(path, () => atomicWrite(path, request.content))
+        record.context.authorizedPaths.add(path)
+        registry.commitActiveFile(event.sender.id, path)
         return { ok: true, path, ...meta }
       } catch (err) {
-        record.context.activeFile = previousActiveFile
+        registry.releaseReservation(event.sender.id, path)
         return {
           ok: false,
           error: 'write-failed',
