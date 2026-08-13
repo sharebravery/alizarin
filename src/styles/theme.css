@@ -1,10 +1,11 @@
 /*
  * Alizarin theme contract - semantic CSS variables.
- * Binding visual source: designs/alizarin/tokens.md (v4) + ARCHITECTURE §13.
+ * Binding visual source: designs/alizarin/tokens.md (v5) + ARCHITECTURE §13.
  *
- * Pure is the default theme. Paper and Dark (Phase 8) override these tokens
- * via [data-theme="paper"] / [data-theme="dark"] rather than forking components.
- * --alizarin is a state signal only, never a large fill (DESIGN_HANDOFF §8).
+ * Pure is the default theme. Pompon / Paper / Dark (Phase 8) override these
+ * tokens via [data-theme="..."] rather than forking components. The theme
+ * accent (--accent) is a state signal only, never a large fill. --floral /
+ * --floral-strong drive the shared pompon-chrysanthemum signature.
  */
 :root,
 [data-theme='pure'] {
@@ -20,11 +21,14 @@
   --hairline: rgba(29, 29, 31, 0.075);
   --hairline-strong: rgba(29, 29, 31, 0.115);
 
-  --alizarin: #e32636;
-  --alizarin-strong: #c9182a;
-  --alizarin-soft: rgba(227, 38, 54, 0.075);
+  --accent: #e32636;
+  --accent-strong: #c9182a;
+  --accent-soft: rgba(227, 38, 54, 0.075);
   --selection: rgba(227, 38, 54, 0.105);
   --code: #f7f7f8;
+
+  --floral: rgba(29, 29, 31, 0.055);
+  --floral-strong: rgba(29, 29, 31, 0.085);
 
   --titlebar-height: 42px;
   --sidebar-width: 232px;

@@ -1,17 +1,18 @@
 # Alizarin — Design Handoff
 
-Status: **Approved v4 implementation reference**
+Status: **Approved v5 implementation reference**
 
 ## 1. Binding design sources
 
 Implementation must read these files before changing core layout/theme behavior:
 
-1. `designs/alizarin/Alizarin Prototype v4.html`
+1. `designs/alizarin/Alizarin Prototype v5.html`
 2. `designs/alizarin/tokens.md`
 3. `designs/alizarin/functional-scope.md`
 4. `designs/alizarin/_d_meta.json`
+5. `designs/alizarin/brand/Alizarin Brand v1.html`
 
-`Alizarin Prototype v4.html` is the current approved visual reference. Files under `designs/alizarin/archive/` are historical and must not be used to override v4.
+`Alizarin Prototype v5.html` is the current approved visual reference. Files under `designs/alizarin/archive/` are historical and must not be used to override v5.
 
 ## 2. Visual idea
 
@@ -36,11 +37,13 @@ Binding initial tokens:
 | `ink-2` | `#323235` | body text |
 | `muted` | `#727277` | secondary UI |
 | `faint` | `#A6A6AC` | tertiary UI |
-| `alizarin` | `#E32636` | caret / active rule / precise state signal |
-| `alizarin-strong` | `#C9182A` | stronger active state |
-| `alizarin-soft` | `rgba(227,38,54,.075)` | very light selection tint |
+| `accent` | `#E32636` | caret / active rule / precise state signal |
+| `accent-strong` | `#C9182A` | stronger active state |
+| `accent-soft` | `rgba(227,38,54,.075)` | very light active tint |
+| `floral` | `rgba(29,29,31,.055)` | shared floral watermark |
+| `floral-strong` | `rgba(29,29,31,.085)` | stronger floral (empty-state mark) |
 
-If visual tuning during implementation is needed, preserve the role hierarchy and obtain design review before materially changing the default red or canvas.
+If visual tuning during implementation is needed, preserve the role hierarchy and obtain design review before materially changing the default accent or canvas.
 
 ## 4. Geometry
 
@@ -214,7 +217,7 @@ Never ship these merely because they exist in the HTML prototype:
 
 ## 16. Implementation review rule
 
-For every major UI phase, compare the running Electron implementation side-by-side with the approved v4 prototype.
+For every major UI phase, compare the running Electron implementation side-by-side with the approved v5 prototype.
 
 If implementation pressure creates a conflict between the prototype and real editor behavior:
 

@@ -2,7 +2,7 @@
 
 Status: **Approved for v0.1 implementation**  
 Product: **Alizarin**  
-Design reference: `designs/alizarin/Alizarin Prototype v4.html`
+Design reference: `designs/alizarin/Alizarin Prototype v5.html`
 
 ## 1. Product definition
 

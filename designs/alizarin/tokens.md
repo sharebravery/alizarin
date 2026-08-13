@@ -1,6 +1,17 @@
-# Alizarin Design Tokens — v4
+# Alizarin Design Tokens — v5
 
-Status: review. Default theme is **Pure**.
+Status: **approved**. Default theme remains **Pure**.
+
+## Brand signature — pompon chrysanthemum
+
+Alizarin uses one fixed abstract pompon-chrysanthemum geometry as the product mark and floral signature.
+
+- Same flower construction and same cluster composition across all themes.
+- Theme changes only color / opacity / tone; never swap to a different flower.
+- Sidebar watermark: one cluster in a bottom corner, never tiled.
+- Empty / welcome states may use the same motif at a larger scale.
+- Never place floral decoration behind the writing column.
+- External app identity uses the Alizarin-red master mark; in-app brand marks may inherit the active theme accent.
 
 ## Pure — default
 
@@ -13,21 +24,36 @@ Status: review. Default theme is **Pure**.
 | `ink-2` | `#323235` | Body text. |
 | `muted` | `#727277` | Secondary UI. |
 | `faint` | `#A6A6AC` | Tertiary UI. |
-| `alizarin` | `#E32636` | Caret, active rule, current file, small focus marks. |
-| `alizarin-strong` | `#C9182A` | Hover / stronger state. |
-| `alizarin-soft` | `rgba(227,38,54,.075)` | Selection and very light active tint. |
+| `accent` | `#E32636` | Caret, active rule, current file, links, small focus marks. |
+| `accent-strong` | `#C9182A` | Hover / stronger state. |
+| `accent-soft` | `rgba(227,38,54,.075)` | Very light active tint. |
+| `floral` | `rgba(29,29,31,.055)` | Shared floral watermark. |
 
-The v4 red is brighter and cleaner than v3 `#D51F3A`. It is based on a crisp alizarin-crimson direction rather than wine/burgundy.
+## Pompon — optional first-party theme
+
+Pompon is bright but not yellow-washed. Paper stays white; only state accents and the shared floral signature become yellow.
+
+- `paper`: `#FFFFFF`
+- `paper-raised`: `#FBFBFC`
+- `ink`: `#1D1D1F`
+- `ink-2`: `#323235`
+- `accent`: `#F4C400`
+- `accent-strong`: `#D8A900`
+- `accent-soft`: `rgba(244,196,0,.105)`
+- `selection`: `rgba(244,196,0,.16)`
+- `code`: `#FFFBEA`
+- `floral`: `rgba(244,196,0,.15)`
+
+Yellow is limited to caret, small active rules, links, task accents, selection/action states, brand marks, theme preview and the floral signature. Do not use it as a large surface fill.
 
 ## Paper — optional first-party theme
-
-Preserves the warm v2 direction. It is not the default.
 
 - `paper`: `#FAF8F3`
 - `paper-raised`: `#F5F1EA`
 - `ink`: `#26221F`
 - `ink-2`: `#4B4540`
-- `alizarin`: `#B83243`
+- `accent`: `#B83243`
+- `floral`: `rgba(75,69,64,.065)`
 
 ## Dark
 
@@ -35,7 +61,8 @@ Preserves the warm v2 direction. It is not the default.
 - `paper-raised`: `#1B1C1F`
 - `ink`: `#F5F5F6`
 - `ink-2`: `#D5D5D8`
-- `alizarin`: `#F24B59`
+- `accent`: `#F24B59`
+- `floral`: `rgba(245,245,246,.055)`
 
 ## Geometry
 
@@ -51,17 +78,17 @@ Preserves the warm v2 direction. It is not the default.
 - H2: `23px / 1.3`
 - H3: `18px / 1.35`
 
-## Alizarin Rule — v4
+## Accent rule
 
-The red line is a state signal, not a persistent decoration.
+The active theme accent is a state signal, not persistent decoration.
 
-1. No continuous red rule in the default writing surface.
+1. No continuous accent rule in the default writing surface.
 2. Current writing region may show a short `2px × ~46px` vertical segment.
 3. Current file uses a short `2px` left rule.
 4. Current outline item uses a tiny horizontal rule.
-5. Caret is Alizarin.
-6. Links may use a 1px Alizarin underline.
-7. Never use large red fills in the core editor.
+5. Caret uses the theme accent.
+6. Links may use a 1px accent underline.
+7. Never use large accent fills in the core editor.
 
 ## Chrome
 

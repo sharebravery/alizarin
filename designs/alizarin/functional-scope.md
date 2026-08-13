@@ -1,6 +1,6 @@
-# Alizarin Prototype Functional Scope — v4
+# Alizarin Prototype Functional Scope — v5
 
-This prototype is intended to guide real implementation. Every visible control is classified below so prototype convenience does not accidentally become product scope.
+The v5 design is a brand/theme refinement of the approved v4 product direction. It does **not** expand product scope.
 
 ## Real core product behavior represented
 
@@ -13,12 +13,18 @@ This prototype is intended to guide real implementation. Every visible control i
 - Optional Files / Outline sidebar.
 - Sidebar is collapsed by default; the app may remember the user's last state.
 - Save/dirty state is transient, not a permanent status-bar element.
-- Pure / Paper / Dark first-party themes.
+- Pure / Paper / Dark / Pompon first-party themes.
 - Settings page opened from app menu / `Cmd/Ctrl + ,`.
 
-## Real planned settings shown in v4
+## Brand system represented
 
-The Settings screen is a product design direction, but not all controls must ship in the first editor slice.
+- Primary logo: one simplified pompon chrysanthemum symbol.
+- Shared floral signature: one fixed pompon cluster composition reused across themes.
+- Theme-specific color/opacity is allowed; different flowers or different compositions are not.
+- Sidebar floral mark is decorative only and must remain extremely low contrast.
+- Floral decoration never appears behind the writing column.
+
+## Real planned settings shown
 
 - Theme selection.
 - Editor font size.

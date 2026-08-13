@@ -1,42 +1,32 @@
 # Alizarin design assets
 
-Status: **v4 approved**
+Status: **v5 approved**
 
 ## Current implementation reference
 
-- `Alizarin Prototype v4.html` — current high-fidelity interactive product prototype.
-- `tokens.md` — binding visual tokens and chrome rules for implementation.
-- `functional-scope.md` — which prototype elements are real product behavior vs review-only.
-- `archive/` — v1–v3 retained; do not overwrite historical versions.
+- `Alizarin Prototype v5.html` — current high-fidelity interactive product prototype.
+- `brand/Alizarin Brand v1.html` — logo, scale and cross-theme floral-signature review.
+- `tokens.md` — binding visual tokens and brand/chrome rules.
+- `functional-scope.md` — real product behavior vs review-only UI.
+- `archive/` — v1–v4 retained; do not overwrite historical versions.
 
-## v4 direction
+## v5 direction
 
-**Pure white. Dark ink. One precise Alizarin signal.**
+**The document remains the application. One quiet flower identifies Alizarin.**
 
-Changes from v3:
+v5 is intentionally incremental from v4:
 
-- Pure `#FFFFFF` remains the default editor surface.
-- Brand red changed to a cleaner `#E32636` direction.
-- Sidebar is collapsed by default.
-- Continuous editor red rule removed; only a short active-writing marker remains.
-- Permanent bottom status bar removed.
-- Source Mode and Settings moved out of the permanent titlebar into the overflow menu / shortcuts.
-- Real Settings screen added; Paper remains an optional theme.
-- Markdown sample expanded to validate H1–H6, mixed Chinese/English, lists, task list, code, table, image flow, link, quote and divider.
+- Product name remains **Alizarin**.
+- **Pure remains the default** and stays truly `#FFFFFF`.
+- The primary logo becomes a simplified **pompon chrysanthemum**.
+- Every theme uses the **same pompon floral geometry and same cluster composition**. Only color/opacity changes.
+- A single low-contrast floral cluster may sit in the sidebar bottom corner; it is never tiled and never enters the writing column.
+- New **Pompon** theme uses `#F4C400` yellow accents while keeping the overall interface white and restrained.
+- Paper and Dark remain first-party alternatives.
+- No product functionality was added by this design revision.
 
-## Product chrome
+## Review
 
-Default writing state should feel like the document itself is the application. Do not add permanent controls without a clear state or navigation need.
+Use the prototype-only dock to inspect writing/sidebar/settings/empty states, then switch themes in Settings. Compare Pure and Pompon especially.
 
-Keyboard represented:
-
-- `Cmd/Ctrl + /` — Source Mode
-- `Cmd/Ctrl + Shift + L` — Sidebar
-- `Cmd/Ctrl + ,` — Settings
-- `Esc` — return from temporary modes
-
-## Review controls
-
-The bottom dashed `PROTOTYPE ONLY` switcher exists only for design review and must never be implemented in the product.
-
-Before implementing core layout/theme, read this file, `tokens.md`, `functional-scope.md`, and open the approved v4 prototype.
+Before implementation, read this file, `tokens.md`, `functional-scope.md`, `brand/Alizarin Brand v1.html`, and the latest approved prototype.
