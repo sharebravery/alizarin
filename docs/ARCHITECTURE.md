@@ -2,7 +2,7 @@
 
 Status: **Approved architecture baseline for the Tauri rewrite**
 
-This document is binding for the `rewrite/tauri` line. Execution agents must not reintroduce the archived runtime architecture or invent a second state model.
+This document is binding for `rewrite/tauri`. The goal is a small, explicit desktop architecture that an execution agent can implement phase by phase without inventing extra layers.
 
 ## 1. Technology stack
 
@@ -12,8 +12,7 @@ This document is binding for the `rewrite/tauri` line. Execution agents must not
 - Rust
 - Tauri/Wry desktop webview runtime
 - named `#[tauri::command]` APIs for privileged application operations
-- Tauri capabilities/permissions kept minimal per window/platform
-- native dialog, single-instance, updater, and window-state capabilities only when the active phase requires them
+- minimal Tauri capabilities/permissions as defense-in-depth
 
 ### Frontend
 
@@ -21,64 +20,61 @@ This document is binding for the `rewrite/tauri` line. Execution agents must not
 - TypeScript
 - Vite
 - Tailwind CSS
-- existing Alizarin semantic design tokens and themes
+- existing Alizarin semantic design tokens/themes
 
 ### Editor
 
 - Milkdown Core + `@milkdown/react`
-- ProseMirror as WYSIWYG document/selection/history/composition authority
-- CodeMirror 6 later for Source Mode
-
-### State
-
-- Rust managed application state for filesystem/session/window consistency
-- Zustand only for renderer presentation/lifecycle metadata
-- ProseMirror/CodeMirror own editable document state
+- ProseMirror owns WYSIWYG document/selection/history/composition
+- CodeMirror 6 is introduced later for Source Mode
 
 ### Testing
 
-- Rust unit/integration tests for file/session/path logic
+- `cargo test` for Rust file/session/path logic
 - Vitest for renderer/controller logic
-- Playwright or an equivalent desktop integration harness for end-to-end flows
+- WebdriverIO + `@wdio/tauri-service` for Tauri desktop integration/E2E
 - real Markdown fixture corpus
-- explicit manual IME checks on macOS, Windows, and Linux targets before release
+- manual Chinese IME acceptance checks on target platforms
+
+Do not replace the E2E stack with another framework without review.
 
 ## 2. Architecture shape
 
 ```text
-React UI / keyboard / menu / sidebar
-                │
-                ▼
-     DocumentLifecycleController
-          │                 │
-          ▼                 ▼
- typed command client    DocumentPort
-          │              ├─ Milkdown
-          │              └─ CodeMirror later
-          ▼
-      Tauri invoke
+React UI / menu / sidebar
           │
           ▼
-     named Rust commands
-          │
-          ▼
-       Rust services
-  ├─ WindowSessionRegistry
-  ├─ FileSessionCoordinator
-  ├─ PathReservationCoordinator
-  ├─ PathOperationCoordinator
-  ├─ FolderContextCoordinator
-  └─ Preferences/OS integration
-          │
-          ▼
- filesystem / native dialogs / OS
+DocumentLifecycleController
+      │             │
+      │             ▼
+      │        DocumentPort
+      │        ├─ Milkdown
+      │        └─ CodeMirror later
+      ▼
+ typed platform client
+      │
+      ▼
+ Tauri named commands
+      │
+      ▼
+      Rust Core
+  ├─ Documents
+  ├─ PathLanes
+  └─ Preferences
+      │
+      ▼
+ filesystem / dialogs / OS
 ```
 
-The renderer never receives raw filesystem authority and never decides the canonical path for an existing active file session.
+There are only three important application authorities:
+
+1. editor state → ProseMirror/CodeMirror;
+2. renderer lifecycle/presentation → DocumentLifecycleController + Zustand;
+3. filesystem/session correctness → Rust.
+
+Do not create extra sources of truth.
 
 ## 3. Repository shape
-
-The rewrite remains one application repository:
 
 ```text
 alizarin/
@@ -97,92 +93,135 @@ alizarin/
 │   ├── capabilities/
 │   └── src/
 │       ├── commands/
-│       ├── app_state/
+│       ├── documents/
 │       ├── files/
-│       ├── folders/
 │       ├── windows/
+│       ├── preferences/
 │       └── lib.rs
 └── test/
 ```
 
-Do not introduce a monorepo until a second independently deployable product exists.
+This is one application repository, not a monorepo.
 
-## 4. Tauri boundary and security model
+## 4. Frontend ↔ Rust boundary
 
-Renderer code may call only named application commands through a small typed client under `src/platform/`.
+Renderer code calls only typed wrappers under `src/platform/`.
 
-Example conceptual surface:
+Conceptual surface:
 
 ```ts
 platform.documents.prepareOpen()
-platform.documents.commitOpen(candidateId)
-platform.documents.abortOpen(candidateId)
+platform.documents.commitOpen(opId)
+platform.documents.abortOpen(opId)
 platform.documents.save({ sessionId, markdown })
 platform.documents.saveAs({ markdown, suggestedName })
-platform.documents.newDocument()
+platform.documents.clearActive()
 platform.folders.openFolder()
 platform.windows.newWindow()
 ```
 
-Do not scatter raw `invoke()` strings through features/components. Only the platform client knows command names.
+Rules:
 
-Rust commands derive the calling window from Tauri's command context (`WebviewWindow`) instead of accepting a renderer-selected window id for privileged decisions.
+- do not scatter raw `invoke()` command strings through components/features;
+- do not expose generic filesystem APIs to the renderer;
+- privileged commands derive the caller from Tauri `WebviewWindow` context;
+- renderer-provided window labels never override caller identity;
+- capabilities/permissions are defense-in-depth, not a substitute for Rust ownership checks.
 
-Tauri capabilities/permissions are defense-in-depth. Do not grant broad filesystem/plugin access to the frontend merely because Tauri supports it. File selection, canonicalization, reads, writes, ownership, folder enumeration, and external-change decisions stay inside dedicated Rust commands/services.
+## 5. Rust state model
 
-## 5. Rust application state
-
-Conceptual managed state:
+Keep one simple managed state model:
 
 ```rust
 struct AppState {
-    windows: WindowSessionRegistry,
-    files: FileSessionCoordinator,
-    reservations: PathReservationCoordinator,
-    path_ops: PathOperationCoordinator,
+    documents: Documents,
+    path_lanes: PathLanes,
     preferences: PreferencesState,
 }
 
-struct WindowSession {
-    window_label: String,
-    document_epoch: u64,
-    active_session_id: Option<Uuid>,
-    folder_context: Option<FolderContext>,
+struct Documents {
+    windows: HashMap<WindowLabel, WindowState>,
+    path_owners: HashMap<PathBuf, WindowLabel>,
+    pending_ops: HashMap<Uuid, PendingDocumentOp>,
+}
+
+struct WindowState {
+    epoch: u64,
+    active: Option<FileSession>,
+    folder: Option<FolderContext>,
 }
 
 struct FileSession {
     id: Uuid,
-    owner_window_label: String,
     canonical_path: PathBuf,
     baseline: DiskSnapshot,
     envelope: TextEnvelope,
 }
 ```
 
-State types may be split internally, but there must be one logical authority for each concern.
+Important simplification:
 
-### Locking rule
+- a window directly owns its active `FileSession`;
+- there is no second global FileSession registry;
+- `FileSession` does not store an owner window back-reference;
+- global `path_owners` answers which window owns a canonical path.
 
-Do not hold a global `Mutex` guard across filesystem/dialog `await` points. Read/validate the minimum state, release the guard, perform async work, then reacquire and commit only after epoch/token validation.
+This removes bidirectional state that could drift out of sync.
 
-Per-path serialization belongs in a dedicated coordinator, not in one giant application lock.
+## 6. PendingDocumentOp
 
-## 6. Window model
+Use one concept for pending identity-changing filesystem work:
 
-One application instance may own multiple editor windows. Window labels are unique runtime identities.
+```rust
+struct PendingDocumentOp {
+    id: Uuid,
+    window: WindowLabel,
+    epoch: u64,
+    kind: DocumentOpKind,
+    phase: DocumentOpPhase,
+    canonical_path: PathBuf,
+}
+```
+
+Kinds may include `Open`, `SaveAs`, `SidebarOpen`, `OsOpen`.
+
+`PendingDocumentOp` is simultaneously:
+
+- the operation token;
+- the path reservation;
+- the candidate identity-transition record.
+
+Do not introduce separate reservation/candidate/token registries for the same operation.
+
+Only the exact op id, expected caller, epoch, kind and phase may advance/commit/abort that operation.
+
+## 7. Locking and concurrency
+
+- never hold a global state lock across native dialog or filesystem `await` points;
+- read/validate minimal state, release the guard, perform async work, then reacquire and revalidate before commit;
+- same canonical path operations serialize through `PathLanes`;
+- different canonical paths may proceed concurrently;
+- commit sections stay short;
+- cleanup is idempotent.
+
+`PathLanes` is a synchronization primitive, not a second document/session authority.
+
+## 8. Window model
+
+One application instance may own multiple editor windows.
 
 Each window has:
 
-- one active logical document;
-- one optional folder context;
-- independent editor state/history/selection/dirty state;
-- one `document_epoch` used to reject stale identity-changing operations.
+- exactly one active logical document;
+- zero or one folder context;
+- independent editor history/selection/dirty state;
+- a monotonic `epoch` used only to reject stale identity operations.
 
-A Rust command that needs caller identity uses the invoking `WebviewWindow` label. Renderer-provided labels never override that identity.
+One canonical file may have at most one active Alizarin writer. `path_owners` enforces this rule.
 
-Closing one window releases its active session/folder association safely but must not disturb unrelated windows.
+Closing one window removes its active ownership safely and never mutates unrelated windows.
 
-## 7. Editor ownership
+## 9. Editor ownership
 
 ### ProseMirror/Milkdown owns
 
@@ -195,22 +234,19 @@ Closing one window releases its active session/folder association safely but mus
 
 ### CodeMirror owns later
 
-- Source Mode text
-- Source selection/history while Source Mode is active
+- Source Mode text/selection/history while Source Mode is active
 
 ### Zustand owns only
 
-- current display descriptor (`sessionId`, display path/name)
+- `sessionId` and display path/name
 - dirty/edit revision
-- save/transition/error presentation state
-- sidebar view/open state
+- save/transition/error presentation
+- sidebar UI state
 - other non-document UI state
 
-Zustand must never continuously mirror full Markdown, ProseMirror history, selection, or composition state.
+Zustand never continuously mirrors full Markdown, editor selection, history or composition.
 
-## 8. DocumentPort
-
-Lifecycle/file features depend on one editor boundary:
+## 10. DocumentPort
 
 ```ts
 type EditorResult = { ok: true } | { ok: false; message: string }
@@ -223,13 +259,13 @@ interface DocumentPort {
 }
 ```
 
-Phase-specific implementation may start with only WYSIWYG mode, but the interface must remain mode-neutral.
+Lifecycle/file code never imports editor-specific internals.
 
-Programmatic replacement uses `try/finally` dirty suppression. Identity transitions lock actual editor input during dangerous async windows.
+Programmatic replacement uses `try/finally` dirty suppression. Dangerous identity transitions lock actual editor input and always restore it.
 
-## 9. FileSession is the normal Save authority
+## 11. Normal Save authority
 
-Normal Save uses an opaque Rust-issued session id:
+Normal Save sends only:
 
 ```ts
 save({ sessionId, markdown })
@@ -238,19 +274,35 @@ save({ sessionId, markdown })
 Rust resolves:
 
 ```text
-sessionId
-→ owning caller window?
+caller window
+→ window.active
+→ active.id == sessionId ?
 → canonical path
-→ current Main/Rust disk baseline
-→ per-path operation queue
-→ conflict check
+→ PathLane
+→ disk baseline check
 → atomic write
-→ refreshed baseline
+→ refresh active FileSession baseline
 ```
 
-The renderer does not send a writable path for normal Save.
+The renderer never chooses the writable path for an already-active session.
 
-`FileSession` includes:
+## 12. Canonical path policy
+
+Existing file:
+
+1. resolve absolute path;
+2. canonicalize/realpath filesystem aliases;
+3. use the canonical path for `path_owners`, pending ops, path lanes and writes.
+
+Non-existing Save As target:
+
+1. canonicalize the existing parent directory;
+2. append the chosen basename safely;
+3. coordinate the resulting canonical target identity.
+
+Hard-link identity detection is out of scope for the initial release.
+
+## 13. DiskSnapshot and TextEnvelope
 
 ```rust
 struct DiskSnapshot {
@@ -267,131 +319,47 @@ struct TextEnvelope {
 }
 ```
 
-Disk conflict authority is always Rust-owned.
+Read raw bytes, fingerprint raw bytes, then decode logical Markdown. Existing files preserve the approved text envelope on Save. New files default to UTF-8 without BOM and LF.
 
-## 10. Canonical path policy
+## 14. Atomic write and conflict safety
 
-Existing file identity:
+Existing-file Save inside the path lane:
 
-1. make path absolute;
-2. resolve filesystem aliases using canonicalize/realpath behavior;
-3. use canonical path for ownership, reservations, operation queue keys, sessions, and writes.
+1. read current disk snapshot;
+2. compare against the active FileSession baseline;
+3. mismatch → typed `conflict`, no write;
+4. encode Markdown with the session TextEnvelope;
+5. prepare temp file in the same directory;
+6. preserve relevant metadata such as POSIX mode where supported;
+7. atomically replace target;
+8. refresh the active FileSession baseline;
+9. return success.
 
-Save As target that does not yet exist:
+Failure/conflict removes temp artifacts.
 
-1. canonicalize the existing parent directory;
-2. append the chosen basename safely;
-3. use that canonical target identity for reservation/write coordination.
-
-Do not attempt hard-link identity detection in the initial release.
-
-## 11. Operation reservations
-
-Identity-changing operations use opaque UUID reservation/candidate tokens.
-
-```text
-reserve(path, caller-window, epoch, kind)
-→ token | already-open | busy
-```
-
-Only the exact token and protocol kind may advance/commit/release itself.
-
-Kinds may include:
-
-- open
-- save-as
-- sidebar-open
-- os-open
-
-Window destruction does not allow an operation to attach a new active session. In-flight filesystem work owns its cleanup path.
-
-## 12. Per-path operation coordinator
-
-All operations whose results participate in disk baseline or conflict decisions for the same canonical path must serialize through one coordinator.
-
-At minimum:
-
-- open snapshot/read
-- normal Save conflict-check/write
-- Save As to an existing target
-- sidebar/OS open when creating a session
-
-Different paths may proceed concurrently.
-
-Two sequential saves from one session compare against the latest Rust-owned baseline, not the renderer's old fingerprint.
-
-## 13. Atomic write and conflict safety
-
-Normal existing-file Save:
-
-1. enter canonical-path operation lane;
-2. read current raw disk snapshot;
-3. compare against FileSession baseline;
-4. conflict → return typed conflict, no write;
-5. encode logical Markdown with TextEnvelope;
-6. perform final safety check as close to replacement as practical;
-7. write temp file in same directory;
-8. preserve relevant existing metadata such as POSIX mode where applicable;
-9. atomically replace target;
-10. refresh FileSession baseline;
-11. return success.
-
-Failures/conflicts clean temp artifacts.
-
-## 14. Text fidelity
-
-On read:
-
-- read raw bytes;
-- fingerprint raw bytes;
-- decode UTF-8;
-- record BOM, line-ending style, and final-newline policy;
-- send logical Markdown to the editor.
-
-On Save:
-
-- receive logical Markdown;
-- reapply the session's approved text envelope;
-- write bytes safely.
-
-New files default to UTF-8 without BOM and LF unless product policy changes.
+Two queued saves compare against the latest Rust-owned baseline, so an earlier in-app save does not create a false conflict for the next one.
 
 ## 15. Folder context
 
-Rust owns canonical folder root/capability. Renderer receives display/navigation entries, not arbitrary traversal authority.
+Folder context lives directly on `WindowState`.
 
-A sidebar file selection should identify an entry from the current folder context (opaque entry id or validated relative path). Rust resolves it under the approved root before creating an Open candidate.
+Rust owns the canonical root. Renderer receives safe navigation entries, not arbitrary traversal authority. Sidebar file switching resolves a target under the current root and then reuses the normal Open lifecycle.
 
-Do not expose a generic directory read command that accepts arbitrary renderer paths.
+Do not create a separate folder state authority unless later requirements prove it necessary.
 
-## 16. Preferences
+## 16. Preferences and OS integration
 
-Application-level preferences have one logical authority. The initial implementation may persist them in a small Rust-owned store or approved Tauri storage mechanism, but windows must observe one consistent value.
+Application preferences have one logical authority under `PreferencesState`.
 
-Theme rendering remains CSS-variable based.
-
-## 17. OS integration
-
-OS file-open inputs, launch arguments, second-instance events, and platform-specific open events converge into one Rust routing service:
+OS-originated file opens converge into the same document lifecycle:
 
 ```text
 incoming file
 → canonicalize
-→ active owner exists?
+→ current owner?
    yes → focus owner
    no  → choose/create window
-          → prepare/load/commit session
+          → normal prepare/load/commit
 ```
 
-Do not create separate identity rules for OS opens.
-
-## 18. Official Tauri references
-
-Architecture choices should be checked against current Tauri 2 official documentation before implementation, especially:
-
-- commands and managed state;
-- `WebviewWindow` command context;
-- capabilities/permissions;
-- native dialogs;
-- multiple windows;
-- single-instance and updater plugins.
+Do not invent a second set of file identity rules for OS integration.
