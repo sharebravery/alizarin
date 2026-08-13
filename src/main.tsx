@@ -10,9 +10,11 @@ import './index.css'
 const isMac = /Macintosh|MacIntel|MacPPC|Mac68K/.test(navigator.userAgent)
 document.documentElement.dataset.platform = isMac ? 'darwin' : 'other'
 
-// WebdriverIO test plugin (execute/mocking). Loaded only when running inside a
-// Tauri webview so plain `pnpm dev` (browser, no Tauri runtime) is unaffected.
-if (window.__TAURI_INTERNALS__ != null) {
+// WebdriverIO test plugin (execute/mocking) - E2E build only. `__E2E__` is
+// statically `false` in the normal production build (see vite.config.ts), so
+// this branch - and the `@wdio/tauri-plugin` import - are tree-shaken away;
+// WDIO never reaches the shipped frontend. Loaded only inside the E2E binary.
+if (__E2E__ && window.__TAURI_INTERNALS__ != null) {
   void import('@wdio/tauri-plugin')
 }
 

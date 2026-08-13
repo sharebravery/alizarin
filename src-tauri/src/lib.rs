@@ -35,15 +35,20 @@ fn smoke() -> SmokeResult {
 
 /// Application entry shared by `main.rs` and tests.
 ///
-/// The two `tauri-plugin-wdio*` plugins are test infrastructure for the
-/// WebdriverIO E2E harness; they are registered unconditionally in R0 so the
-/// E2E binary exposes the embedded WebDriver server. R8 should feature-gate
-/// them out of production builds.
+/// The WebdriverIO plugins are compiled and registered ONLY with the `e2e`
+/// Cargo feature (see Cargo.toml). A normal `tauri build` (no feature) links
+/// zero WDIO code. The embedded WebDriver server (`tauri-plugin-wdio-webdriver`)
+/// is what lets the WebdriverIO harness drive the app; `tauri-plugin-wdio`
+/// provides the execute/mock API used by E2E tests.
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![smoke]);
+
+    #[cfg(feature = "e2e")]
+    let builder = builder
         .plugin(tauri_plugin_wdio_webdriver::init())
-        .plugin(tauri_plugin_wdio::init())
-        .invoke_handler(tauri::generate_handler![smoke])
+        .plugin(tauri_plugin_wdio::init());
+
+    builder
         .run(tauri::generate_context!())
         .expect("error while running Alizarin");
 }

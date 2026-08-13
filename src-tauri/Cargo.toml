@@ -10,6 +10,14 @@ rust-version = "1.77"
 name = "alizarin_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+default = []
+# E2E-only: compiles the WebdriverIO test plugins (embedded WebDriver server
+# + execute/mock API). Never enabled in normal or release builds; activated
+# only by `tauri build --features e2e` in the `test:e2e` script. Keeping these
+# optional ensures a normal `tauri build` contains zero WDIO code.
+e2e = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -17,10 +25,5 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Test-only WebDriver infra for the WebdriverIO E2E smoke (Phase R0). The
-# embedded WebDriver server (tauri-plugin-wdio-webdriver) is required by the
-# `embedded` driver provider on macOS; tauri-plugin-wdio provides the execute/
-# mock API. Both are compiled into the binary the E2E harness launches. Phase R8
-# packaging should gate these behind a Cargo feature for production builds.
-tauri-plugin-wdio = "1"
-tauri-plugin-wdio-webdriver = "1"
+tauri-plugin-wdio = { version = "1", optional = true }
+tauri-plugin-wdio-webdriver = { version = "1", optional = true }
