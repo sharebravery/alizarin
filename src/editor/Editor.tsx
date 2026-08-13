@@ -23,7 +23,7 @@ function MilkdownEditor() {
       createEditor({
         root,
         onChange: () => {
-          if (!silentRef.current) useFileStore.getState().setDirty(true)
+          if (!silentRef.current) useFileStore.getState().markEdited()
         },
       }),
     [],

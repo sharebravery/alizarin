@@ -1,30 +1,16 @@
 import { useCallback } from 'react'
 import { useFileStore } from '@/stores/file-store'
 import { getEditorHandle } from '@/editor/editor-handle'
-import type { SaveOutcome } from '@/shared/desktop-api'
-
-function applySaveResult(result: SaveOutcome): void {
-  const store = useFileStore.getState()
-  if (result.ok) {
-    // Mark clean + refresh metadata only after a successful write (ARCHITECTURE §10).
-    store.setSaved({
-      path: result.path,
-      mtimeMs: result.mtimeMs,
-      fingerprint: result.fingerprint,
-    })
-  } else if (result.error === 'canceled') {
-    store.clearStatus()
-  } else {
-    store.setError(result.message || 'Save failed')
-  }
-}
 
 /**
  * New / Open / Save / Save As. Reaches the editor through the imperative
  * `editor-handle` and the filesystem through the typed `window.desktop.files`
  * bridge. The Markdown document itself never enters Zustand.
  *
- * Phase 4 does not prompt for unsaved changes on New/Open (Phase 9 may add).
+ * Save races are handled in the store via a save seq + edit version: a
+ * completing save is applied only if it is still the latest save, and it clears
+ * dirty only if no edits happened during the write. Phase 4 does not prompt for
+ * unsaved changes on New/Open (Phase 9 may add).
  */
 export function useFileActions() {
   const newDocument = useCallback(async () => {
@@ -47,12 +33,12 @@ export function useFileActions() {
     const handle = getEditorHandle()
     if (!handle) return
     const content = handle.getMarkdown()
-    useFileStore.getState().setSaving()
+    const seq = useFileStore.getState().beginSave()
     const result = await window.desktop.files.saveFileAs({
       content,
       defaultPath: useFileStore.getState().current.displayName,
     })
-    applySaveResult(result)
+    useFileStore.getState().applySaveResult(seq, result)
   }, [])
 
   const save = useCallback(async () => {
@@ -64,9 +50,9 @@ export function useFileActions() {
     const handle = getEditorHandle()
     if (!handle) return
     const content = handle.getMarkdown()
-    useFileStore.getState().setSaving()
+    const seq = useFileStore.getState().beginSave()
     const result = await window.desktop.files.saveFile({ path: current.path, content })
-    applySaveResult(result)
+    useFileStore.getState().applySaveResult(seq, result)
   }, [saveAs])
 
   return { newDocument, openFile, save, saveAs }
