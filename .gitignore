@@ -10,10 +10,12 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
-dist-electron
-release
 *.tsbuildinfo
 *.local
+
+# Tauri build artifacts
+src-tauri/target
+src-tauri/gen
 
 # Editor directories and files
 .vscode/.debug.env
@@ -26,7 +28,5 @@ release
 *.sw?
 
 /test-results/
-/playwright-report/
-/playwright/.cache/
-
-test/screenshots
+/wdio-report/
+/test/screenshots

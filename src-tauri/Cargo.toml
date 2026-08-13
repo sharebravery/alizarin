@@ -1,0 +1,26 @@
+[package]
+name = "alizarin"
+version = "0.1.0"
+description = "Alizarin - local-first Markdown desktop editor"
+authors = ["Alizarin"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "alizarin_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Test-only WebDriver infra for the WebdriverIO E2E smoke (Phase R0). The
+# embedded WebDriver server (tauri-plugin-wdio-webdriver) is required by the
+# `embedded` driver provider on macOS; tauri-plugin-wdio provides the execute/
+# mock API. Both are compiled into the binary the E2E harness launches. Phase R8
+# packaging should gate these behind a Cargo feature for production builds.
+tauri-plugin-wdio = "1"
+tauri-plugin-wdio-webdriver = "1"

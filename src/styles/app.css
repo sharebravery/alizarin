@@ -347,3 +347,21 @@
     padding-left: 30px;
   }
 }
+
+/* ---------- R0 placeholder editor ---------- */
+/* The real WYSIWYG editor lands in Phase R2; this keeps the page frame and
+   uses the approved H1/body token proportions (DESIGN_HANDOFF §4). */
+.placeholder-heading {
+  margin: 0;
+  font-size: 35px;
+  line-height: 1.15;
+  font-weight: 640;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.placeholder-sub {
+  margin: 14px 0 0;
+  font-size: 11px;
+  color: var(--faint);
+}

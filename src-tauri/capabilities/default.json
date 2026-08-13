@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "R0 minimal capability for the main window. Grants only core permissions; no filesystem, dialog, or other feature plugins are exposed to the webview.",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:window:default", "wdio:default"]
+}
