@@ -1,18 +1,21 @@
-import { ipcMain, dialog, BrowserWindow } from 'electron'
+import { ipcMain, dialog } from 'electron'
 import { readFile, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import {
   DESKTOP_FILES_OPEN_FILE,
   DESKTOP_FILES_SAVE_FILE,
   DESKTOP_FILES_SAVE_FILE_AS,
+  DESKTOP_FILES_CLEAR_ACTIVE_FILE,
 } from '../shared/channels'
 import { createWriteQueue } from './write-queue'
 import { atomicWrite, fingerprint } from './atomic-write'
+import { WindowRegistry } from './window-registry'
 import type {
   OpenedFile,
   SaveFileRequest,
   SaveFileAsRequest,
   SaveOutcome,
+  OpenFileOutcome,
 } from '../../src/shared/desktop-api'
 
 const MARKDOWN_FILTERS = [
@@ -28,54 +31,85 @@ function isNonEmptyString(value: unknown): value is string {
  * Register the file IPC handlers. The renderer reaches these only through the
  * typed `window.desktop.files` bridge.
  *
- * - Authorized paths: a path is authorized only when the user picks it via a
- *   native Open or Save As dialog. Regular `saveFile` may only write to an
- *   authorized path - the renderer cannot save to an arbitrary path it never
- *   chose through a dialog.
- * - Each path is `resolve`d exactly once and used uniformly for authorization,
- *   the write-queue key, and the actual write, so canonical and non-canonical
- *   forms of the same path are treated identically.
- * - Write serialization: writes to the same path are queued in order, so a
- *   racing older save cannot overwrite a newer save's content on disk.
- * External-change detection arrives in Phase 5.
+ * - Sender validation: every handler uses the registry's unified trusted-sender
+ *   resolver (registered + non-destroyed window's main frame).
+ * - Window-scoped authorization: `authorizedPaths` and `activeFile` live on the
+ *   sender window's context. One renderer cannot reuse another window's
+ *   authorization.
+ * - Duplicate-open routing: opening a canonical path already active in another
+ *   live window focuses that window instead of a competing session.
+ * - Each path is `resolve`d exactly once and used uniformly.
+ * - Write serialization: writes to the same path are queued in order (process
+ *   global). External-change detection arrives in Phase 5.
  */
-export function registerFileHandlers(getWin: () => BrowserWindow | null): void {
-  const authorizedPaths = new Set<string>()
+export function registerFileHandlers(registry: WindowRegistry): void {
   const writeQueue = createWriteQueue()
 
-  const authorize = (resolved: string): void => {
-    authorizedPaths.add(resolved)
-  }
-  const isAuthorized = (resolved: string): boolean => authorizedPaths.has(resolved)
+  ipcMain.handle(DESKTOP_FILES_OPEN_FILE, async (event): Promise<OpenFileOutcome> => {
+    const record = registry.resolveTrustedInvoke(event)
+    if (!record) {
+      return { ok: false, error: 'read-failed', message: 'Untrusted IPC sender' }
+    }
+    const { window, context } = record
 
-  ipcMain.handle(DESKTOP_FILES_OPEN_FILE, async (): Promise<OpenedFile | null> => {
-    const win = getWin()
-    const result =
-      win != null
-        ? await dialog.showOpenDialog(win, {
-            properties: ['openFile'],
-            filters: MARKDOWN_FILTERS,
-          })
-        : await dialog.showOpenDialog({
-            properties: ['openFile'],
-            filters: MARKDOWN_FILTERS,
-          })
-    if (result.canceled || result.filePaths.length === 0) return null
+    const result = await dialog.showOpenDialog(window, {
+      properties: ['openFile'],
+      filters: MARKDOWN_FILTERS,
+    })
+    if (result.canceled || result.filePaths.length === 0) {
+      return { ok: false, error: 'canceled' }
+    }
+
     const path = resolve(result.filePaths[0])
-    const content = await readFile(path, 'utf8')
-    const st = await stat(path)
-    authorize(path)
-    return { path, content, mtimeMs: st.mtimeMs, size: st.size, fingerprint: fingerprint(content) }
+
+    // Pending reservation: the old activeFile stays until the read succeeds.
+    if (!registry.reserveActiveFile(event.sender.id, path)) {
+      const owner = registry.findByActiveFile(path, event.sender.id)
+      if (owner && !owner.window.isDestroyed()) {
+        if (owner.window.isMinimized()) owner.window.restore()
+        owner.window.focus()
+      }
+      return { ok: false, error: 'canceled' }
+    }
+
+    try {
+      const content = await readFile(path, 'utf8')
+      const st = await stat(path)
+      context.authorizedPaths.add(path)
+      registry.commitActiveFile(event.sender.id, path)
+      const file: OpenedFile = {
+        path,
+        content,
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        fingerprint: fingerprint(content),
+      }
+      return { ok: true, file }
+    } catch (err) {
+      registry.releaseReservation(event.sender.id, path)
+      return {
+        ok: false,
+        error: 'read-failed',
+        message: err instanceof Error ? err.message : String(err),
+      }
+    }
   })
 
   ipcMain.handle(
     DESKTOP_FILES_SAVE_FILE,
-    async (_e, request: SaveFileRequest): Promise<SaveOutcome> => {
+    async (event, request: SaveFileRequest): Promise<SaveOutcome> => {
+      const context = registry.resolveTrustedInvoke(event)?.context
+      if (!context) {
+        return { ok: false, error: 'write-failed', message: 'Untrusted IPC sender' }
+      }
       if (request == null || !isNonEmptyString(request.path) || typeof request.content !== 'string') {
         return { ok: false, error: 'write-failed', message: 'Invalid save request' }
       }
       const path = resolve(request.path)
-      if (!isAuthorized(path)) {
+      // Normal Save requires both authorization AND current active-file
+      // ownership; a stale authorization (e.g. after New Document) must not
+      // allow writing to a path now owned by another window.
+      if (!context.authorizedPaths.has(path) || context.activeFile !== path) {
         return { ok: false, error: 'write-failed', message: 'Path not authorized' }
       }
       try {
@@ -93,25 +127,41 @@ export function registerFileHandlers(getWin: () => BrowserWindow | null): void {
 
   ipcMain.handle(
     DESKTOP_FILES_SAVE_FILE_AS,
-    async (_e, request: SaveFileAsRequest): Promise<SaveOutcome> => {
+    async (event, request: SaveFileAsRequest): Promise<SaveOutcome> => {
+      const record = registry.resolveTrustedInvoke(event)
+      if (!record) {
+        return { ok: false, error: 'write-failed', message: 'Untrusted IPC sender' }
+      }
       if (request == null || typeof request.content !== 'string') {
         return { ok: false, error: 'write-failed', message: 'Invalid save request' }
       }
-      const win = getWin()
       const defaultPath = isNonEmptyString(request.defaultPath)
         ? request.defaultPath
         : 'Untitled.md'
-      const result =
-        win != null
-          ? await dialog.showSaveDialog(win, { defaultPath, filters: MARKDOWN_FILTERS })
-          : await dialog.showSaveDialog({ defaultPath, filters: MARKDOWN_FILTERS })
+      const result = await dialog.showSaveDialog(record.window, {
+        defaultPath,
+        filters: MARKDOWN_FILTERS,
+      })
       if (result.canceled || !result.filePath) return { ok: false, error: 'canceled' }
       const path = resolve(result.filePath)
-      authorize(path)
+
+      // Pending reservation: the old activeFile stays until the write succeeds.
+      if (!registry.reserveActiveFile(event.sender.id, path)) {
+        const owner = registry.findByActiveFile(path, event.sender.id)
+        if (owner && !owner.window.isDestroyed()) {
+          if (owner.window.isMinimized()) owner.window.restore()
+          owner.window.focus()
+        }
+        return { ok: false, error: 'canceled' }
+      }
+
       try {
         const meta = await writeQueue.enqueue(path, () => atomicWrite(path, request.content))
+        record.context.authorizedPaths.add(path)
+        registry.commitActiveFile(event.sender.id, path)
         return { ok: true, path, ...meta }
       } catch (err) {
+        registry.releaseReservation(event.sender.id, path)
         return {
           ok: false,
           error: 'write-failed',
@@ -120,4 +170,14 @@ export function registerFileHandlers(getWin: () => BrowserWindow | null): void {
       }
     },
   )
+
+  // New Document releases the window's active-file ownership (duplicate-open
+  // routing must not consider a stale file still owned by this window).
+  ipcMain.handle(DESKTOP_FILES_CLEAR_ACTIVE_FILE, (event): void => {
+    const record = registry.resolveTrustedInvoke(event)
+    if (!record) {
+      throw new Error('Untrusted IPC sender')
+    }
+    record.context.activeFile = null
+  })
 }

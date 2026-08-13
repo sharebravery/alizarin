@@ -24,6 +24,17 @@ export function OverflowMenu({ onClose }: { onClose: () => void }) {
         <span>Open File…</span>
         <span className="shortcut">⌘O</span>
       </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          void window.desktop.app.newWindow()
+          onClose()
+        }}
+      >
+        <span>New Window</span>
+        <span className="shortcut">⇧⌘N</span>
+      </button>
       <hr />
       <button type="button" role="menuitem" onClick={() => run(save)}>
         <span>Save</span>

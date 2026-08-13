@@ -2,19 +2,21 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   DesktopAPI,
   PlatformInfo,
-  OpenedFile,
+  OpenFileOutcome,
   SaveFileRequest,
   SaveFileAsRequest,
   SaveOutcome,
 } from '../../src/shared/desktop-api'
 import {
   DESKTOP_APP_GET_PLATFORM,
+  DESKTOP_APP_NEW_WINDOW,
   DESKTOP_FILES_OPEN_FILE,
   DESKTOP_FILES_SAVE_FILE,
   DESKTOP_FILES_SAVE_FILE_AS,
+  DESKTOP_FILES_CLEAR_ACTIVE_FILE,
 } from '../shared/channels'
 
-// Phase 1/4: narrow, typed `window.desktop` bridge.
+// Phase 1/4/4.6: narrow, typed `window.desktop` bridge.
 //
 // The renderer must NOT use `ipcRenderer` or arbitrary channel names. It only
 // sees the `DesktopAPI` contract. IPC channel names live in
@@ -28,14 +30,18 @@ const api: DesktopAPI = {
   app: {
     getPlatform: (): Promise<PlatformInfo> =>
       ipcRenderer.invoke(DESKTOP_APP_GET_PLATFORM) as Promise<PlatformInfo>,
+    newWindow: (): Promise<void> =>
+      ipcRenderer.invoke(DESKTOP_APP_NEW_WINDOW) as Promise<void>,
   },
   files: {
-    openFile: (): Promise<OpenedFile | null> =>
-      ipcRenderer.invoke(DESKTOP_FILES_OPEN_FILE) as Promise<OpenedFile | null>,
+    openFile: (): Promise<OpenFileOutcome> =>
+      ipcRenderer.invoke(DESKTOP_FILES_OPEN_FILE) as Promise<OpenFileOutcome>,
     saveFile: (request: SaveFileRequest): Promise<SaveOutcome> =>
       ipcRenderer.invoke(DESKTOP_FILES_SAVE_FILE, request) as Promise<SaveOutcome>,
     saveFileAs: (request: SaveFileAsRequest): Promise<SaveOutcome> =>
       ipcRenderer.invoke(DESKTOP_FILES_SAVE_FILE_AS, request) as Promise<SaveOutcome>,
+    clearActiveFile: (): Promise<void> =>
+      ipcRenderer.invoke(DESKTOP_FILES_CLEAR_ACTIVE_FILE) as Promise<void>,
   },
 }
 

@@ -16,16 +16,20 @@ export function useFileActions() {
   const newDocument = useCallback(async () => {
     getEditorHandle()?.setMarkdown('')
     useFileStore.getState().resetToUntitled()
+    // Release the main-process active-file ownership so a duplicate open of the
+    // old file is not wrongly routed back to this window.
+    await window.desktop.files.clearActiveFile()
   }, [])
 
   const openFile = useCallback(async () => {
     const result = await window.desktop.files.openFile()
-    if (!result) return // canceled
-    getEditorHandle()?.setMarkdown(result.content)
+    if (!result.ok) return // canceled or read-failed
+    const { file } = result
+    getEditorHandle()?.setMarkdown(file.content)
     useFileStore.getState().setLoaded({
-      path: result.path,
-      mtimeMs: result.mtimeMs,
-      fingerprint: result.fingerprint,
+      path: file.path,
+      mtimeMs: file.mtimeMs,
+      fingerprint: file.fingerprint,
     })
   }, [])
 

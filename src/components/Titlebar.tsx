@@ -28,6 +28,9 @@ export function Titlebar() {
       } else if (key === 's') {
         e.preventDefault()
         void save()
+      } else if (e.shiftKey && key === 'n') {
+        e.preventDefault()
+        void window.desktop.app.newWindow()
       } else if (key === 'n') {
         e.preventDefault()
         void newDocument()

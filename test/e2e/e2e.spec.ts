@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import {
   type ElectronApplication,
@@ -45,7 +45,7 @@ async function stubOpenDialog(filePath: string | null): Promise<void> {
   await electronApp.evaluate(({ dialog }, p) => {
     dialog.showOpenDialog = () =>
       Promise.resolve(
-        p === null
+        p == null
           ? { canceled: true, filePaths: [] }
           : { canceled: false, filePaths: [p] },
       )
@@ -57,7 +57,7 @@ async function stubSaveDialog(filePath: string | null): Promise<void> {
   await electronApp.evaluate(({ dialog }, p) => {
     dialog.showSaveDialog = () =>
       Promise.resolve(
-        p === null
+        p == null
           ? { canceled: true, filePath: undefined }
           : { canceled: false, filePath: p },
       )
@@ -349,6 +349,201 @@ test.describe('[Alizarin] Phase 4 - file lifecycle', () => {
   })
 })
 
+test.describe('[Alizarin] Phase 4.6 - multi-window', () => {
+  test('New Window creates a second window with an independent editor', async () => {
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+
+    const page2 = electronApp.windows()[1]
+    await page2.locator('.ProseMirror').waitFor()
+
+    await page.locator('.ProseMirror').click()
+    await page.keyboard.press(`${MOD}+a`)
+    await page.keyboard.press('Backspace')
+    await page.keyboard.type('window one content')
+    await expect(page.locator('.ProseMirror')).toContainText('window one content')
+
+    await page2.locator('.ProseMirror').click()
+    await page2.keyboard.type('window two content')
+    await expect(page2.locator('.ProseMirror')).toContainText('window two content')
+    await expect(page.locator('.ProseMirror')).not.toContainText('window two content')
+
+    await page2.close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
+  })
+
+  test('closing one window leaves the other usable, and recreation is safe', async () => {
+    // Regression: create window 2, close it (registry cleanup), window 1 stays
+    // usable, then recreate a window without an uncaught "destroyed" exception.
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+    const page2 = electronApp.windows()[1]
+    await page2.locator('.ProseMirror').waitFor()
+    await page2.close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
+
+    await page.locator('.ProseMirror').click()
+    await page.keyboard.type(' still usable')
+    await expect(page.locator('.ProseMirror')).toContainText('still usable')
+
+    // Recreate + close again: no "Object has been destroyed" crash.
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+    await electronApp.windows()[1].locator('.ProseMirror').waitFor()
+    await electronApp.windows()[1].close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
+  })
+
+  test('window-scoped authorization: one window cannot save another window\'s file', async () => {
+    const ownerPath = path.join(tmpDir, 'owner.md')
+    writeFileSync(ownerPath, '# owner')
+    await stubOpenDialog(ownerPath)
+    await page.keyboard.press(`${MOD}+o`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('owner.md')
+
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+    const page2 = electronApp.windows()[1]
+    await page2.locator('.ProseMirror').waitFor()
+
+    const result = await page2.evaluate(
+      (p) => (window as any).desktop.files.saveFile({ path: p, content: 'sneaky' }),
+      ownerPath,
+    )
+    expect(result.ok).toBe(false)
+    expect(readFileSync(ownerPath, 'utf8')).toBe('# owner')
+
+    await page2.close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
+  })
+
+  test('duplicate open of an active file routes to its existing owner window', async () => {
+    // Self-contained setup: create + open owner.md in window 1.
+    const ownerPath = path.join(tmpDir, 'owner.md')
+    writeFileSync(ownerPath, '# owner')
+    await stubOpenDialog(ownerPath)
+    await page.keyboard.press(`${MOD}+o`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('owner.md')
+
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+    const page2 = electronApp.windows()[1]
+    await page2.locator('.ProseMirror').waitFor()
+    await page2.locator('.ProseMirror').click()
+    await page2.keyboard.type('window two stays')
+
+    await stubOpenDialog(ownerPath)
+    await page2.keyboard.press(`${MOD}+o`)
+
+    await expect(page2.locator('.ProseMirror')).toContainText('window two stays')
+    await expect(page2.locator('.ProseMirror')).not.toContainText('owner')
+
+    await page2.close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
+  })
+
+  test('New Document releases the old active file so another window can open it', async () => {
+    // Self-contained setup: open owner.md in window 1.
+    const ownerPath = path.join(tmpDir, 'owner.md')
+    writeFileSync(ownerPath, '# owner')
+    await stubOpenDialog(ownerPath)
+    await page.keyboard.press(`${MOD}+o`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('owner.md')
+
+    // New Document releases the active-file ownership.
+    await page.keyboard.press(`${MOD}+n`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    await page.waitForTimeout(300) // let the clearActiveFile IPC complete
+
+    // Window 2 opens owner.md normally (not routed back to window 1).
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+    const page2 = electronApp.windows()[1]
+    await page2.locator('.ProseMirror').waitFor()
+    await stubOpenDialog(ownerPath)
+    await page2.keyboard.press(`${MOD}+o`)
+    await expect(page2.locator('.doc-title .doc-name')).toHaveText('owner.md')
+    await expect(page2.locator('.ProseMirror')).toContainText('owner')
+
+    await page2.close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
+  })
+
+  test('Save As to an already-active file is blocked and keeps the owner', async () => {
+    // Self-contained: window 1 opens owner.md.
+    const ownerPath = path.join(tmpDir, 'owner.md')
+    writeFileSync(ownerPath, '# owner')
+    await stubOpenDialog(ownerPath)
+    await page.keyboard.press(`${MOD}+o`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('owner.md')
+
+    // Window 2 tries Save As to the same owner.md.
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+    const page2 = electronApp.windows()[1]
+    await page2.locator('.ProseMirror').waitFor()
+    await page2.locator('.ProseMirror').click()
+    await page2.keyboard.type('B content')
+
+    await stubSaveDialog(ownerPath)
+    await page2.keyboard.press(`${MOD}+Shift+s`)
+
+    // Disk unchanged; window 2 stays Untitled (does not gain ownership).
+    await expect(page2.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    expect(readFileSync(ownerPath, 'utf8')).toBe('# owner')
+
+    await page2.close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
+  })
+
+  test('stale authorization does not allow saving a file released to another window', async () => {
+    // A (window 1) opens owner.md, then New Document (releases activeFile).
+    const ownerPath = path.join(tmpDir, 'owner.md')
+    writeFileSync(ownerPath, '# owner')
+    await stubOpenDialog(ownerPath)
+    await page.keyboard.press(`${MOD}+o`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('owner.md')
+
+    await page.keyboard.press(`${MOD}+n`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    await page.waitForTimeout(300) // clearActiveFile IPC completes
+
+    // B (window 2) opens owner.md, becoming its owner.
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+    const page2 = electronApp.windows()[1]
+    await page2.locator('.ProseMirror').waitFor()
+    await stubOpenDialog(ownerPath)
+    await page2.keyboard.press(`${MOD}+o`)
+    await expect(page2.locator('.doc-title .doc-name')).toHaveText('owner.md')
+
+    // A (window 1) directly saves to owner.md with a stale authorization.
+    const result = await page.evaluate(
+      (p) => (window as any).desktop.files.saveFile({ path: p, content: 'stale sneaky' }),
+      ownerPath,
+    )
+    expect(result.ok).toBe(false)
+    expect(readFileSync(ownerPath, 'utf8')).toBe('# owner') // disk unchanged
+
+    await page2.close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
+  })
+
+  test('openFile returns typed canceled / read-failed outcomes', async () => {
+    await electronApp.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = () => Promise.resolve({ canceled: true, filePaths: [] })
+    })
+    const canceled = await page.evaluate(() => (window as any).desktop.files.openFile())
+    expect(canceled.ok).toBe(false)
+    if (!canceled.ok) expect(canceled.error).toBe('canceled')
+
+    await stubOpenDialog(path.join(tmpDir, 'missing.md'))
+    const failed = await page.evaluate(() => (window as any).desktop.files.openFile())
+    expect(failed.ok).toBe(false)
+    if (!failed.ok) expect(failed.error).toBe('read-failed')
+  })
+})
+
 test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
   test('window.desktop is exposed as an object', async () => {
     const type = await page.evaluate(() => typeof (window as any).desktop)
@@ -382,6 +577,7 @@ test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
       return {
         invoke: typeof d.invoke,
         files: typeof d.files,
+        newWindow: typeof d.app?.newWindow,
         openFile: typeof d.files?.openFile,
         saveFile: typeof d.files?.saveFile,
         saveFileAs: typeof d.files?.saveFileAs,
@@ -391,6 +587,7 @@ test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
     })
     expect(info.invoke).toBe('undefined')
     expect(info.files).toBe('object')
+    expect(info.newWindow).toBe('function')
     expect(info.openFile).toBe('function')
     expect(info.saveFile).toBe('function')
     expect(info.saveFileAs).toBe('function')
