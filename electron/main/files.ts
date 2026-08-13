@@ -5,6 +5,7 @@ import {
   DESKTOP_FILES_OPEN_FILE,
   DESKTOP_FILES_SAVE_FILE,
   DESKTOP_FILES_SAVE_FILE_AS,
+  DESKTOP_FILES_CLEAR_ACTIVE_FILE,
 } from '../shared/channels'
 import { createWriteQueue } from './write-queue'
 import { atomicWrite, fingerprint } from './atomic-write'
@@ -30,24 +31,22 @@ function isNonEmptyString(value: unknown): value is string {
  * Register the file IPC handlers. The renderer reaches these only through the
  * typed `window.desktop.files` bridge.
  *
- * - Sender validation: every handler resolves the trusted window from the IPC
- *   sender; an untrusted/non-window sender is rejected before any fs/OS work.
+ * - Sender validation: every handler uses the registry's unified trusted-sender
+ *   resolver (registered + non-destroyed window's main frame).
  * - Window-scoped authorization: `authorizedPaths` and `activeFile` live on the
  *   sender window's context. One renderer cannot reuse another window's
  *   authorization.
  * - Duplicate-open routing: opening a canonical path already active in another
- *   window focuses that window instead of creating a competing session.
- * - Each path is `resolve`d exactly once and used uniformly for authorization,
- *   the write-queue key, and the write.
+ *   live window focuses that window instead of a competing session.
+ * - Each path is `resolve`d exactly once and used uniformly.
  * - Write serialization: writes to the same path are queued in order (process
- *   global), so a racing older save cannot overwrite a newer save's content.
- * External-change detection arrives in Phase 5.
+ *   global). External-change detection arrives in Phase 5.
  */
 export function registerFileHandlers(registry: WindowRegistry): void {
   const writeQueue = createWriteQueue()
 
   ipcMain.handle(DESKTOP_FILES_OPEN_FILE, async (event): Promise<OpenFileOutcome> => {
-    const record = registry.resolveFromSender(event.sender)
+    const record = registry.resolveTrustedInvoke(event)
     if (!record) {
       return { ok: false, error: 'read-failed', message: 'Untrusted IPC sender' }
     }
@@ -63,12 +62,13 @@ export function registerFileHandlers(registry: WindowRegistry): void {
 
     const path = resolve(result.filePaths[0])
 
-    // Duplicate-open routing: focus the existing owner window instead of a
-    // competing editor session for the same canonical file.
+    // Duplicate-open routing: focus the existing live owner window.
     const owner = registry.findByActiveFile(path, event.sender.id)
     if (owner) {
-      if (owner.window.isMinimized()) owner.window.restore()
-      owner.window.focus()
+      if (!owner.window.isDestroyed()) {
+        if (owner.window.isMinimized()) owner.window.restore()
+        owner.window.focus()
+      }
       return { ok: false, error: 'canceled' }
     }
 
@@ -97,7 +97,7 @@ export function registerFileHandlers(registry: WindowRegistry): void {
   ipcMain.handle(
     DESKTOP_FILES_SAVE_FILE,
     async (event, request: SaveFileRequest): Promise<SaveOutcome> => {
-      const context = registry.resolveFromSender(event.sender)?.context
+      const context = registry.resolveTrustedInvoke(event)?.context
       if (!context) {
         return { ok: false, error: 'write-failed', message: 'Untrusted IPC sender' }
       }
@@ -124,7 +124,7 @@ export function registerFileHandlers(registry: WindowRegistry): void {
   ipcMain.handle(
     DESKTOP_FILES_SAVE_FILE_AS,
     async (event, request: SaveFileAsRequest): Promise<SaveOutcome> => {
-      const record = registry.resolveFromSender(event.sender)
+      const record = registry.resolveTrustedInvoke(event)
       if (!record) {
         return { ok: false, error: 'write-failed', message: 'Untrusted IPC sender' }
       }
@@ -141,9 +141,10 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       if (result.canceled || !result.filePath) return { ok: false, error: 'canceled' }
       const path = resolve(result.filePath)
       record.context.authorizedPaths.add(path)
-      record.context.activeFile = path
       try {
         const meta = await writeQueue.enqueue(path, () => atomicWrite(path, request.content))
+        // Claim the active file only after a successful write (ARCHITECTURE §10).
+        record.context.activeFile = path
         return { ok: true, path, ...meta }
       } catch (err) {
         return {
@@ -154,4 +155,14 @@ export function registerFileHandlers(registry: WindowRegistry): void {
       }
     },
   )
+
+  // New Document releases the window's active-file ownership (duplicate-open
+  // routing must not consider a stale file still owned by this window).
+  ipcMain.handle(DESKTOP_FILES_CLEAR_ACTIVE_FILE, (event): void => {
+    const record = registry.resolveTrustedInvoke(event)
+    if (!record) {
+      throw new Error('Untrusted IPC sender')
+    }
+    record.context.activeFile = null
+  })
 }

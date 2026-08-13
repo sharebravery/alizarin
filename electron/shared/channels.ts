@@ -8,3 +8,4 @@ export const DESKTOP_APP_NEW_WINDOW = 'desktop:app:new-window' as const
 export const DESKTOP_FILES_OPEN_FILE = 'desktop:files:open-file' as const
 export const DESKTOP_FILES_SAVE_FILE = 'desktop:files:save-file' as const
 export const DESKTOP_FILES_SAVE_FILE_AS = 'desktop:files:save-file-as' as const
+export const DESKTOP_FILES_CLEAR_ACTIVE_FILE = 'desktop:files:clear-active-file' as const

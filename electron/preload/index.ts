@@ -13,6 +13,7 @@ import {
   DESKTOP_FILES_OPEN_FILE,
   DESKTOP_FILES_SAVE_FILE,
   DESKTOP_FILES_SAVE_FILE_AS,
+  DESKTOP_FILES_CLEAR_ACTIVE_FILE,
 } from '../shared/channels'
 
 // Phase 1/4/4.6: narrow, typed `window.desktop` bridge.
@@ -39,6 +40,8 @@ const api: DesktopAPI = {
       ipcRenderer.invoke(DESKTOP_FILES_SAVE_FILE, request) as Promise<SaveOutcome>,
     saveFileAs: (request: SaveFileAsRequest): Promise<SaveOutcome> =>
       ipcRenderer.invoke(DESKTOP_FILES_SAVE_FILE_AS, request) as Promise<SaveOutcome>,
+    clearActiveFile: (): Promise<void> =>
+      ipcRenderer.invoke(DESKTOP_FILES_CLEAR_ACTIVE_FILE) as Promise<void>,
   },
 }
 

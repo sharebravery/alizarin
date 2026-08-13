@@ -16,6 +16,9 @@ export function useFileActions() {
   const newDocument = useCallback(async () => {
     getEditorHandle()?.setMarkdown('')
     useFileStore.getState().resetToUntitled()
+    // Release the main-process active-file ownership so a duplicate open of the
+    // old file is not wrongly routed back to this window.
+    await window.desktop.files.clearActiveFile()
   }, [])
 
   const openFile = useCallback(async () => {

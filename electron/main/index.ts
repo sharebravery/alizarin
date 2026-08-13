@@ -72,10 +72,13 @@ function createWindow(): BrowserWindow {
     },
   })
 
+  // Cache the id now: `win.webContents` is destroyed by the time 'closed'
+  // fires, so reading it there would throw "Object has been destroyed".
+  const webContentsId = win.webContents.id
   registry.register(win)
 
   win.on('closed', () => {
-    registry.unregister(win.webContents.id)
+    registry.unregister(webContentsId)
   })
 
   // Navigation policy: an Alizarin renderer window is for Alizarin content only.
@@ -110,8 +113,7 @@ ipcMain.handle(DESKTOP_APP_GET_PLATFORM, (): PlatformInfo => ({
 
 // New Window: create an additional independent editor window.
 ipcMain.handle(DESKTOP_APP_NEW_WINDOW, (event): void => {
-  const record = registry.resolveFromSender(event.sender)
-  if (!record) {
+  if (!registry.resolveTrustedInvoke(event)) {
     throw new Error('Untrusted IPC sender')
   }
   createWindow()
@@ -128,16 +130,17 @@ app.on('window-all-closed', () => {
 
 app.on('second-instance', () => {
   const win = registry.all()[0]
-  if (win) {
+  if (win && !win.isDestroyed()) {
     if (win.isMinimized()) win.restore()
     win.focus()
   }
 })
 
 app.on('activate', () => {
-  if (registry.count === 0) {
+  const win = registry.all()[0]
+  if (!win || win.isDestroyed()) {
     createWindow()
   } else {
-    registry.all()[0]?.focus()
+    win.focus()
   }
 })

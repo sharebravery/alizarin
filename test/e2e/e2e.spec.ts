@@ -367,16 +367,31 @@ test.describe('[Alizarin] Phase 4.6 - multi-window', () => {
     await page2.keyboard.type('window two content')
     await expect(page2.locator('.ProseMirror')).toContainText('window two content')
     await expect(page.locator('.ProseMirror')).not.toContainText('window two content')
+
+    await page2.close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
   })
 
-  test('closing one window leaves the other usable', async () => {
+  test('closing one window leaves the other usable, and recreation is safe', async () => {
+    // Regression: create window 2, close it (registry cleanup), window 1 stays
+    // usable, then recreate a window without an uncaught "destroyed" exception.
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
     const page2 = electronApp.windows()[1]
+    await page2.locator('.ProseMirror').waitFor()
     await page2.close()
     await expect.poll(() => electronApp.windows().length).toBe(1)
 
     await page.locator('.ProseMirror').click()
-    await page.keyboard.type(' still works')
-    await expect(page.locator('.ProseMirror')).toContainText('still works')
+    await page.keyboard.type(' still usable')
+    await expect(page.locator('.ProseMirror')).toContainText('still usable')
+
+    // Recreate + close again: no "Object has been destroyed" crash.
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+    await electronApp.windows()[1].locator('.ProseMirror').waitFor()
+    await electronApp.windows()[1].close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
   })
 
   test('window-scoped authorization: one window cannot save another window\'s file', async () => {
@@ -396,26 +411,30 @@ test.describe('[Alizarin] Phase 4.6 - multi-window', () => {
       ownerPath,
     )
     expect(result.ok).toBe(false)
-    expect(readFileSync(ownerPath, 'utf8')).toBe('# owner') // unchanged on disk
+    expect(readFileSync(ownerPath, 'utf8')).toBe('# owner')
 
     await page2.close()
     await expect.poll(() => electronApp.windows().length).toBe(1)
   })
 
   test('duplicate open of an active file routes to its existing owner window', async () => {
+    // Self-contained setup: create + open owner.md in window 1.
     const ownerPath = path.join(tmpDir, 'owner.md')
+    writeFileSync(ownerPath, '# owner')
+    await stubOpenDialog(ownerPath)
+    await page.keyboard.press(`${MOD}+o`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('owner.md')
+
     await page.evaluate(() => (window as any).desktop.app.newWindow())
     await expect.poll(() => electronApp.windows().length).toBe(2)
     const page2 = electronApp.windows()[1]
     await page2.locator('.ProseMirror').waitFor()
-
-    // Give window 2 its own content, then try to open the already-active file.
     await page2.locator('.ProseMirror').click()
     await page2.keyboard.type('window two stays')
+
     await stubOpenDialog(ownerPath)
     await page2.keyboard.press(`${MOD}+o`)
 
-    // Routed to window 1: window 2 keeps its content and does not gain owner.md.
     await expect(page2.locator('.ProseMirror')).toContainText('window two stays')
     await expect(page2.locator('.ProseMirror')).not.toContainText('owner')
 
@@ -423,8 +442,34 @@ test.describe('[Alizarin] Phase 4.6 - multi-window', () => {
     await expect.poll(() => electronApp.windows().length).toBe(1)
   })
 
+  test('New Document releases the old active file so another window can open it', async () => {
+    // Self-contained setup: open owner.md in window 1.
+    const ownerPath = path.join(tmpDir, 'owner.md')
+    writeFileSync(ownerPath, '# owner')
+    await stubOpenDialog(ownerPath)
+    await page.keyboard.press(`${MOD}+o`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('owner.md')
+
+    // New Document releases the active-file ownership.
+    await page.keyboard.press(`${MOD}+n`)
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
+    await page.waitForTimeout(300) // let the clearActiveFile IPC complete
+
+    // Window 2 opens owner.md normally (not routed back to window 1).
+    await page.evaluate(() => (window as any).desktop.app.newWindow())
+    await expect.poll(() => electronApp.windows().length).toBe(2)
+    const page2 = electronApp.windows()[1]
+    await page2.locator('.ProseMirror').waitFor()
+    await stubOpenDialog(ownerPath)
+    await page2.keyboard.press(`${MOD}+o`)
+    await expect(page2.locator('.doc-title .doc-name')).toHaveText('owner.md')
+    await expect(page2.locator('.ProseMirror')).toContainText('owner')
+
+    await page2.close()
+    await expect.poll(() => electronApp.windows().length).toBe(1)
+  })
+
   test('openFile returns typed canceled / read-failed outcomes', async () => {
-    // Canceled: stub the dialog directly (no arg) to return canceled.
     await electronApp.evaluate(({ dialog }) => {
       dialog.showOpenDialog = () => Promise.resolve({ canceled: true, filePaths: [] })
     })
@@ -432,7 +477,7 @@ test.describe('[Alizarin] Phase 4.6 - multi-window', () => {
     expect(canceled.ok).toBe(false)
     if (!canceled.ok) expect(canceled.error).toBe('canceled')
 
-    await stubOpenDialog(path.join(tmpDir, 'missing.md')) // read failure
+    await stubOpenDialog(path.join(tmpDir, 'missing.md'))
     const failed = await page.evaluate(() => (window as any).desktop.files.openFile())
     expect(failed.ok).toBe(false)
     if (!failed.ok) expect(failed.error).toBe('read-failed')

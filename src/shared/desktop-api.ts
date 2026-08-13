@@ -68,5 +68,7 @@ export interface DesktopAPI {
     saveFile(request: SaveFileRequest): Promise<SaveOutcome>
     /** Open the native Save As dialog and write to the chosen path. */
     saveFileAs(request: SaveFileAsRequest): Promise<SaveOutcome>
+    /** Release the window's active-file ownership (New Document). */
+    clearActiveFile(): Promise<void>
   }
 }
