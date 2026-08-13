@@ -2,9 +2,9 @@ import { app, BrowserWindow, shell, ipcMain } from 'electron'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import os from 'node:os'
-import { update } from './update'
 import { registerFileHandlers } from './files'
-import { DESKTOP_APP_GET_PLATFORM } from '../shared/channels'
+import { WindowRegistry } from './window-registry'
+import { DESKTOP_APP_GET_PLATFORM, DESKTOP_APP_NEW_WINDOW } from '../shared/channels'
 import type { PlatformInfo, DesktopPlatform } from '../../src/shared/desktop-api'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -35,24 +35,25 @@ if (process.platform === 'win32' && os.release().startsWith('6.1')) app.disableH
 // Set application name for Windows 10+ notifications
 if (process.platform === 'win32') app.setAppUserModelId(app.getName())
 
+// Single application instance (process-level only, never a single-window rule).
 if (!app.requestSingleInstanceLock()) {
   app.quit()
   process.exit(0)
 }
 
-let win: BrowserWindow | null = null
+const registry = new WindowRegistry()
 const preload = path.join(__dirname, '../preload/index.mjs')
 const indexHtml = path.join(RENDERER_DIST, 'index.html')
 
-async function createWindow() {
-  win = new BrowserWindow({
+function createWindow(): BrowserWindow {
+  const win = new BrowserWindow({
     title: 'Alizarin',
     width: 1260,
     height: 824,
     minWidth: 720,
     minHeight: 480,
     backgroundColor: '#FFFFFF',
-    // macOS: custom 42px titlebar with native inset traffic lights (v4 match).
+    // macOS: custom 42px titlebar with native inset traffic lights (v5 match).
     // Other platforms fall back to the default OS frame (refined in Phase 10).
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: {
@@ -71,6 +72,23 @@ async function createWindow() {
     },
   })
 
+  registry.register(win)
+
+  win.on('closed', () => {
+    registry.unregister(win.webContents.id)
+  })
+
+  // Navigation policy: an Alizarin renderer window is for Alizarin content only.
+  win.webContents.on('will-navigate', (event) => {
+    event.preventDefault()
+  })
+
+  // External links open in the system browser; deny arbitrary in-app windows.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https:')) shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
   if (VITE_DEV_SERVER_URL) { // #298
     win.loadURL(VITE_DEV_SERVER_URL)
     // Open devTool if the app is not packaged
@@ -79,20 +97,10 @@ async function createWindow() {
     win.loadFile(indexHtml)
   }
 
-  // Make all links open with the browser, not with the application
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https:')) shell.openExternal(url)
-    return { action: 'deny' }
-  })
-
-  // Auto update (inert until the app is packaged; the release channel is
-  // wired in Phase 10).
-  update(win)
+  return win
 }
 
-// Typed IPC: the only non-destructive smoke capability exposed in Phase 1.
-// Returns host platform metadata, proving Renderer -> Preload -> Main works.
-// File capabilities (files.*) arrive in Phase 4.
+// Non-destructive smoke capability (Phase 1). Not privileged: no fs/OS work.
 ipcMain.handle(DESKTOP_APP_GET_PLATFORM, (): PlatformInfo => ({
   platform: process.platform as DesktopPlatform,
   arch: process.arch,
@@ -100,29 +108,36 @@ ipcMain.handle(DESKTOP_APP_GET_PLATFORM, (): PlatformInfo => ({
   appVersion: app.getVersion(),
 }))
 
+// New Window: create an additional independent editor window.
+ipcMain.handle(DESKTOP_APP_NEW_WINDOW, (event): void => {
+  const record = registry.resolveFromSender(event.sender)
+  if (!record) {
+    throw new Error('Untrusted IPC sender')
+  }
+  createWindow()
+})
+
 app.whenReady().then(() => {
-  registerFileHandlers(() => win)
+  registerFileHandlers(registry)
   createWindow()
 })
 
 app.on('window-all-closed', () => {
-  win = null
   if (process.platform !== 'darwin') app.quit()
 })
 
 app.on('second-instance', () => {
+  const win = registry.all()[0]
   if (win) {
-    // Focus on the main window if the user tried to open another
     if (win.isMinimized()) win.restore()
     win.focus()
   }
 })
 
 app.on('activate', () => {
-  const allWindows = BrowserWindow.getAllWindows()
-  if (allWindows.length) {
-    allWindows[0].focus()
-  } else {
+  if (registry.count === 0) {
     createWindow()
+  } else {
+    registry.all()[0]?.focus()
   }
 })

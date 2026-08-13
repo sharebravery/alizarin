@@ -20,12 +20,13 @@ export function useFileActions() {
 
   const openFile = useCallback(async () => {
     const result = await window.desktop.files.openFile()
-    if (!result) return // canceled
-    getEditorHandle()?.setMarkdown(result.content)
+    if (!result.ok) return // canceled or read-failed
+    const { file } = result
+    getEditorHandle()?.setMarkdown(file.content)
     useFileStore.getState().setLoaded({
-      path: result.path,
-      mtimeMs: result.mtimeMs,
-      fingerprint: result.fingerprint,
+      path: file.path,
+      mtimeMs: file.mtimeMs,
+      fingerprint: file.fingerprint,
     })
   }, [])
 

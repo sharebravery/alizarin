@@ -52,4 +52,16 @@ describe('atomicWrite', () => {
     }
     expect(tmpLeftovers()).toEqual([])
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves the existing permission mode when overwriting a file',
+    async () => {
+      const target = join(dir, 'a.md')
+      writeFileSync(target, 'old', { mode: 0o755 })
+
+      await atomicWrite(target, 'new content')
+
+      expect(statSync(target).mode & 0o777).toBe(0o755)
+    },
+  )
 })
