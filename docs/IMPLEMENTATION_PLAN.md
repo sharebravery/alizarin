@@ -93,7 +93,7 @@ Freeze the secure process boundary before feature work.
 
 ### Goal
 
-Implement the real Electron chrome and visual foundation from v4 before editor complexity is added.
+Implement the real Electron chrome and visual foundation from v5 before editor complexity is added.
 
 ### Tasks
 
@@ -104,7 +104,7 @@ Implement the real Electron chrome and visual foundation from v4 before editor c
 - implement responsive centered editor column placeholder;
 - remove permanent bottom status bar;
 - implement overflow/menu entry points for future Source Mode and Settings commands without fake functionality;
-- match v4 spacing, typography hierarchy, neutral surfaces, and Alizarin rule behavior.
+- match v5 spacing, typography hierarchy, neutral surfaces, and accent rule behavior.
 
 ### Do not
 
@@ -115,7 +115,7 @@ Implement the real Electron chrome and visual foundation from v4 before editor c
 
 ### Acceptance
 
-- running Electron window visually matches the approved v4 default state within reasonable platform differences;
+- running Electron window visually matches the approved v5 default state within reasonable platform differences;
 - sidebar toggle works;
 - default surface is pure `#FFFFFF`;
 - red is used only as the approved precise signal;
@@ -134,7 +134,7 @@ Prove the core WYSIWYG editing stack inside the real application.
 - integrate Milkdown + Crepe;
 - localize editor-specific code under `src/editor/`;
 - render and edit a representative Markdown document;
-- style supported Markdown elements to match v4;
+- style supported Markdown elements to match v5;
 - implement editor focus/caret/selection behavior;
 - validate undo/redo and basic keyboard editing;
 - run manual Chinese pinyin IME checks in the Electron runtime;
@@ -196,6 +196,34 @@ Turn the editor slice into a real local file editor.
 
 ---
 
+## Phase 4.5 — v5 design (UI polish)
+
+### Goal
+
+Adopt the v5 visual design as the current UI source of truth, replacing v4, without changing product behavior.
+
+### Tasks
+
+- formalize the v5 design assets into the repository (prototype, brand, archive);
+- rename the theme accent tokens `--alizarin*` → `--accent*` and add `--floral` / `--floral-strong`;
+- replace the sidebar brand mark with the pompon chrysanthemum;
+- add the low-contrast sidebar floral watermark (never tiled, never behind the writing column);
+- mark v5 approved and v4 superseded in the design docs.
+
+### Do not
+
+- change product functionality or file logic;
+- implement Phase 5 conflict detection, Source Mode, Settings, or the formatting toolbar.
+
+### Acceptance
+
+- the running UI matches the approved v5 default state (geometry/typography unchanged from v4);
+- `--accent*` / `--floral*` are the only theme-accent tokens;
+- the pompon brand mark and floral watermark render as in v5;
+- design docs record v5 as current and v4 as superseded.
+
+---
+
 ## Phase 5 — Markdown round-trip and file-safety gate
 
 ### Goal
@@ -239,7 +267,7 @@ Make the approved sidebar useful without turning it into a workspace IDE.
 - implement Outline derived from headings;
 - navigate to headings;
 - persist sidebar expanded/collapsed preference if enabled;
-- preserve v4 active/hover visual language.
+- preserve v5 active/hover visual language.
 
 ### Do not
 
@@ -291,7 +319,7 @@ Complete the approved v0.1 interaction shell after core editing/file safety work
 - implement selection-triggered formatting toolbar;
 - keep action set intentionally small;
 - implement Settings via `Cmd/Ctrl + ,` and menu;
-- implement Pure / Paper / Dark through semantic token overrides;
+- implement Pure / Paper / Dark / Pompon through semantic token overrides;
 - editor font size setting;
 - optional word count setting, off by default;
 - remember-sidebar-state setting.
@@ -369,7 +397,7 @@ Do not call v0.1 ready unless:
 - external changes are not silently overwritten;
 - Chinese IME and undo/redo are usable;
 - Source Mode does not lose content;
-- Pure/Paper/Dark work;
+- Pure/Paper/Dark/Pompon work;
 - no prototype-only controls remain;
 - production build/package works;
 - approved default Alizarin visual language is preserved.
