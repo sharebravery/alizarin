@@ -18,11 +18,11 @@ This document freezes the architectural direction for the first implementation. 
 
 ### Editor
 
-- Milkdown + Crepe
+- Milkdown Core + `@milkdown/react`
 - ProseMirror as the underlying editor model
-- CodeMirror 6 for Source Mode
+- CodeMirror 6 for Source Mode (Phase 7)
 
-Crepe is the first-choice high-level editor layer. If a specific required UX cannot be achieved cleanly, descend to Milkdown Core / ProseMirror primitives before considering a wholesale editor replacement.
+The v0.1 WYSIWYG editor layer is Milkdown Core composed via `@milkdown/react`, not Crepe. Crepe was evaluated as the high-level layer but currently pulls CodeMirror, KaTeX, and Vue into the renderer - dependencies v0.1 does not need. Alizarin requires a lighter, more controllable editor foundation, so Milkdown Core + `@milkdown/react` is the frozen v0.1 editor base. CodeMirror 6 remains the chosen tool for Source Mode and is introduced there (Phase 7) rather than bundled with the WYSIWYG editor.
 
 ### UI
 
@@ -164,7 +164,7 @@ Every new preload capability should be treated as an API/security decision, not 
 Renderer owns:
 
 - React application shell;
-- Milkdown/Crepe editor UI;
+- Milkdown Core editor UI;
 - CodeMirror Source Mode UI;
 - sidebar and outline presentation;
 - Settings UI;
@@ -359,7 +359,7 @@ A future updater can use release/static metadata infrastructure such as GitHub R
 An execution agent may make local implementation choices inside this architecture, but must not independently change:
 
 - Electron → Tauri or another shell;
-- Milkdown/Crepe → another editor stack;
+- Milkdown Core + @milkdown/react (ProseMirror) → another editor stack;
 - Markdown source-of-truth policy;
 - preload/IPC security model;
 - state ownership boundaries;
