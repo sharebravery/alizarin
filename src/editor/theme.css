@@ -4,7 +4,7 @@
  * and tokens.md. The ProseMirror document is the durable source of truth
  * (ARCHITECTURE §7.4); editor state is never mirrored into Zustand.
  *
- * --alizarin appears here only as: caret, link underline, blockquote rule,
+ * --accent appears here only as: caret, link underline, blockquote rule,
  * selected-node outline, and the task-list checkbox accent.
  */
 
@@ -16,7 +16,7 @@
   letter-spacing: -0.006em;
   color: var(--ink-2);
   outline: none;
-  caret-color: var(--alizarin);
+  caret-color: var(--accent);
   word-wrap: break-word;
   min-height: 60vh;
 }
@@ -94,11 +94,11 @@
 .editor-root .ProseMirror a {
   color: inherit;
   text-decoration: none;
-  border-bottom: 1px solid color-mix(in srgb, var(--alizarin) 82%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 82%, transparent);
   padding-bottom: 1px;
 }
 .editor-root .ProseMirror a:hover {
-  color: var(--alizarin-strong);
+  color: var(--accent-strong);
 }
 
 /* Inline code */
@@ -136,7 +136,7 @@
 .editor-root .ProseMirror blockquote {
   margin: 27px 0;
   padding: 1px 0 1px 16px;
-  border-left: 1px solid color-mix(in srgb, var(--alizarin) 48%, transparent);
+  border-left: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
 }
 .editor-root .ProseMirror blockquote p {
   color: var(--muted);
@@ -166,7 +166,7 @@
   padding-left: 0;
 }
 .editor-root .ProseMirror ul[data-type='taskList'] input[type='checkbox'] {
-  accent-color: var(--alizarin);
+  accent-color: var(--accent);
   margin-right: 8px;
 }
 
@@ -222,6 +222,6 @@
 
 /* ProseMirror node selection */
 .editor-root .ProseMirror-selectednode {
-  outline: 2px solid color-mix(in srgb, var(--alizarin) 40%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent);
   outline-offset: 2px;
 }

@@ -327,9 +327,11 @@ Examples:
 --ink-2
 --muted
 --faint
---alizarin
---alizarin-strong
---alizarin-soft
+--accent
+--accent-strong
+--accent-soft
+--floral
+--floral-strong
 ```
 
 `designs/alizarin/tokens.md` is the binding visual source for initial values.

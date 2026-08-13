@@ -132,6 +132,7 @@ test.describe('[Alizarin] Phase 2 - application shell', () => {
     const toggle = page.locator('[aria-label="Toggle sidebar"]')
     await toggle.click()
     expect(await page.locator('.shell').getAttribute('data-sidebar')).toBe('open')
+    await page.screenshot({ path: 'test/screenshots/sidebar.png' })
     await toggle.click()
     expect(await page.locator('.shell').getAttribute('data-sidebar')).toBe('closed')
   })

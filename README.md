@@ -11,7 +11,7 @@ Before coding, read in this order:
 3. [`docs/DESIGN_HANDOFF.md`](docs/DESIGN_HANDOFF.md)
 4. [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md)
 5. [`designs/alizarin/README.md`](designs/alizarin/README.md)
-6. Open [`designs/alizarin/Alizarin Prototype v4.html`](designs/alizarin/Alizarin%20Prototype%20v4.html)
+6. Open [`designs/alizarin/Alizarin Prototype v5.html`](designs/alizarin/Alizarin%20Prototype%20v5.html)
 
 The approved design status is recorded in `designs/alizarin/_d_meta.json`.
 
