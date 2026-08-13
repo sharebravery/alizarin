@@ -24,6 +24,7 @@ Before starting any phase, read:
 - Update tests relevant to the active phase.
 - End each phase with a short handoff: changed files, tests run, known issues, next phase readiness.
 - Do not add speculative abstractions, dependencies, backend services, telemetry, AI, or plugin systems.
+- Treat **single application instance + multiple BrowserWindows** as the v0.1 application model. The early singleton `win` implementation is temporary and must not become a product constraint.
 
 ---
 
@@ -41,13 +42,6 @@ Create the formal Alizarin repository foundation with approved documentation and
 - add a concise root `README.md`;
 - remove demo product content/assets that are unrelated to Alizarin;
 - keep Vitest, Playwright, electron-builder, and updater dependencies/infrastructure where already supplied by the template.
-
-### Do not
-
-- integrate Milkdown yet;
-- build file features;
-- redesign the prototype;
-- implement settings/sidebar beyond what is required to prove the cleaned shell boots.
 
 ### Acceptance
 
@@ -71,14 +65,7 @@ Freeze the secure process boundary before feature work.
 - remove generic renderer access to `ipcRenderer`;
 - establish typed `window.desktop` preload API structure;
 - add TypeScript declarations for the preload contract;
-- implement only minimal non-destructive smoke capability needed to prove Renderer → Preload → Main works;
-- add tests or assertions around exposed preload surface where practical.
-
-### Do not
-
-- expose raw filesystem APIs;
-- expose arbitrary IPC channel invocation;
-- implement full Open/Save yet.
+- implement only minimal non-destructive smoke capability needed to prove Renderer → Preload → Main works.
 
 ### Acceptance
 
@@ -103,27 +90,19 @@ Implement the real Electron chrome and visual foundation from v5 before editor c
 - ensure sidebar starts collapsed on first run;
 - implement responsive centered editor column placeholder;
 - remove permanent bottom status bar;
-- implement overflow/menu entry points for future Source Mode and Settings commands without fake functionality;
 - match v5 spacing, typography hierarchy, neutral surfaces, and accent rule behavior.
-
-### Do not
-
-- ship the prototype-only bottom control strip;
-- create permanent Source/Theme toolbar buttons;
-- build large red controls;
-- add fake future feature panels.
 
 ### Acceptance
 
 - running Electron window visually matches the approved v5 default state within reasonable platform differences;
 - sidebar toggle works;
 - default surface is pure `#FFFFFF`;
-- red is used only as the approved precise signal;
+- accent is used only as the approved precise signal;
 - no placeholder product controls imply unsupported features.
 
 ---
 
-## Phase 3 — Milkdown/Crepe editor vertical slice
+## Phase 3 — Milkdown Core editor vertical slice
 
 ### Goal
 
@@ -131,7 +110,7 @@ Prove the core WYSIWYG editing stack inside the real application.
 
 ### Tasks
 
-- integrate Milkdown + Crepe;
+- integrate Milkdown Core + `@milkdown/react` (not Crepe);
 - localize editor-specific code under `src/editor/`;
 - render and edit a representative Markdown document;
 - style supported Markdown elements to match v5;
@@ -147,12 +126,6 @@ Prove the core WYSIWYG editing stack inside the real application.
 - selection does not break composition;
 - undo/redo after Chinese input is stable;
 - paste of plain text and common Markdown content is sane.
-
-### Do not
-
-- implement file saving yet;
-- implement Source Mode yet;
-- replace the editor stack because of a small styling inconvenience.
 
 ### Acceptance
 
@@ -181,12 +154,6 @@ Turn the editor slice into a real local file editor.
 - ensure successful save updates known file metadata only after write success;
 - add E2E coverage for new/open/edit/save/reopen.
 
-### Do not
-
-- add autosave;
-- add full workspace management;
-- add file rename/move/delete UI.
-
 ### Acceptance
 
 - edit → save → close/reopen preserves intended Markdown content;
@@ -204,23 +171,84 @@ Adopt the v5 visual design as the current UI source of truth, replacing v4, with
 
 ### Tasks
 
-- formalize the v5 design assets into the repository (prototype, brand, archive);
-- rename the theme accent tokens `--alizarin*` → `--accent*` and add `--floral` / `--floral-strong`;
+- formalize the v5 design assets into the repository;
+- rename theme accent tokens `--alizarin*` → `--accent*` and add `--floral` / `--floral-strong`;
 - replace the sidebar brand mark with the pompon chrysanthemum;
-- add the low-contrast sidebar floral watermark (never tiled, never behind the writing column);
+- add the low-contrast sidebar floral watermark;
 - mark v5 approved and v4 superseded in the design docs.
-
-### Do not
-
-- change product functionality or file logic;
-- implement Phase 5 conflict detection, Source Mode, Settings, or the formatting toolbar.
 
 ### Acceptance
 
-- the running UI matches the approved v5 default state (geometry/typography unchanged from v4);
-- `--accent*` / `--floral*` are the only theme-accent tokens;
+- the running UI matches the approved v5 default state;
+- `--accent*` / `--floral*` are the theme-semantic tokens;
 - the pompon brand mark and floral watermark render as in v5;
 - design docs record v5 as current and v4 as superseded.
+
+---
+
+## Phase 4.6 — Architecture hardening and multi-window foundation
+
+### Goal
+
+Remove the temporary single-window assumptions and close the remaining Electron/file-boundary gaps **before** Phase 5 makes file-session semantics more complex.
+
+### Application/window tasks
+
+- keep one application process via `requestSingleInstanceLock()`, but support multiple BrowserWindows;
+- replace the singleton global `win` model with a main-process `WindowRegistry`;
+- make each BrowserWindow own an independent renderer/document/editor state;
+- add an explicit **New Window** action/shortcut; the user must be able to keep several documents open in separate windows;
+- closing one window must leave unrelated windows alive;
+- ensure dialogs and native actions resolve the correct parent BrowserWindow from the trusted sender;
+- establish canonical-path routing so the same file is not opened as two competing active editing sessions; focus the existing owner window instead.
+
+### Security tasks
+
+- block unexpected main-frame navigation from Alizarin renderer windows;
+- continue denying arbitrary child/browser windows;
+- validate the sender/main frame for every privileged IPC handler;
+- scope file authorization/session capability to the owning renderer/window instead of one process-global writable-path set.
+
+### File-boundary tasks
+
+- replace `openFile(): OpenedFile | null` rejection/cancel ambiguity with a typed open outcome (`success / canceled / read-failed`);
+- preserve existing target file permission mode when atomic replacement would otherwise create a fresh inode with different permissions;
+- keep same-path serialization and atomic-write failure cleanup intact;
+- add POSIX-conditional permission preservation coverage.
+
+### Updater tasks
+
+- stop initializing the template updater from every `createWindow()`;
+- keep `electron-updater` dependency/infrastructure available but operationally dormant until Phase 10;
+- do not expose/register template raw-string update IPC during early editor phases.
+
+### Documentation/architecture tasks
+
+- keep `docs/PRD.md`, `docs/ARCHITECTURE.md`, and this plan aligned on multi-window/file-session ownership;
+- freeze **main process as filesystem/session consistency authority** for Phase 5;
+- keep renderer/Zustand file metadata as presentation/application state only.
+
+### Required tests
+
+- two BrowserWindows can coexist and edit independent documents;
+- closing one window leaves the other usable;
+- duplicate canonical file open focuses/reuses the existing owning window rather than creating a competing session;
+- an IPC request from an untrusted/non-owning renderer cannot use another window's file authorization;
+- unexpected navigation is blocked;
+- window close/recreate does not duplicate global IPC/updater handlers;
+- open/read failure is surfaced as a typed failure;
+- existing file permission mode is preserved after save where the OS supports it.
+
+### Do not
+
+- implement external-change conflict detection yet (Phase 5);
+- implement tabs;
+- implement Source Mode, Settings, formatting toolbar or workspace IDE behavior;
+- implement final installer file associations yet (Phase 10).
+
+### Gate
+
+Do not start Phase 5 until this phase is merged and the multi-window/file-session boundary is stable.
 
 ---
 
@@ -228,28 +256,50 @@ Adopt the v5 visual design as the current UI source of truth, replacing v4, with
 
 ### Goal
 
-Prove Alizarin does not damage real Markdown documents.
+Prove Alizarin does not damage real Markdown documents and cannot silently overwrite externally changed files.
 
-### Tasks
+### Markdown tasks
 
-- build `tests/fixtures/markdown/` corpus;
-- add round-trip tests;
-- classify known canonicalization behavior;
+- introduce the production `src/editor/markdown.*` boundary for parse/serialize behavior;
+- ensure tests exercise the same Markdown pipeline used by the real editor;
+- build `test/fixtures/markdown/` corpus;
+- add round-trip tests and classify known canonicalization behavior;
 - test links, image paths, lists, code, tables, mixed Chinese/English, heading structure;
+- include CRLF/LF, UTF-8 BOM/no-final-newline loss detection;
 - include frontmatter/raw HTML loss-detection fixtures even if advanced editing is not yet supported;
-- implement external-change detection before overwrite;
-- implement a minimal conflict path that prevents silent overwrite.
+- relative image paths must remain portable relative Markdown paths after round trip.
+
+### File-safety tasks
+
+- implement main-process `FileSession` baseline tracking per owning window/canonical path;
+- make main process, not renderer/Zustand, the final authority for on-disk baseline/fingerprint comparison;
+- run conflict check and write inside the same per-path serialized operation queue;
+- distinguish a real external change from a preceding Alizarin save in the same queue;
+- minimize the final check→replace race window;
+- add a typed `conflict` save outcome;
+- never overwrite on conflict;
+- remove any prepared temp file on conflict/failure;
+- refresh the main-owned baseline only after successful replacement.
+
+### Required concurrency tests
+
+- two overlapping saves from one Alizarin session complete in order and do **not** create a false external conflict;
+- a real external edit between open/save is detected;
+- external delete/replacement is detected safely;
+- failed/conflicting writes leave no temp artifacts;
+- renderer stale metadata cannot override main's filesystem authority.
 
 ### Acceptance
 
 - no known supported fixture suffers semantic loss;
-- external modification is detected before overwrite;
-- code fences, URLs, list/table structure, image paths remain safe;
-- known canonicalization is documented by tests.
+- external material modification is detected before overwrite;
+- code fences, URLs, list/table structure, image paths and headings remain safe;
+- known canonicalization is documented by tests;
+- multi-window support does not weaken conflict protection.
 
 ### Gate
 
-Do not continue toward release if this phase reveals unresolved content-loss behavior.
+Do not continue toward release if this phase reveals unresolved content-loss or silent-overwrite behavior.
 
 ---
 
@@ -257,28 +307,24 @@ Do not continue toward release if this phase reveals unresolved content-loss beh
 
 ### Goal
 
-Make the approved sidebar useful without turning it into a workspace IDE.
+Make the approved sidebar useful without turning Alizarin into a workspace IDE.
 
 ### Tasks
 
 - implement Open Folder;
 - show relevant Markdown files in Files view;
-- select/open files;
-- implement Outline derived from headings;
+- select/open files for the current window context;
+- if a selected canonical file is already owned by another Alizarin window, focus that window instead of opening a second competing editor;
+- implement Outline derived from the current window's headings;
 - navigate to headings;
 - persist sidebar expanded/collapsed preference if enabled;
 - preserve v5 active/hover visual language.
 
-### Do not
-
-- implement multi-root workspaces;
-- implement drag/move/delete/rename unless separately approved;
-- add permanent second side panel.
-
 ### Acceptance
 
 - folder → file → edit workflow works;
-- outline tracks current document headings;
+- outline tracks that window's active document;
+- multiple windows may hold different file/folder contexts without state leaking between them;
 - sidebar remains optional and can disappear completely from the writing surface.
 
 ---
@@ -295,15 +341,17 @@ Add raw Markdown editing without creating a second competing document model.
 - toggle with `Cmd/Ctrl + /` and menu command;
 - WYSIWYG → Source serialization;
 - Source → WYSIWYG parse/update with failure protection;
+- evolve the editor boundary so file actions ask for the authoritative Markdown from the active editor mode rather than branching on Milkdown/CodeMirror outside `src/editor/`;
 - theme CodeMirror using Alizarin semantic tokens;
 - add mode-switch round-trip tests;
-- preserve dirty/file metadata correctly across mode switches.
+- preserve dirty/file metadata correctly across mode switches and windows.
 
 ### Acceptance
 
 - repeated mode switching does not lose content;
 - source edits appear correctly in WYSIWYG after successful parse;
 - invalid/problematic source never disappears silently;
+- Source Mode state/history is window-local;
 - Source Mode looks like Alizarin, not a separate IDE.
 
 ---
@@ -322,7 +370,8 @@ Complete the approved v0.1 interaction shell after core editing/file safety work
 - implement Pure / Paper / Dark / Pompon through semantic token overrides;
 - editor font size setting;
 - optional word count setting, off by default;
-- remember-sidebar-state setting.
+- remember-sidebar-state setting;
+- persist app-level preferences once and apply them consistently to existing/new windows.
 
 ### Acceptance
 
@@ -330,15 +379,15 @@ Complete the approved v0.1 interaction shell after core editing/file safety work
 - Pure remains default;
 - Paper does not tint Pure;
 - Settings contains only real controls;
-- preferences persist reliably.
+- preferences persist reliably and do not diverge between windows.
 
 ---
 
-## Phase 9 — Editing/runtime hardening
+## Phase 9 — Editing/runtime and lifecycle hardening
 
 ### Goal
 
-Treat runtime quality as a feature and remove editor edge-case regressions.
+Treat runtime quality and document lifecycle safety as features and remove edge-case regressions.
 
 ### Test matrix
 
@@ -346,17 +395,16 @@ Treat runtime quality as a feature and remove editor edge-case regressions.
 - Chinese/English mixed punctuation;
 - undo/redo after composition;
 - Enter/Backspace at block boundaries;
-- copy/paste plain text;
-- copy/paste rich browser content where supported;
-- links;
-- images;
-- tables;
-- code blocks;
-- lists/nested lists;
-- task lists;
+- copy/paste plain text and supported rich content;
+- links/images/tables/code/lists/task lists;
 - selection toolbar behavior;
 - switching files with dirty changes;
+- closing one dirty window;
+- quitting with multiple dirty windows;
+- New/Open replacement flows with dirty content;
 - external file change conflict;
+- multiple independent windows saving simultaneously;
+- duplicate-file focus behavior;
 - keyboard shortcuts on macOS and Windows where available.
 
 ### Acceptance
@@ -364,35 +412,51 @@ Treat runtime quality as a feature and remove editor edge-case regressions.
 - no known content-damage bug;
 - no known high-frequency IME bug;
 - no silent overwrite path;
-- primary shortcuts behave consistently;
+- no dirty document is discarded by window close/app quit without the approved decision flow;
+- one window's lifecycle cannot corrupt another window's document state;
 - major E2E flows are automated where practical.
 
 ---
 
-## Phase 10 — Packaging and v0.1 release gate
+## Phase 10 — Packaging, OS integration and v0.1 release gate
 
 ### Goal
 
-Produce an installable, reviewable v0.1 candidate.
+Produce an installable, reviewable v0.1 candidate that behaves like a real desktop document editor.
 
-### Tasks
+### Packaging tasks
 
 - verify electron-builder packaging;
 - macOS package first if that is the active development platform;
-- verify file associations only if intentionally included in this release;
-- add app icon/metadata using approved brand assets when available;
+- add approved app icon/metadata;
+- fix release/publish metadata for the real repository when updater/release wiring is enabled;
 - confirm production CSP/security behavior;
 - run full unit/E2E/fixture suite;
 - perform clean-machine-style smoke test where practical;
 - document known limitations.
 
-Updater integration may be completed here if low-risk, but it must not block the first useful packaged editor unless explicitly promoted to a release requirement.
+### File association / OS-open tasks
+
+- register `.md` and `.markdown` as file types Alizarin can open;
+- do **not** register generic `.txt` in v0.1;
+- do not intentionally force Alizarin to become the user's default Markdown handler;
+- handle platform file-open entry points in main (including already-running application requests) and route them through the canonical file/window session path;
+- if an OS-open target is already active in an Alizarin window, focus it rather than creating a competing editor;
+- verify launch-from-file and open-while-running behavior on supported platforms.
+
+### Updater
+
+Updater integration may be completed here if low-risk, but it must be initialized once at application scope and use the same typed IPC/security model. It must not block the first useful packaged editor unless explicitly promoted to a release requirement.
 
 ### Release gate
 
 Do not call v0.1 ready unless:
 
 - Open / New / Save / Save As are reliable;
+- multiple editor windows work as normal application behavior;
+- closing one window does not disturb unrelated windows;
+- the same canonical file cannot unknowingly have two active competing editors;
+- `.md/.markdown` OS-open routing works in the packaged app;
 - Markdown safety fixtures pass;
 - external changes are not silently overwritten;
 - Chinese IME and undo/redo are usable;
@@ -408,6 +472,7 @@ Do not call v0.1 ready unless:
 
 Only after v0.1 review:
 
+- tabs (multi-window already exists; tabs are a separate product decision);
 - search / command palette;
 - focus/typewriter mode;
 - frontmatter UI;
