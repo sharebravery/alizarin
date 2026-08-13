@@ -228,7 +228,7 @@
   line-height: 1.5;
 }
 
-/* ---------- Editor pane (placeholder; real editor arrives in Phase 3) ---------- */
+/* ---------- Editor pane ---------- */
 .editor-pane {
   min-width: 0;
   position: relative;
@@ -246,47 +246,6 @@
   margin: 0 auto;
   position: relative;
   padding-left: var(--focus-gutter);
-}
-
-.editor-empty {
-  max-width: var(--content-width);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  padding-top: 16vh;
-}
-.empty-mark {
-  width: 48px;
-  height: 48px;
-  margin: 0 0 18px;
-  border: 1px solid var(--hairline-strong);
-  border-radius: 11px;
-  background: var(--paper);
-  position: relative;
-}
-.empty-mark::after {
-  content: '';
-  position: absolute;
-  left: 23px;
-  top: 10px;
-  width: 2px;
-  height: 28px;
-  border-radius: 2px;
-  background: var(--alizarin);
-}
-.empty-title {
-  margin: 0 0 7px;
-  font-size: 22px;
-  letter-spacing: -0.035em;
-  font-weight: 700;
-  color: var(--ink);
-}
-.empty-subtitle {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.62;
-  color: var(--muted);
 }
 
 @media (max-width: 930px) {
