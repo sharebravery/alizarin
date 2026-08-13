@@ -327,6 +327,25 @@ test.describe('[Alizarin] Phase 4 - file lifecycle', () => {
     if (!result.ok) expect(result.error).toBe('write-failed')
     expect(existsSync(unauthorized)).toBe(false)
   })
+
+  test('saveFile accepts a non-canonical path that resolves to an authorized one', async () => {
+    const docPath = path.join(tmpDir, 'canonical.md')
+    await stubSaveDialog(docPath)
+    await page.keyboard.press(`${MOD}+n`)
+    await page.locator('.ProseMirror').click()
+    await page.keyboard.type('canonical test')
+    await page.keyboard.press(`${MOD}+s`) // Save As -> authorizes canonical.md
+    await expect(page.locator('.doc-title .doc-name')).toHaveText('canonical.md')
+
+    // A non-canonical path (with ./) resolves to the authorized canonical.md.
+    const nonCanonical = `${tmpDir}/./canonical.md`
+    const result = await page.evaluate(
+      (p) => (window as any).desktop.files.saveFile({ path: p, content: 'via non-canonical' }),
+      nonCanonical,
+    )
+    expect(result.ok).toBe(true)
+    expect(readFileSync(docPath, 'utf8')).toBe('via non-canonical')
+  })
 })
 
 test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
