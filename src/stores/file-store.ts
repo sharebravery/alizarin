@@ -58,11 +58,27 @@ export interface FileState {
   beginSave: () => number
   /** Apply a save result; ignored if a newer save/New/Open happened (seq mismatch). */
   applySaveResult: (seq: number, result: SaveOutcome) => void
+  /** Surface a lifecycle/file error (replacement failure, unexpected exception). */
+  reportError: (message: string) => void
   clearToast: () => void
 }
 
-function bumpDoc(): Partial<FileState> {
+/**
+ * Reset presentation state for a NEW document identity (New/Open). This is the
+ * only place that resets `editVersion`: a new document starts a fresh edit
+ * revision timeline.
+ */
+function resetForNewDocumentIdentity(): Partial<FileState> {
   return { status: 'idle', errorMessage: null, toast: null, editVersion: 0, lastSaveEditVersion: null }
+}
+
+/**
+ * Settle save presentation after a save that did NOT change document identity
+ * (canceled/soft-abort). It must NOT touch `editVersion`, `current` identity or
+ * dirty state: a canceled Save is not a document reset (STATE_AND_LIFECYCLE §4).
+ */
+function settleSavePresentation(): Partial<FileState> {
+  return { status: 'idle', errorMessage: null, toast: null, lastSaveEditVersion: null }
 }
 
 export const useFileStore = create<FileState>((set) => ({
@@ -76,7 +92,7 @@ export const useFileStore = create<FileState>((set) => ({
 
   // New/Open change the document identity: invalidate any in-flight save.
   resetToUntitled: () =>
-    set((s) => ({ current: { ...UNTITLED }, saveSeq: s.saveSeq + 1, ...bumpDoc() })),
+    set((s) => ({ current: { ...UNTITLED }, saveSeq: s.saveSeq + 1, ...resetForNewDocumentIdentity() })),
 
   setLoaded: (meta) =>
     set((s) => ({
@@ -88,7 +104,7 @@ export const useFileStore = create<FileState>((set) => ({
         isDirty: false,
       },
       saveSeq: s.saveSeq + 1,
-      ...bumpDoc(),
+      ...resetForNewDocumentIdentity(),
     })),
 
   markEdited: () =>
@@ -116,10 +132,18 @@ export const useFileStore = create<FileState>((set) => ({
     set((s) => {
       // A newer save started, or New/Open happened -> this result is stale.
       if (seq !== s.saveSeq) return s
-
       if (!result.ok) {
-        if (result.error === 'canceled') {
-          return { ...bumpDoc() }
+        // Soft aborts: the write never (or should no longer) change identity.
+        // Return to idle, keep dirty, and do not surface an error toast.
+        // editVersion and current identity are preserved (a canceled Save is not
+        // a document reset).
+        if (
+          result.error === 'canceled' ||
+          result.error === 'already-open' ||
+          result.error === 'busy' ||
+          result.error === 'superseded'
+        ) {
+          return { ...settleSavePresentation() }
         }
         return {
           status: 'error',
@@ -148,6 +172,9 @@ export const useFileStore = create<FileState>((set) => ({
         lastSaveEditVersion: null,
       }
     }),
+
+  reportError: (message) =>
+    set({ status: 'error', errorMessage: message, toast: { kind: 'error', message } }),
 
   clearToast: () => set({ toast: null }),
 }))

@@ -19,6 +19,17 @@ function mockWindow(id: number, destroyed = false): MockWindow {
   }
 }
 
+function expectReserve(
+  registry: WindowRegistry,
+  id: number,
+  path: string,
+  kind: 'open' | 'save-as',
+): string {
+  const r = registry.reserve(id, path, kind)
+  expect(r.ok).toBe(true)
+  return (r as { ok: true; reservationId: string }).reservationId
+}
+
 describe('WindowRegistry', () => {
   it('registers and resolves windows by webContents id', () => {
     const registry = new WindowRegistry()
@@ -71,10 +82,8 @@ describe('WindowRegistry', () => {
     registry.register(mockWindow(10, false) as never)
     registry.register(mockWindow(20, true) as never) // destroyed
 
-    // all() returns only live windows.
     expect(registry.all()).toHaveLength(1)
 
-    // findByActiveFile skips the destroyed window.
     registry.resolveFromSender({ id: 20 } as never)!.context.activeFile = '/a.md'
     expect(registry.findByActiveFile('/a.md', 10)).toBeUndefined()
   })
@@ -85,19 +94,15 @@ describe('WindowRegistry', () => {
 
     const mainFrame = {}
 
-    // Main frame (senderFrame === sender.mainFrame) -> resolved.
     const main = { sender: { id: 10, mainFrame }, senderFrame: mainFrame }
     expect(registry.resolveTrustedInvoke(main as never)).toBeDefined()
 
-    // Null senderFrame (navigated/destroyed frame) -> rejected.
     const nullFrame = { sender: { id: 10, mainFrame }, senderFrame: null }
     expect(registry.resolveTrustedInvoke(nullFrame as never)).toBeUndefined()
 
-    // Subframe (senderFrame !== mainFrame) -> rejected.
     const subframe = { sender: { id: 10, mainFrame }, senderFrame: {} }
     expect(registry.resolveTrustedInvoke(subframe as never)).toBeUndefined()
 
-    // Unknown sender -> rejected.
     const unknown = { sender: { id: 99, mainFrame }, senderFrame: mainFrame }
     expect(registry.resolveTrustedInvoke(unknown as never)).toBeUndefined()
   })
@@ -110,67 +115,206 @@ describe('WindowRegistry', () => {
     expect(registry.resolveTrustedInvoke(event as never)).toBeUndefined()
   })
 
-  it('reserveActiveFile: reservation is exclusive until committed or released', () => {
+  it('reserve returns a unique token and holds the path until commit', () => {
     const registry = new WindowRegistry()
     registry.register(mockWindow(10) as never)
     registry.register(mockWindow(20) as never)
 
-    // A reserves /b.md while holding /a.md; activeFile is unchanged by reserve.
-    registry.resolveFromSender({ id: 10 } as never)!.context.activeFile = '/a.md'
-    expect(registry.reserveActiveFile(10, '/b.md')).toBe(true)
-    expect(registry.resolveFromSender({ id: 10 } as never)!.context.activeFile).toBe('/a.md')
+    const a = expectReserve(registry, 10, '/b.md', 'save-as')
+    // activeFile is untouched by a reservation (identity changes only on commit).
+    expect(registry.resolveFromSender({ id: 10 } as never)!.context.activeFile).toBeNull()
 
-    // B cannot reserve /b.md while A holds the pending reservation.
-    expect(registry.reserveActiveFile(20, '/b.md')).toBe(false)
+    // Another window cannot reserve the same path while it is pending.
+    expect(registry.reserve(20, '/b.md', 'save-as')).toEqual({ ok: false, error: 'busy' })
 
-    // Commit switches A's activeFile and frees the reservation for B.
-    registry.commitActiveFile(10, '/b.md')
+    expect(registry.commitSaveAs(10, a)).toEqual({ ok: true, canonicalPath: '/b.md' })
     expect(registry.resolveFromSender({ id: 10 } as never)!.context.activeFile).toBe('/b.md')
-    expect(registry.reserveActiveFile(20, '/b.md')).toBe(false) // now held active by A
   })
 
-  it('reserveActiveFile rejects a path held active by another live window', () => {
+  it('reserve rejects a path held active by another live window as already-open', () => {
     const registry = new WindowRegistry()
     registry.register(mockWindow(10) as never)
     registry.register(mockWindow(20) as never)
 
     registry.resolveFromSender({ id: 10 } as never)!.context.activeFile = '/a.md'
-    expect(registry.reserveActiveFile(20, '/a.md')).toBe(false)
+    expect(registry.reserve(20, '/a.md', 'open')).toEqual({ ok: false, error: 'already-open' })
   })
 
-  it('releaseReservation preserves prior ownership (no double owner on failure)', () => {
+  it('releaseSaveAs frees only its own token (same-window ops do not cross-release)', () => {
     const registry = new WindowRegistry()
     registry.register(mockWindow(10) as never)
     registry.register(mockWindow(20) as never)
 
-    // A owns /a.md and reserves /b.md, but the operation fails.
-    registry.resolveFromSender({ id: 10 } as never)!.context.activeFile = '/a.md'
-    expect(registry.reserveActiveFile(10, '/b.md')).toBe(true)
-    registry.releaseReservation(10, '/b.md')
+    const a = expectReserve(registry, 10, '/a.md', 'save-as')
+    const b = expectReserve(registry, 10, '/b.md', 'save-as')
 
-    // A still owns /a.md (unchanged), and B can now reserve /b.md.
-    expect(registry.resolveFromSender({ id: 10 } as never)!.context.activeFile).toBe('/a.md')
-    expect(registry.reserveActiveFile(20, '/b.md')).toBe(true)
-    // B cannot take /a.md, which A still holds.
-    expect(registry.reserveActiveFile(20, '/a.md')).toBe(false)
+    registry.releaseSaveAs(10, a)
+    // /b.md is still reserved by window 10.
+    expect(registry.reserve(20, '/b.md', 'save-as')).toEqual({ ok: false, error: 'busy' })
+
+    registry.releaseSaveAs(10, b)
+    expect(registry.reserve(20, '/b.md', 'save-as').ok).toBe(true)
   })
 
-  it('unregister cleans up that window\'s pending reservations', () => {
+  it('a window cannot commit or release another window\'s reservation', () => {
     const registry = new WindowRegistry()
     registry.register(mockWindow(10) as never)
     registry.register(mockWindow(20) as never)
 
-    expect(registry.reserveActiveFile(10, '/b.md')).toBe(true)
-    registry.unregister(10) // window closed mid-operation
+    const a = expectReserve(registry, 10, '/a.md', 'save-as')
 
-    // The reservation is gone: B can now reserve /b.md.
-    expect(registry.reserveActiveFile(20, '/b.md')).toBe(true)
+    // Window 20 cannot commit the token owned by window 10.
+    expect(registry.commitSaveAs(20, a)).toEqual({ ok: false, error: 'superseded' })
+    // The reservation is still held: window 20 cannot reserve /a.md.
+    expect(registry.reserve(20, '/a.md', 'save-as')).toEqual({ ok: false, error: 'busy' })
+
+    // Window 20 cannot release it either.
+    registry.releaseSaveAs(20, a)
+    expect(registry.reserve(20, '/a.md', 'save-as')).toEqual({ ok: false, error: 'busy' })
+
+    // The rightful owner (window 10) can still commit it.
+    expect(registry.commitSaveAs(10, a)).toEqual({ ok: true, canonicalPath: '/a.md' })
   })
 
-  it('reserveActiveFile rejects unknown or destroyed windows', () => {
+  it('commit is superseded when the documentEpoch has moved on', () => {
+    const registry = new WindowRegistry()
+    registry.register(mockWindow(10) as never)
+
+    const a = expectReserve(registry, 10, '/a.md', 'save-as') // captures epoch 0
+    registry.clearActiveFile(10) // bumps epoch to 1 (e.g. New Document)
+
+    expect(registry.commitSaveAs(10, a)).toEqual({ ok: false, error: 'superseded' })
+    expect(registry.resolveFromSender({ id: 10 } as never)!.context.activeFile).toBeNull()
+  })
+
+  it('unregister does not release an in-flight reservation; commit does not attach to a destroyed window', () => {
+    const registry = new WindowRegistry()
+    registry.register(mockWindow(10) as never)
+    registry.register(mockWindow(20) as never)
+
+    const a = expectReserve(registry, 10, '/a.md', 'save-as') // in-flight
+    registry.unregister(10) // window closes mid-operation
+
+    // Reservation is still held: window 20 cannot reserve the path yet.
+    expect(registry.reserve(20, '/a.md', 'save-as')).toEqual({ ok: false, error: 'busy' })
+
+    // The operation completes: no active session is attached to the gone window,
+    // but the reservation is released by its own completion path.
+    expect(registry.commitSaveAs(10, a)).toEqual({ ok: false, error: 'superseded' })
+    expect(registry.reserve(20, '/a.md', 'save-as').ok).toBe(true)
+  })
+
+  it('unregister releases a prepared reservation (read done, renderer gone)', () => {
+    const registry = new WindowRegistry()
+    registry.register(mockWindow(10) as never)
+    registry.register(mockWindow(20) as never)
+
+    const a = expectReserve(registry, 10, '/a.md', 'open')
+    expect(registry.finishPrepareOpen(10, a)).toEqual({ ok: true })
+    registry.unregister(10)
+
+    // The prepared token was cleaned up: window 20 can now reserve /a.md.
+    expect(registry.reserve(20, '/a.md', 'open').ok).toBe(true)
+  })
+
+  it('a window closed during an Open read releases the reservation on finish', () => {
+    const registry = new WindowRegistry()
+    registry.register(mockWindow(10) as never)
+    registry.register(mockWindow(20) as never)
+
+    const a = expectReserve(registry, 10, '/a.md', 'open') // in-flight read
+    registry.unregister(10) // window closes during the read (NOT released here)
+
+    // Still held: window 20 cannot reserve the path yet.
+    expect(registry.reserve(20, '/a.md', 'open')).toEqual({ ok: false, error: 'busy' })
+
+    // Read finishes: finishPrepareOpen detects the gone window, releases the
+    // reservation (its own completion path), and reports superseded.
+    expect(registry.finishPrepareOpen(10, a)).toEqual({ ok: false, error: 'superseded' })
+
+    // Now released: window 20 can reserve the path.
+    expect(registry.reserve(20, '/a.md', 'open').ok).toBe(true)
+  })
+
+  it('finishPrepareOpen releases and reports superseded when the epoch is stale', () => {
+    const registry = new WindowRegistry()
+    registry.register(mockWindow(10) as never)
+    registry.register(mockWindow(20) as never)
+
+    const a = expectReserve(registry, 10, '/a.md', 'open') // captures epoch 0
+    registry.clearActiveFile(10) // bumps epoch to 1 during the read
+
+    expect(registry.finishPrepareOpen(10, a)).toEqual({ ok: false, error: 'superseded' })
+    // Reservation released: window 20 can reserve the path.
+    expect(registry.reserve(20, '/a.md', 'open').ok).toBe(true)
+  })
+
+  it('commitOpen/abortOpen cannot commit or release a Save As reservation', () => {
+    const registry = new WindowRegistry()
+    registry.register(mockWindow(10) as never)
+    registry.register(mockWindow(20) as never)
+
+    const a = expectReserve(registry, 10, '/a.md', 'save-as')
+
+    // Open protocol (finish/commit/abort) rejects a save-as token.
+    expect(registry.finishPrepareOpen(10, a)).toEqual({ ok: false, error: 'superseded' })
+    expect(registry.commitOpen(10, a)).toEqual({ ok: false, error: 'superseded' })
+    registry.abortOpen(10, a)
+
+    // The save-as reservation is still held (window 20 cannot reserve /a.md).
+    expect(registry.reserve(20, '/a.md', 'open')).toEqual({ ok: false, error: 'busy' })
+
+    // The save-as owner can still commit it.
+    expect(registry.commitSaveAs(10, a)).toEqual({ ok: true, canonicalPath: '/a.md' })
+  })
+
+  it('commitSaveAs/releaseSaveAs cannot commit or release an Open reservation', () => {
+    const registry = new WindowRegistry()
+    registry.register(mockWindow(10) as never)
+    registry.register(mockWindow(20) as never)
+
+    const a = expectReserve(registry, 10, '/a.md', 'open')
+    expect(registry.finishPrepareOpen(10, a)).toEqual({ ok: true })
+
+    // Save As protocol rejects an open token.
+    expect(registry.commitSaveAs(10, a)).toEqual({ ok: false, error: 'superseded' })
+    registry.releaseSaveAs(10, a)
+
+    // The prepared open reservation is still held.
+    expect(registry.reserve(20, '/a.md', 'open')).toEqual({ ok: false, error: 'busy' })
+
+    // The open owner can still commit it.
+    expect(registry.commitOpen(10, a)).toEqual({ ok: true, canonicalPath: '/a.md' })
+  })
+
+  it('failOpen releases an in-flight Open reservation after a read failure', () => {
+    const registry = new WindowRegistry()
+    registry.register(mockWindow(10) as never)
+    registry.register(mockWindow(20) as never)
+
+    const a = expectReserve(registry, 10, '/a.md', 'open')
+    registry.failOpen(10, a)
+
+    expect(registry.reserve(20, '/a.md', 'open').ok).toBe(true)
+  })
+
+  it('reserve rejects unknown or destroyed windows as busy', () => {
     const registry = new WindowRegistry()
     registry.register(mockWindow(10, true) as never) // destroyed
-    expect(registry.reserveActiveFile(10, '/a.md')).toBe(false)
-    expect(registry.reserveActiveFile(99, '/a.md')).toBe(false)
+    expect(registry.reserve(10, '/a.md', 'open')).toEqual({ ok: false, error: 'busy' })
+    expect(registry.reserve(99, '/a.md', 'open')).toEqual({ ok: false, error: 'busy' })
+  })
+
+  it('clearActiveFile releases ownership and bumps the documentEpoch', () => {
+    const registry = new WindowRegistry()
+    registry.register(mockWindow(10) as never)
+    const context = registry.resolveFromSender({ id: 10 } as never)!.context
+
+    context.activeFile = '/a.md'
+    const before = context.documentEpoch
+    registry.clearActiveFile(10)
+
+    expect(context.activeFile).toBeNull()
+    expect(context.documentEpoch).toBe(before + 1)
   })
 })
