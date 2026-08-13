@@ -24,7 +24,8 @@ Before starting any phase, read:
 - Update tests relevant to the active phase.
 - End each phase with a short handoff: changed files, tests run, known issues, next phase readiness.
 - Do not add speculative abstractions, dependencies, backend services, telemetry, AI, or plugin systems.
-- Treat **single application instance + multiple BrowserWindows** as the v0.1 application model. The early singleton `win` implementation is temporary and must not become a product constraint.
+- Treat **single application instance + hybrid window/sidebar navigation** as the v0.1 document model: each BrowserWindow has one active document and one optional folder context; sidebar file selection normally switches the current window's active document; explicit New Window / Open in New Window provides parallel work.
+- Continue using Electron IPC internally through the narrow typed `window.desktop` capability surface. Do **not** restore the base template's generic renderer-facing `window.ipcRenderer` or arbitrary channel invocation.
 
 ---
 
@@ -190,24 +191,28 @@ Adopt the v5 visual design as the current UI source of truth, replacing v4, with
 
 ### Goal
 
-Remove the temporary single-window assumptions and close the remaining Electron/file-boundary gaps **before** Phase 5 makes file-session semantics more complex.
+Remove the temporary singleton-window assumptions and close the remaining Electron/file-boundary gaps **before** Phase 5 makes file-session semantics more complex. This phase establishes multi-window capability, but does not yet implement the Phase 6 Files sidebar navigator.
 
 ### Application/window tasks
 
 - keep one application process via `requestSingleInstanceLock()`, but support multiple BrowserWindows;
 - replace the singleton global `win` model with a main-process `WindowRegistry`;
-- make each BrowserWindow own an independent renderer/document/editor state;
-- add an explicit **New Window** action/shortcut; the user must be able to keep several documents open in separate windows;
+- define a window context that can later hold `folderPath` plus one active file session;
+- make each BrowserWindow own an independent renderer/editor/current-document state;
+- add an explicit **New Window** action/shortcut;
 - closing one window must leave unrelated windows alive;
 - ensure dialogs and native actions resolve the correct parent BrowserWindow from the trusted sender;
-- establish canonical-path routing so the same file is not opened as two competing active editing sessions; focus the existing owner window instead.
+- establish canonical-path routing so the same active file is not owned by two competing editor windows; focus the existing owner window instead;
+- do **not** implement one-file-per-window behavior as the general navigation model.
 
-### Security tasks
+### IPC/security tasks
 
+- retain the existing typed `window.desktop` bridge and fixed named channels beneath it;
+- do not copy the base template's generic `window.ipcRenderer.on/off/send/invoke` API back into the renderer;
 - block unexpected main-frame navigation from Alizarin renderer windows;
 - continue denying arbitrary child/browser windows;
 - validate the sender/main frame for every privileged IPC handler;
-- scope file authorization/session capability to the owning renderer/window instead of one process-global writable-path set.
+- scope active-file authorization/session capability to the owning renderer/window instead of one process-global writable-path set.
 
 ### File-boundary tasks
 
@@ -224,7 +229,7 @@ Remove the temporary single-window assumptions and close the remaining Electron/
 
 ### Documentation/architecture tasks
 
-- keep `docs/PRD.md`, `docs/ARCHITECTURE.md`, and this plan aligned on multi-window/file-session ownership;
+- keep `docs/PRD.md`, `docs/ARCHITECTURE.md`, and this plan aligned on the hybrid window/sidebar model;
 - freeze **main process as filesystem/session consistency authority** for Phase 5;
 - keep renderer/Zustand file metadata as presentation/application state only.
 
@@ -232,8 +237,8 @@ Remove the temporary single-window assumptions and close the remaining Electron/
 
 - two BrowserWindows can coexist and edit independent documents;
 - closing one window leaves the other usable;
-- duplicate canonical file open focuses/reuses the existing owning window rather than creating a competing session;
-- an IPC request from an untrusted/non-owning renderer cannot use another window's file authorization;
+- duplicate canonical active-file open focuses/reuses the existing owner window rather than creating a competing session;
+- an IPC request from an untrusted/non-owning renderer cannot use another window's active-file authorization;
 - unexpected navigation is blocked;
 - window close/recreate does not duplicate global IPC/updater handlers;
 - open/read failure is surfaced as a typed failure;
@@ -241,6 +246,7 @@ Remove the temporary single-window assumptions and close the remaining Electron/
 
 ### Do not
 
+- implement Files sidebar directory listing/file switching yet (Phase 6);
 - implement external-change conflict detection yet (Phase 5);
 - implement tabs;
 - implement Source Mode, Settings, formatting toolbar or workspace IDE behavior;
@@ -248,7 +254,7 @@ Remove the temporary single-window assumptions and close the remaining Electron/
 
 ### Gate
 
-Do not start Phase 5 until this phase is merged and the multi-window/file-session boundary is stable.
+Do not start Phase 5 until this phase is merged and the multi-window/active-file security boundary is stable.
 
 ---
 
@@ -271,7 +277,8 @@ Prove Alizarin does not damage real Markdown documents and cannot silently overw
 
 ### File-safety tasks
 
-- implement main-process `FileSession` baseline tracking per owning window/canonical path;
+- implement main-process `FileSession` baseline tracking for the active file owned through each window context;
+- maintain a canonical-path ownership index so the same file cannot become active in two competing windows;
 - make main process, not renderer/Zustand, the final authority for on-disk baseline/fingerprint comparison;
 - run conflict check and write inside the same per-path serialized operation queue;
 - distinguish a real external change from a preceding Alizarin save in the same queue;
@@ -283,11 +290,12 @@ Prove Alizarin does not damage real Markdown documents and cannot silently overw
 
 ### Required concurrency tests
 
-- two overlapping saves from one Alizarin session complete in order and do **not** create a false external conflict;
+- two overlapping saves from one Alizarin active-file session complete in order and do **not** create a false external conflict;
 - a real external edit between open/save is detected;
 - external delete/replacement is detected safely;
 - failed/conflicting writes leave no temp artifacts;
-- renderer stale metadata cannot override main's filesystem authority.
+- renderer stale metadata cannot override main's filesystem authority;
+- independent windows saving different files do not interfere with one another.
 
 ### Acceptance
 
@@ -295,7 +303,7 @@ Prove Alizarin does not damage real Markdown documents and cannot silently overw
 - external material modification is detected before overwrite;
 - code fences, URLs, list/table structure, image paths and headings remain safe;
 - known canonicalization is documented by tests;
-- multi-window support does not weaken conflict protection.
+- multi-window capability does not weaken conflict protection.
 
 ### Gate
 
@@ -303,29 +311,62 @@ Do not continue toward release if this phase reveals unresolved content-loss or 
 
 ---
 
-## Phase 6 — Files / Outline sidebar behavior
+## Phase 6 — Files / Outline sidebar and folder-context behavior
 
 ### Goal
 
-Make the approved sidebar useful without turning Alizarin into a workspace IDE.
+Implement the Typora-style lightweight navigation model: **one active document per window, Files sidebar switches nearby Markdown files in the same window, and explicit Open in New Window provides parallel work**.
 
-### Tasks
+### Folder-context tasks
 
-- implement Open Folder;
-- show relevant Markdown files in Files view;
-- select/open files for the current window context;
-- if a selected canonical file is already owned by another Alizarin window, focus that window instead of opening a second competing editor;
-- implement Outline derived from the current window's headings;
+- implement **Open Folder** as an explicit folder-context action;
+- when a single file is opened in a window with no explicit folder context, initialize the context from that file's parent directory;
+- if an explicit Open Folder root already contains the active file, keep that root instead of shrinking to the file's parent;
+- when an untitled document is first saved and no context exists, initialize the context from the save destination's parent directory;
+- switching files through Files must keep the current folder context stable;
+- folder context is window-local navigation metadata, not a proprietary workspace format.
+
+### Files tasks
+
+- list `.md` / `.markdown` files and required directory structure for the approved folder context through narrow main/preload capabilities;
+- do not expose raw arbitrary filesystem traversal to renderer code;
+- selecting a file in Files normally switches the active document **in the current window** after the dirty-document guard succeeds;
+- add **Open in New Window** for explicit parallel viewing/editing;
+- if the selected canonical file is already active in another Alizarin window, focus that owner window rather than opening a competing editor;
+- keep the active-file indicator in sync with the current editor document.
+
+### Outline tasks
+
+- derive Outline from the current window's active document headings;
 - navigate to headings;
+- refresh Outline when the active file changes;
 - persist sidebar expanded/collapsed preference if enabled;
 - preserve v5 active/hover visual language.
 
+### Required tests
+
+- direct Open File with no context exposes sibling Markdown files from its parent directory;
+- explicit Open Folder keeps its root while files inside nested directories are selected;
+- sidebar selection replaces the active document in the same window only after dirty-state handling permits it;
+- Open in New Window leaves the original window/document intact;
+- duplicate canonical file selection focuses the existing owner window;
+- two windows can hold different folder contexts without state/capability leakage;
+- non-Markdown files are not treated as normal sidebar documents in v0.1.
+
 ### Acceptance
 
-- folder → file → edit workflow works;
+- open file → parent-folder context → sidebar file switching works naturally;
+- explicit folder → file → edit workflow works without root churn;
 - outline tracks that window's active document;
-- multiple windows may hold different file/folder contexts without state leaking between them;
+- multi-window is available without making every file selection spawn a window;
 - sidebar remains optional and can disappear completely from the writing surface.
+
+### Do not
+
+- implement multi-root workspaces;
+- implement file rename/move/delete unless separately approved;
+- add permanent second side panel;
+- add tabs.
 
 ---
 
@@ -344,14 +385,14 @@ Add raw Markdown editing without creating a second competing document model.
 - evolve the editor boundary so file actions ask for the authoritative Markdown from the active editor mode rather than branching on Milkdown/CodeMirror outside `src/editor/`;
 - theme CodeMirror using Alizarin semantic tokens;
 - add mode-switch round-trip tests;
-- preserve dirty/file metadata correctly across mode switches and windows.
+- preserve dirty/file metadata correctly across mode switches, same-window file switching and windows.
 
 ### Acceptance
 
 - repeated mode switching does not lose content;
 - source edits appear correctly in WYSIWYG after successful parse;
 - invalid/problematic source never disappears silently;
-- Source Mode state/history is window-local;
+- Source Mode state/history is window-local to the active document;
 - Source Mode looks like Alizarin, not a separate IDE.
 
 ---
@@ -398,13 +439,15 @@ Treat runtime quality and document lifecycle safety as features and remove edge-
 - copy/paste plain text and supported rich content;
 - links/images/tables/code/lists/task lists;
 - selection toolbar behavior;
-- switching files with dirty changes;
+- sidebar file switching with clean and dirty documents;
+- Open File replacement with dirty content;
 - closing one dirty window;
 - quitting with multiple dirty windows;
-- New/Open replacement flows with dirty content;
+- New/Save As lifecycle with folder context;
 - external file change conflict;
 - multiple independent windows saving simultaneously;
 - duplicate-file focus behavior;
+- Open in New Window behavior;
 - keyboard shortcuts on macOS and Windows where available.
 
 ### Acceptance
@@ -412,8 +455,8 @@ Treat runtime quality and document lifecycle safety as features and remove edge-
 - no known content-damage bug;
 - no known high-frequency IME bug;
 - no silent overwrite path;
-- no dirty document is discarded by window close/app quit without the approved decision flow;
-- one window's lifecycle cannot corrupt another window's document state;
+- no dirty document is discarded by file switch/window close/app quit without the approved decision flow;
+- one window's lifecycle cannot corrupt another window's document or folder context;
 - major E2E flows are automated where practical.
 
 ---
@@ -440,20 +483,24 @@ Produce an installable, reviewable v0.1 candidate that behaves like a real deskt
 - register `.md` and `.markdown` as file types Alizarin can open;
 - do **not** register generic `.txt` in v0.1;
 - do not intentionally force Alizarin to become the user's default Markdown handler;
-- handle platform file-open entry points in main (including already-running application requests) and route them through the canonical file/window session path;
-- if an OS-open target is already active in an Alizarin window, focus it rather than creating a competing editor;
+- handle platform file-open entry points in main (including already-running application requests) and route them through the canonical file/window-session path;
+- if an OS-open target is already active in Alizarin, focus its owner window;
+- otherwise create an appropriate new editor window rather than unexpectedly replacing unrelated work in the currently focused window;
+- initialize the new window's folder context from the OS-opened file's parent directory unless a stronger explicit context applies;
 - verify launch-from-file and open-while-running behavior on supported platforms.
 
 ### Updater
 
-Updater integration may be completed here if low-risk, but it must be initialized once at application scope and use the same typed IPC/security model. It must not block the first useful packaged editor unless explicitly promoted to a release requirement.
+Updater integration may be completed here if low-risk, but it must be initialized once at application scope and use the same typed IPC/security model. It must not restore generic renderer-facing updater IPC and must not block the first useful packaged editor unless explicitly promoted to a release requirement.
 
 ### Release gate
 
 Do not call v0.1 ready unless:
 
 - Open / New / Save / Save As are reliable;
-- multiple editor windows work as normal application behavior;
+- opening one file establishes a useful parent-folder sidebar context when appropriate;
+- sidebar file switching works safely in the same window;
+- Open in New Window / New Window work as normal desktop behaviors;
 - closing one window does not disturb unrelated windows;
 - the same canonical file cannot unknowingly have two active competing editors;
 - `.md/.markdown` OS-open routing works in the packaged app;
@@ -472,7 +519,7 @@ Do not call v0.1 ready unless:
 
 Only after v0.1 review:
 
-- tabs (multi-window already exists; tabs are a separate product decision);
+- tabs (the approved window + sidebar model comes first; tabs are a separate product decision);
 - search / command palette;
 - focus/typewriter mode;
 - frontmatter UI;
