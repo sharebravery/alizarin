@@ -1,12 +1,13 @@
 import { ipcMain, dialog, BrowserWindow } from 'electron'
 import { readFile, writeFile, rename, stat } from 'node:fs/promises'
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import {
   DESKTOP_FILES_OPEN_FILE,
   DESKTOP_FILES_SAVE_FILE,
   DESKTOP_FILES_SAVE_FILE_AS,
 } from '../shared/channels'
+import { createWriteQueue } from './write-queue'
 import type {
   OpenedFile,
   SaveFileRequest,
@@ -46,11 +47,25 @@ function isNonEmptyString(value: unknown): value is string {
 
 /**
  * Register the file IPC handlers. The renderer reaches these only through the
- * typed `window.desktop.files` bridge; it cannot pass arbitrary paths to a raw
- * fs API. Paths come from native dialogs (open/saveAs) or a previously chosen
- * path (save). External-change detection arrives in Phase 5.
+ * typed `window.desktop.files` bridge.
+ *
+ * - Authorized paths: a path is authorized only when the user picks it via a
+ *   native Open or Save As dialog. Regular `saveFile` may only write to an
+ *   authorized path - the renderer cannot save to an arbitrary path it never
+ *   chose through a dialog.
+ * - Write serialization: writes to the same path are queued in order, so a
+ *   racing older save cannot overwrite a newer save's content on disk.
+ * External-change detection arrives in Phase 5.
  */
 export function registerFileHandlers(getWin: () => BrowserWindow | null): void {
+  const authorizedPaths = new Set<string>()
+  const writeQueue = createWriteQueue()
+
+  const authorize = (p: string): void => {
+    authorizedPaths.add(resolve(p))
+  }
+  const isAuthorized = (p: string): boolean => authorizedPaths.has(resolve(p))
+
   ipcMain.handle(DESKTOP_FILES_OPEN_FILE, async (): Promise<OpenedFile | null> => {
     const win = getWin()
     const result =
@@ -67,6 +82,7 @@ export function registerFileHandlers(getWin: () => BrowserWindow | null): void {
     const path = result.filePaths[0]
     const content = await readFile(path, 'utf8')
     const st = await stat(path)
+    authorize(path)
     return { path, content, mtimeMs: st.mtimeMs, size: st.size, fingerprint: fingerprint(content) }
   })
 
@@ -76,8 +92,13 @@ export function registerFileHandlers(getWin: () => BrowserWindow | null): void {
       if (request == null || !isNonEmptyString(request.path) || typeof request.content !== 'string') {
         return { ok: false, error: 'write-failed', message: 'Invalid save request' }
       }
+      if (!isAuthorized(request.path)) {
+        return { ok: false, error: 'write-failed', message: 'Path not authorized' }
+      }
       try {
-        const meta = await atomicWrite(request.path, request.content)
+        const meta = await writeQueue.enqueue(request.path, () =>
+          atomicWrite(request.path, request.content),
+        )
         return { ok: true, path: request.path, ...meta }
       } catch (err) {
         return {
@@ -104,9 +125,11 @@ export function registerFileHandlers(getWin: () => BrowserWindow | null): void {
           ? await dialog.showSaveDialog(win, { defaultPath, filters: MARKDOWN_FILTERS })
           : await dialog.showSaveDialog({ defaultPath, filters: MARKDOWN_FILTERS })
       if (result.canceled || !result.filePath) return { ok: false, error: 'canceled' }
+      const path = result.filePath
+      authorize(path)
       try {
-        const meta = await atomicWrite(result.filePath, request.content)
-        return { ok: true, path: result.filePath, ...meta }
+        const meta = await writeQueue.enqueue(path, () => atomicWrite(path, request.content))
+        return { ok: true, path, ...meta }
       } catch (err) {
         return {
           ok: false,

@@ -316,6 +316,17 @@ test.describe('[Alizarin] Phase 4 - file lifecycle', () => {
     await expect(page.locator('.doc-title .doc-name')).toHaveText('Untitled')
     expect(existsSync(badPath)).toBe(false)
   })
+
+  test('saveFile refuses a path not authorized via Open/Save As', async () => {
+    const unauthorized = path.join(tmpDir, 'unauthorized.md')
+    const result = await page.evaluate(
+      (p) => (window as any).desktop.files.saveFile({ path: p, content: 'nope' }),
+      unauthorized,
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error).toBe('write-failed')
+    expect(existsSync(unauthorized)).toBe(false)
+  })
 })
 
 test.describe('[Alizarin] Phase 1 - security baseline and typed bridge', () => {
