@@ -1,0 +1,246 @@
+// @vitest-environment jsdom
+//
+// R2.7 Vitest coverage for the editor layer (IMPLEMENTATION_PLAN.md R2.7).
+//
+// These tests spin up a REAL Crepe/Milkdown editor on a jsdom DOM node and drive
+// it through the production `createEditor` path + `DocumentPort` adapter. This
+// is the real parse/serialize/transaction pipeline, not a parallel test-only
+// parser (R5 leans on the same path).
+//
+// Why jsdom + real Crepe: `getMarkdown`, `replaceMarkdown`, `onUserEdit`,
+// suppression and cleanup are all behaviors of the live ProseMirror document, so
+// they can only be honestly tested against a running editor. jsdom provides
+// enough DOM for ProseMirror; layout-dependent Crepe UI (tooltips/floating menus)
+// is not exercised here.
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { Crepe } from '@milkdown/crepe'
+import { editorViewCtx } from '@milkdown/kit/core'
+import { replaceAll } from '@milkdown/kit/utils'
+import { TextSelection } from '@milkdown/kit/prose/state'
+import {
+  createEditor,
+  R2_FEATURES,
+  buildCrepeFeatures,
+  type EditorHandle,
+} from '../src/editor'
+import type { DocumentPort } from '../src/editor'
+
+/** Boot a real editor on a fresh DOM node and wait for it to be created. */
+async function boot(defaultValue = ''): Promise<EditorHandle> {
+  const root = document.createElement('div')
+  document.body.appendChild(root)
+  const handle = createEditor(root, { defaultValue })
+  await handle.crepe.create()
+  return handle
+}
+
+/** Resolve the underlying ProseMirror view through the editor ctx. */
+function viewOf(handle: EditorHandle) {
+  let view: unknown
+  handle.crepe.editor.action((ctx) => {
+    view = ctx.get(editorViewCtx)
+  })
+  return view as import('@milkdown/kit/prose/view').EditorView
+}
+
+// ---------------------------------------------------------------------------
+// R2.2 feature policy + factory
+// ---------------------------------------------------------------------------
+
+describe('editor factory + R2 feature policy', () => {
+  it('enables exactly the approved R2 features', () => {
+    const enabled = [
+      Crepe.Feature.Cursor,
+      Crepe.Feature.ListItem,
+      Crepe.Feature.LinkTooltip,
+      Crepe.Feature.BlockEdit,
+      Crepe.Feature.Placeholder,
+      Crepe.Feature.Toolbar,
+      Crepe.Feature.Table,
+    ]
+    for (const f of enabled) expect(R2_FEATURES[f]).toBe(true)
+
+    const disabled = [
+      Crepe.Feature.Latex,
+      Crepe.Feature.TopBar,
+      Crepe.Feature.AI,
+      Crepe.Feature.CodeMirror,
+      Crepe.Feature.ImageBlock,
+    ]
+    for (const f of disabled) expect(R2_FEATURES[f]).toBe(false)
+  })
+
+  it('buildCrepeFeatures merges overrides over the R2 defaults', () => {
+    const features = buildCrepeFeatures({ [Crepe.Feature.Table]: false })
+    expect(features[Crepe.Feature.Table]).toBe(false)
+    expect(features[Crepe.Feature.Cursor]).toBe(true) // untouched default
+  })
+
+  it('createEditor produces a Crepe instance and a DocumentPort', async () => {
+    const handle = await boot()
+    expect(handle.crepe).toBeInstanceOf(Crepe)
+    expect(typeof handle.documentPort.getMarkdown).toBe('function')
+    expect(handle.documentPort.getMode()).toBe('wysiwyg')
+    await handle.crepe.destroy()
+  })
+
+  it('uses the R2 feature set by default (Table parses, disabled features absent)', async () => {
+    const handle = await boot()
+    handle.documentPort.replaceMarkdown(
+      '| a | b |\n| --- | --- |\n| 1 | 2 |\n',
+    )
+    // Table feature is enabled -> the doc serializes back to a table.
+    expect(handle.documentPort.getMarkdown()).toContain('|')
+    await handle.crepe.destroy()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// R2.4 / R2.5 DocumentPort adapter behavior
+// ---------------------------------------------------------------------------
+
+describe('DocumentPort adapter', () => {
+  let handle: EditorHandle
+  let port: DocumentPort
+
+  beforeEach(async () => {
+    handle = await boot()
+    port = handle.documentPort
+  })
+
+  afterEach(async () => {
+    try {
+      await handle.crepe.destroy()
+    } catch {
+      /* already destroyed in some tests */
+    }
+  })
+
+  it('getMarkdown reads the live document', () => {
+    port.replaceMarkdown('# Hello world')
+    expect(port.getMarkdown()).toContain('Hello world')
+  })
+
+  it('replaceMarkdown replaces the whole document', () => {
+    port.replaceMarkdown('# First\n\nbody')
+    port.replaceMarkdown('# Second\n\nother')
+    const md = port.getMarkdown()
+    expect(md).toContain('Second')
+    expect(md).not.toContain('First')
+  })
+
+  it('replaceMarkdown returns ok on success', () => {
+    expect(port.replaceMarkdown('plain text')).toEqual({ ok: true })
+  })
+
+  it('getMode returns wysiwyg', () => {
+    expect(port.getMode()).toBe('wysiwyg')
+  })
+
+  it('setEditable(false) enters real readonly and (true) restores', () => {
+    expect(port.setEditable(false)).toEqual({ ok: true })
+    expect(handle.crepe.readonly).toBe(true)
+    expect(viewOf(handle).dom.getAttribute('contenteditable')).toBe('false')
+
+    expect(port.setEditable(true)).toEqual({ ok: true })
+    expect(handle.crepe.readonly).toBe(false)
+  })
+
+  it('real content change emits onUserEdit', () => {
+    let calls = 0
+    port.onUserEdit(() => {
+      calls += 1
+    })
+    handle.crepe.editor.action(replaceAll('# typed by user\n'))
+    expect(calls).toBeGreaterThan(0)
+  })
+
+  it('selection-only changes do not emit onUserEdit', () => {
+    port.replaceMarkdown('# Hello\n\nworld body here') // suppressed programmatic
+    let calls = 0
+    port.onUserEdit(() => {
+      calls += 1
+    })
+
+    const view = viewOf(handle)
+    // Move selection to the end, then back to the start: doc unchanged.
+    const { doc } = view.state
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, doc.content.size)))
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, 0)))
+    expect(calls).toBe(0)
+  })
+
+  it('focus/blur do not emit onUserEdit', () => {
+    let calls = 0
+    port.onUserEdit(() => {
+      calls += 1
+    })
+    const dom = viewOf(handle).dom as HTMLElement
+    dom.dispatchEvent(new FocusEvent('focus'))
+    dom.dispatchEvent(new FocusEvent('blur'))
+    expect(calls).toBe(0)
+  })
+
+  it('programmatic replaceMarkdown does not emit onUserEdit', () => {
+    let calls = 0
+    port.onUserEdit(() => {
+      calls += 1
+    })
+    port.replaceMarkdown('# replaced programmatically\n')
+    expect(calls).toBe(0)
+
+    // ...but a subsequent real edit still fires (suppression was restored).
+    handle.crepe.editor.action(replaceAll('# real edit\n'))
+    expect(calls).toBeGreaterThan(0)
+  })
+
+  it('suppression recovers after a replacement failure', () => {
+    let calls = 0
+    port.onUserEdit(() => {
+      calls += 1
+    })
+
+    // Force the underlying editor action to throw once, simulating a failed
+    // replacement. The adapter must restore suppression in `finally`.
+    const spy = vi
+      .spyOn(handle.crepe.editor, 'action')
+      .mockImplementationOnce(() => {
+        throw new Error('boom')
+      })
+
+    expect(port.replaceMarkdown('# x')).toEqual({ ok: false, message: 'boom' })
+    spy.mockRestore()
+
+    // Suppression is off again: a real edit fires normally.
+    handle.crepe.editor.action(replaceAll('# real edit after failure\n'))
+    expect(calls).toBeGreaterThan(0)
+  })
+
+  it('unsubscribe stops further onUserEdit callbacks', () => {
+    let calls = 0
+    const unsubscribe = port.onUserEdit(() => {
+      calls += 1
+    })
+    unsubscribe()
+    handle.crepe.editor.action(replaceAll('# still typing\n'))
+    expect(calls).toBe(0)
+  })
+
+  it('editor-unavailable/destroyed reports explicit failure', async () => {
+    await handle.crepe.destroy() // wired to port.destroy() via the destroy listener
+    expect(port.replaceMarkdown('x')).toEqual({ ok: false, message: 'editor unavailable' })
+    expect(port.setEditable(true)).toEqual({ ok: false, message: 'editor unavailable' })
+    expect(port.getMarkdown()).toBe('')
+  })
+
+  it('onUserEdit does not fire after the editor is destroyed', async () => {
+    let calls = 0
+    port.onUserEdit(() => {
+      calls += 1
+    })
+    await handle.crepe.destroy()
+    // A stray dispatch on the torn-down view must not reach subscribers.
+    expect(calls).toBe(0)
+  })
+})

@@ -1,0 +1,255 @@
+/*
+ * Crepe -> Alizarin theme bridge.
+ *
+ * ARCHITECTURE.md §1 "Theme contract": Alizarin semantic CSS variables
+ * (styles/theme.css) are the theme authority. Crepe component CSS consumes
+ * `--crepe-*` variables; this bridge maps Alizarin tokens onto them instead of
+ * importing a stock Crepe theme (classic/nord/frame ship hard-coded colors and
+ * would leak a non-Alizarin visual identity).
+ *
+ * R2 establishes theme-neutral editor styling only. Full Pure/Paper/Dark/Pompon
+ * switching + persistence arrives in R8 by overriding the Alizarin tokens; this
+ * bridge then re-skins Crepe automatically. No per-theme Crepe forks here.
+ *
+ * The Crepe base component styles are imported in src/index.css
+ * (`@milkdown/crepe/theme/common/style.css`); this file overrides variables and
+ * adds Alizarin content typography against the approved design handoff (§4/§9).
+ */
+
+/* ---- Variable bridge: Alizarin semantic tokens -> Crepe component variables ---- */
+/* Scope on the editor wrapper so the whole subtree (editor + floating UI) inherits. */
+.alizarin-editor {
+  --crepe-color-background: var(--paper);
+  --crepe-color-on-background: var(--ink-2);
+  --crepe-color-surface: var(--paper-raised);
+  --crepe-color-surface-low: var(--paper-soft);
+  --crepe-color-on-surface: var(--ink);
+  --crepe-color-on-surface-variant: var(--muted);
+  --crepe-color-outline: var(--hairline-strong);
+  --crepe-color-primary: var(--accent);
+  --crepe-color-secondary: var(--accent-strong);
+  --crepe-color-on-secondary: var(--paper);
+  --crepe-color-inverse: var(--paper);
+  --crepe-color-on-inverse: var(--ink);
+  --crepe-color-inline-code: var(--accent-strong);
+  --crepe-color-error: var(--accent-strong);
+  --crepe-color-hover: var(--paper-soft);
+  --crepe-color-selected: var(--accent-soft);
+  --crepe-color-inline-area: var(--paper-soft);
+
+  --crepe-base-font-size: 16px;
+  --crepe-font-default: var(--editor-font);
+  --crepe-font-title: var(--editor-font);
+  --crepe-font-code: var(--mono-font);
+
+  --crepe-shadow-1: 0 1px 3px 1px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.24);
+  --crepe-shadow-2: 0 2px 6px 2px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.24);
+}
+
+/* ---- Editor surface ---- */
+.alizarin-editor .milkdown {
+  background: var(--paper);
+  color: var(--ink-2);
+  font-family: var(--editor-font);
+  font-size: 16px;
+  line-height: 1.78;
+  min-height: 100%;
+  caret-color: var(--accent);
+}
+.alizarin-editor .milkdown:focus {
+  outline: none;
+}
+/* Selection tint uses the accent at low opacity (tokens.md: very light selection). */
+.alizarin-editor .milkdown ::selection {
+  background: var(--selection);
+}
+
+/* ---- Headings (DESIGN_HANDOFF §4) ---- */
+.alizarin-editor .milkdown h1 {
+  margin: 1.4em 0 0.5em;
+  font-size: 35px;
+  line-height: 1.15;
+  font-weight: 640;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.alizarin-editor .milkdown h2 {
+  margin: 1.3em 0 0.45em;
+  font-size: 23px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--ink);
+}
+.alizarin-editor .milkdown h3 {
+  margin: 1.2em 0 0.4em;
+  font-size: 18px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--ink);
+}
+.alizarin-editor .milkdown h4,
+.alizarin-editor .milkdown h5,
+.alizarin-editor .milkdown h6 {
+  margin: 1.1em 0 0.35em;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ---- Paragraph + text ---- */
+.alizarin-editor .milkdown p {
+  margin: 0 0 0.9em;
+}
+.alizarin-editor .milkdown strong {
+  font-weight: 640;
+  color: var(--ink);
+}
+.alizarin-editor .milkdown em {
+  font-style: italic;
+}
+.alizarin-editor .milkdown s {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+/* ---- Inline + fenced code (DESIGN_HANDOFF §9) ---- */
+.alizarin-editor .milkdown code {
+  font-family: var(--mono-font);
+  font-size: 0.88em;
+  background: var(--code);
+  color: var(--ink);
+  border-radius: 4px;
+  padding: 0.12em 0.36em;
+}
+.alizarin-editor .milkdown pre {
+  margin: 0 0 1em;
+  padding: 14px 16px;
+  background: var(--code);
+  border-radius: 8px;
+  overflow-x: auto;
+  font-family: var(--mono-font);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.alizarin-editor .milkdown pre code {
+  background: none;
+  padding: 0;
+  font-size: inherit;
+  color: var(--ink-2);
+}
+
+/* ---- Blockquote ---- */
+.alizarin-editor .milkdown blockquote {
+  margin: 0 0 1em;
+  padding: 0.2em 0 0.2em 16px;
+  border-left: 2px solid var(--hairline-strong);
+  color: var(--muted);
+}
+.alizarin-editor .milkdown blockquote p {
+  margin: 0 0 0.5em;
+}
+
+/* ---- Lists (bullet / ordered / task) ---- */
+.alizarin-editor .milkdown ul,
+.alizarin-editor .milkdown ol {
+  margin: 0 0 0.9em;
+  padding-left: 1.5em;
+}
+.alizarin-editor .milkdown li {
+  margin: 0.2em 0;
+}
+.alizarin-editor .milkdown li > p {
+  margin: 0;
+}
+/* Task list: checkbox accent restrained, no large fills (DESIGN_HANDOFF §8). */
+.alizarin-editor .milkdown .milkdown-list-item-block input[type='checkbox'] {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  margin: 0.3em 0.5em 0 0;
+}
+
+/* ---- Links (restrained 1px accent underline, §8) ---- */
+.alizarin-editor .milkdown a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+/* ---- Images (standard Markdown image; ImageBlock upload UI disabled in R2) ---- */
+.alizarin-editor .milkdown img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+/* ---- Tables ---- */
+.alizarin-editor .milkdown table {
+  border-collapse: collapse;
+  margin: 0 0 1em;
+  width: 100%;
+  font-size: 14.5px;
+}
+.alizarin-editor .milkdown th,
+.alizarin-editor .milkdown td {
+  border: 1px solid var(--hairline-strong);
+  padding: 7px 11px;
+  text-align: left;
+}
+.alizarin-editor .milkdown th {
+  background: var(--paper-soft);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ---- Horizontal rule (faint neutral, no accent fill) ---- */
+.alizarin-editor .milkdown hr {
+  border: 0;
+  border-top: 1px solid var(--hairline-strong);
+  margin: 1.6em 0;
+}
+
+/* ---- Selection toolbar (DESIGN_HANDOFF §10: small, neutral, accent only as
+   active/focus signal; never a permanent rich-text toolbar) ---- */
+.alizarin-editor .milkdown-toolbar {
+  background: color-mix(in srgb, var(--paper) 96%, transparent);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 8px;
+  box-shadow: var(--crepe-shadow-1);
+  backdrop-filter: blur(12px);
+  padding: 3px;
+}
+.alizarin-editor .milkdown-toolbar .toolbar-item {
+  color: var(--muted);
+  border-radius: 5px;
+}
+.alizarin-editor .milkdown-toolbar .toolbar-item:hover {
+  background: var(--paper-soft);
+  color: var(--ink);
+}
+.alizarin-editor .milkdown-toolbar .toolbar-item.active {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+/* ---- Block-edit handle / slash menu: neutral, restrained ---- */
+.alizarin-editor .milkdown-block-handle,
+.alizarin-editor [data-milkdown-block-handle] {
+  color: var(--faint);
+}
+.alizarin-editor .milkdown-slash-menu,
+.alizarin-editor [data-milkdown-slash-menu] {
+  background: color-mix(in srgb, var(--paper) 97%, transparent);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 9px;
+  box-shadow: var(--crepe-shadow-2);
+  backdrop-filter: blur(12px);
+}
+
+/* Placeholder hint (Crepe Placeholder feature) stays faint. */
+.alizarin-editor .milkdown .crepe-placeholder::before {
+  color: var(--faint);
+}
