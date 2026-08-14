@@ -1,6 +1,6 @@
 {
   "project": "Alizarin",
-  "status": "r3.5-editor-ux-redesign",
+  "status": "r3.5a-approved",
   "designSystems": [],
   "recommendedDirection": "Open, caret ready, write. The document remains the application; editor chrome appears only in context.",
   "assets": [
@@ -9,16 +9,16 @@
       "path": "Alizarin Prototype v6.html",
       "type": "interactive-prototype",
       "version": 6,
-      "status": "pending-review",
-      "note": "R3.5A quiet-writing interaction proposal. Prototype-only review controls are not product UI. Must not be treated as implementation authority until Design Freeze."
+      "status": "approved-current",
+      "note": "R3.5A approved quiet-writing interaction reference. Prototype-only review controls are not product UI and must not be copied into production."
     },
     {
       "name": "Editor Prototype",
       "path": "Alizarin Prototype v5.html",
       "type": "interactive-prototype",
       "version": 5,
-      "status": "shell-reference",
-      "note": "Shell/layout/theme reference only during R3.5A. Editor controls and interactions are superseded by docs/DESIGN_HANDOFF.md and the pending v6 review."
+      "status": "superseded",
+      "note": "Historical shell/theme reference only. Editor controls and interactions are superseded by Prototype v6."
     },
     {
       "name": "Editor Prototype",
@@ -72,8 +72,8 @@
     }
   ],
   "nextDesignGate": {
-    "phase": "R3.5A",
-    "deliverable": "Alizarin Prototype v6",
-    "status": "pending-acceptance"
+    "phase": "R3.5B",
+    "deliverable": "Milkdown Kit production editor matching Prototype v6",
+    "status": "implementation-ready"
   }
 }
