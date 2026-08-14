@@ -42,6 +42,43 @@ R2 uses an explicit Crepe feature policy rather than blindly accepting all defau
 
 If a Crepe feature later blocks an approved product behavior, disable/replace only that feature and use the underlying Milkdown/ProseMirror extension points. Do not abandon `DocumentPort`.
 
+#### Editor construction and extension seam
+
+Crepe construction, enabled features, `featureConfigs`, theme bridging and future custom Milkdown plugins must be centralized in the editor layer. Use one explicit construction path such as:
+
+```text
+src/editor/
+├─ create-editor.ts
+├─ crepe-config.ts
+├─ document-port.ts
+└─ theme bridge / editor styles
+```
+
+Exact filenames may vary, but the boundary does not:
+
+- React components do not instantiate/configure Crepe ad hoc;
+- settings/lifecycle/file code do not call `crepe.editor.use(...)` directly;
+- new first-party editor extensions enter through the centralized editor construction/config path;
+- no plugin manager, extension registry, marketplace or third-party JavaScript runtime is added for the baseline release.
+
+This is the only extension seam required now. It keeps future customization cheap without creating an extension platform before one is needed.
+
+#### Theme contract
+
+Alizarin semantic CSS variables are the theme authority. Crepe must be themed through a small bridge from Alizarin tokens to Crepe variables/styles rather than hard-coded per-theme component CSS.
+
+Conceptually:
+
+```text
+Alizarin semantic tokens
+        ↓
+Crepe theme-variable/style bridge
+        ↓
+Crepe components + editor content
+```
+
+R2 establishes this bridge and keeps editor/component styles theme-neutral. R8 adds the full user-facing theme preference, switching and persistence for Pure / Paper / Dark / Pompon. Do not build the full settings/theme feature in R2.
+
 ### Testing
 
 - `cargo test` for Rust file/session/path logic
@@ -261,7 +298,7 @@ Crepe provides the baseline editing UI and components. Its underlying Milkdown/P
 
 Do not continuously mirror `crepe.getMarkdown()` into React or Zustand. Content is pulled through `DocumentPort` only when lifecycle operations need it.
 
-Crepe may be accessed directly only inside the editor implementation/adapter. Components, file features and lifecycle code do not import Crepe APIs.
+Crepe may be accessed directly only inside the editor implementation/adapter and centralized editor construction/configuration path. Components, settings, file features and lifecycle code do not import Crepe APIs.
 
 ### Source Mode later
 
