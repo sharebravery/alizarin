@@ -2,18 +2,26 @@
 
 Status: **Approved product baseline for the Tauri rewrite**
 
-Alizarin is a local-first, Markdown-first desktop editor focused on fast, quiet, reliable daily writing.
+Alizarin is a local-first, Markdown-first desktop editor for quiet, reliable daily writing.
+
+The product model is simple:
+
+> open a Markdown file, start writing, and forget the editor is there.
+
+Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace.
 
 ## 1. Product principles
 
-- Markdown files remain ordinary `.md` / `.markdown` files on disk.
-- Core use requires no account, cloud service, database, or proprietary document format.
-- WYSIWYG and Source Mode are two editing representations of one logical Markdown document.
-- The document surface receives visual priority; permanent application chrome stays minimal.
-- File safety outranks convenience: dirty content, external changes, stale async results, and duplicate write ownership must never cause silent loss.
-- Chinese pinyin IME, selection, undo/redo, punctuation, paste, and mixed Chinese/English editing are release requirements.
+1. **Open and write.** A new or opened document should be ready for typing immediately with no setup, mode choice, workspace ceremony, or onboarding required.
+2. **The document is the product.** Application chrome and editing controls recede until they are actually needed.
+3. **Progressive disclosure.** Formatting/navigation controls appear only in relevant context; hidden capability must not create constant visual or cognitive load.
+4. **Markdown remains ordinary files.** `.md` / `.markdown` files stay readable and editable outside Alizarin.
+5. **One logical document.** WYSIWYG and Source Mode are representations of the same Markdown document, never parallel stores.
+6. **File safety outranks convenience.** Dirty content, external changes, stale async work, and duplicate writers must never cause silent loss.
+7. **Editing must feel native.** Chinese pinyin IME, selection, undo/redo, punctuation, paste, keyboard navigation, and mixed Chinese/English editing are release requirements.
+8. **Do less by default.** Features that add permanent controls, concepts, panels, block handles, command surfaces, or configuration require clear user value.
 
-The first product goal is a complete everyday Markdown-writing baseline. Differentiated Alizarin-specific features come after that baseline is stable.
+The first release goal is not “a feature-rich Markdown platform.” It is a trustworthy writing surface with excellent everyday Markdown behavior.
 
 ## 2. Window and document model
 
@@ -57,7 +65,20 @@ Required baseline constructs:
 - tables
 - horizontal rules
 
-Editor UI must not expose controls for constructs the production parse/serialize pipeline cannot preserve safely.
+The WYSIWYG surface is built with `@milkdown/kit` + Milkdown/ProseMirror and Alizarin-owned UI/interaction. Crepe is not the final product UI layer.
+
+Editing behavior rules:
+
+- ordinary typing needs no visible editing controls;
+- Markdown syntax and standard shortcuts remain first-class input paths;
+- a compact selection toolbar may appear only for a meaningful text selection;
+- link editing may use a contextual popover;
+- task-list checkboxes remain directly interactive;
+- table controls appear only while a table is active and remain visually restrained;
+- no permanent rich-text toolbar;
+- no default block drag handle or always-visible `+` control;
+- no slash-command menu in the baseline unless later usability testing proves it is needed;
+- editor UI must not expose constructs the production parse/serialize pipeline cannot preserve safely.
 
 ### 3.3 Source Mode
 
@@ -65,12 +86,13 @@ Editor UI must not expose controls for constructs the production parse/serialize
 - Switching modes must not lose content.
 - WYSIWYG and Source Mode must never become independent document stores.
 - Source Mode state is window-local.
+- Source Mode is an explicit secondary capability, not a choice the user must make before writing.
 
 ### 3.4 Files sidebar and folder context
 
 The sidebar is collapsed by default and contains Files and Outline.
 
-Files is a lightweight Markdown navigator, not a general-purpose IDE workspace.
+Files is a lightweight Markdown navigator, not a project-management or IDE workspace.
 
 Folder-context rules:
 
@@ -97,7 +119,14 @@ Baseline editing includes find in current document, previous/next match, replace
 
 ### 3.6 Contextual formatting
 
-A floating formatting toolbar may appear for a valid selection. Keep the baseline small: Bold, Italic, Link, Inline code. Formatting routes through editor commands, not separate Markdown manipulation.
+For a meaningful text selection, Alizarin may show one small floating toolbar with only high-frequency actions:
+
+- Bold
+- Italic
+- Link
+- Inline code
+
+Formatting routes through Milkdown commands. The toolbar is hidden at rest and must never become a permanent formatting strip.
 
 ### 3.7 Themes and settings
 
@@ -116,6 +145,8 @@ Initial settings:
 - sidebar-state persistence
 
 Preferences are application-level unless explicitly documented otherwise.
+
+The first-run experience does not ask the user to configure these before writing.
 
 ### 3.8 Export
 
@@ -139,11 +170,16 @@ First clean launch:
 - Pure theme
 - one editor window
 - untitled document
+- editor focused and ready for typing
 - sidebar collapsed
+- no startup dialog or workspace chooser
 - no permanent bottom status bar
 - no permanent formatting toolbar
+- no block handles or persistent insertion controls
 - no account/cloud UI
-- editor surface receives focus and visual priority
+- editor surface receives visual priority
+
+The user should be able to launch Alizarin and type immediately.
 
 ## 5. Initial non-goals
 
@@ -161,6 +197,8 @@ Do not add before the baseline editor is complete and safe:
 - custom sync service
 - multi-root workspaces
 - tabs as a substitute for the approved window + sidebar model
+- Notion-style persistent block controls
+- baseline slash-command palette
 
 Math, diagrams, advanced export, plugin architecture, publishing, and other extensions require separate approval after the baseline workflow is stable.
 
@@ -181,16 +219,19 @@ A release candidate is blocked if any of the following occurs:
 
 ## 7. UX acceptance criteria
 
-- Pure remains the default theme.
-- Default editor canvas is `#FFFFFF`.
-- Sidebar is collapsed by default.
-- Accent color is a precise state/brand signal, not a large decorative fill.
-- No permanent bottom status bar.
-- Titlebar stays minimal.
-- Formatting UI remains contextual.
-- File navigation feels like document navigation, not project management.
-- Every editor window uses the same Alizarin visual language.
+- app launch/new document places the user directly in a writable editor;
+- opening a file lands directly in its writing surface;
+- no mandatory onboarding, workspace setup, or editor-mode decision blocks writing;
+- Pure remains the default theme with `#FFFFFF` editor canvas;
+- sidebar is collapsed by default;
+- accent color is a precise state/brand signal, not a large decorative fill;
+- no permanent bottom status bar;
+- titlebar stays minimal;
+- formatting UI remains contextual;
+- hidden controls do not unexpectedly appear during ordinary caret movement;
+- file navigation feels like document navigation, not project management;
+- every editor window uses the same Alizarin visual language.
 
 ## 8. Success definition
 
-The initial Alizarin baseline is successful when it can be trusted as a daily local Markdown editor: editing feels natural, file transitions are predictable, Markdown is preserved, conflicts are safe, Chinese input works well, and ordinary writing does not require understanding the application’s internal model.
+The initial Alizarin baseline is successful when a user can open it and simply write: the editing surface feels calm and natural, useful controls appear only when needed, file transitions are predictable, Markdown is preserved, conflicts are safe, and ordinary writing requires no understanding of the application's internal model.
