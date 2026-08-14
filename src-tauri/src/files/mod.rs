@@ -9,7 +9,8 @@
 // - error.rs      - typed FileError;
 // - envelope.rs   - BOM / line-ending / final-newline detection + encoding;
 // - snapshot.rs   - DiskSnapshot of raw on-disk state (conflict baseline);
-// - read.rs       - raw Markdown read helper (raw bytes + envelope + text);
+// - read.rs       - raw Markdown read helper (raw bytes + envelope + text +
+//                   the DiskSnapshot derived from the same raw bytes);
 // - write.rs      - atomic write with same-dir temp, fsync, mode preservation
 //                   and temp cleanup on failure;
 // - lanes.rs      - PathLanes same-canonical-path serialization.

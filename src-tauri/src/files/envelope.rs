@@ -13,9 +13,15 @@
 //   file has no final newline.
 // - decode: strip the UTF-8 BOM, convert CRLF to LF; lone CR is preserved.
 // - encode: normalize all line endings to the envelope ending (LF first,
-//   then CRLF), append the final newline if required, prepend the BOM if
-//   required. Well-formed input round-trips byte-for-byte:
-//   `detect(bytes).encode(decode(bytes)) == bytes`.
+//   then CRLF), make the final-newline state authoritative (append one when
+//   required, strip one when not allowed) and prepend the BOM if required.
+//
+// Round-trip: for files with uniform line endings (all LF or all CRLF),
+// `detect(bytes).encode(decode(bytes)) == bytes` byte-for-byte. Files with
+// MIXED line endings cannot round-trip byte-for-byte: the detected ending is
+// applied uniformly, so the minority endings are normalized away. Encode is
+// an envelope-normalizing operation, not a byte-level identity for arbitrary
+// input.
 
 use std::borrow::Cow;
 
@@ -92,18 +98,28 @@ impl TextEnvelope {
     /// Encode logical Markdown text with this envelope into raw bytes.
     ///
     /// Line endings are normalized to the envelope ending (all `\r\n`/`\r`
-    /// collapse to `\n` first, then CRLF expansion if required), the final
-    /// newline is appended when the envelope requires it, and the UTF-8 BOM
-    /// is prepended when the envelope requires it.
+    /// collapse to `\n` first, then CRLF expansion if required). The
+    /// final-newline state is authoritative over the input: when
+    /// `final_newline` is set, exactly one trailing newline is guaranteed
+    /// (an empty document never gains one); when unset, a trailing newline
+    /// is stripped. Internal newlines (including blank lines) are untouched.
+    /// The UTF-8 BOM is prepended when the envelope requires it.
     pub fn encode(&self, text: &str) -> Vec<u8> {
-        // Normalize every line ending to LF, then append the final newline.
+        // Normalize every line ending to LF.
         let mut normalized: String = text
             .split('\n')
             .map(|line| line.strip_suffix('\r').unwrap_or(line))
             .collect::<Vec<_>>()
             .join("\n");
-        if self.final_newline && !normalized.is_empty() && !normalized.ends_with('\n') {
-            normalized.push('\n');
+
+        // The envelope decides the terminal newline: strip one when not
+        // wanted, add one when required.
+        if self.final_newline {
+            if !normalized.is_empty() && !normalized.ends_with('\n') {
+                normalized.push('\n');
+            }
+        } else if normalized.ends_with('\n') {
+            normalized.pop();
         }
 
         if matches!(self.line_ending, LineEnding::Crlf) {
@@ -231,6 +247,78 @@ mod tests {
         };
         // An empty document has no newline to end with.
         assert_eq!(envelope.encode(""), b"");
+    }
+
+    #[test]
+    fn encode_final_newline_false_strips_trailing_newline() {
+        // LF envelope, LF-terminated input.
+        let lf = TextEnvelope {
+            bom: false,
+            line_ending: LineEnding::Lf,
+            final_newline: false,
+        };
+        assert_eq!(lf.encode("a\nb\n"), b"a\nb");
+        // CRLF envelope, CRLF-terminated input.
+        let crlf = TextEnvelope {
+            bom: false,
+            line_ending: LineEnding::Crlf,
+            final_newline: false,
+        };
+        assert_eq!(crlf.encode("a\r\nb\r\n"), b"a\r\nb");
+    }
+
+    #[test]
+    fn encode_final_newline_false_keeps_inner_blank_lines() {
+        // Only the terminal newline is removed; a trailing blank line
+        // survives because its own newline is not the terminal one.
+        let lf = TextEnvelope {
+            bom: false,
+            line_ending: LineEnding::Lf,
+            final_newline: false,
+        };
+        assert_eq!(lf.encode("a\n\n"), b"a\n");
+        let crlf = TextEnvelope {
+            bom: false,
+            line_ending: LineEnding::Crlf,
+            final_newline: false,
+        };
+        assert_eq!(crlf.encode("a\r\n\r\n"), b"a\r\n");
+    }
+
+    #[test]
+    fn encode_final_newline_true_guarantees_terminal_newline() {
+        let lf = TextEnvelope {
+            bom: false,
+            line_ending: LineEnding::Lf,
+            final_newline: true,
+        };
+        assert_eq!(lf.encode("a"), b"a\n");
+        assert_eq!(
+            lf.encode("a\n"),
+            b"a\n",
+            "already-terminated input stays single-terminated"
+        );
+
+        let crlf = TextEnvelope {
+            bom: false,
+            line_ending: LineEnding::Crlf,
+            final_newline: true,
+        };
+        assert_eq!(crlf.encode("a"), b"a\r\n");
+        assert_eq!(crlf.encode("a\r\n"), b"a\r\n");
+    }
+
+    #[test]
+    fn mixed_line_endings_normalize_to_the_detected_policy() {
+        // Any CRLF pair makes the detected ending CRLF; the lone LF is the
+        // minority ending and normalizes away. Mixed input therefore does NOT
+        // round-trip byte-for-byte - this test pins that documented policy.
+        let raw = b"a\r\nb\nc";
+        let envelope = TextEnvelope::detect(raw);
+        assert_eq!(envelope.line_ending, LineEnding::Crlf);
+        let decoded = envelope.decode(raw).unwrap();
+        assert_eq!(&*decoded, "a\nb\nc");
+        assert_eq!(envelope.encode(&decoded), b"a\r\nb\r\nc");
     }
 
     #[test]

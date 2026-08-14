@@ -2,13 +2,16 @@
 //
 // Reads a Markdown file as raw bytes, detects its text envelope, fingerprints
 // the raw bytes and decodes logical Markdown text in one deterministic step.
-// The raw bytes are kept alongside the decoded text so callers can build a
-// `DiskSnapshot` without reading the file twice.
+// The result carries the `DiskSnapshot` derived from the same raw bytes (and
+// the same metadata pass), so R4's Open baseline and the decoded content can
+// never drift apart from a second, independent read. `DiskSnapshot::from_path`
+// remains for capturing current disk state later, e.g. before a Save.
 
 use std::path::Path;
 
 use super::envelope::TextEnvelope;
 use super::error::FileError;
+use super::snapshot::{stat_path, DiskSnapshot};
 
 /// Result of reading one Markdown file.
 #[derive(Debug)]
@@ -19,13 +22,18 @@ pub struct ReadMarkdown {
     pub envelope: TextEnvelope,
     /// Logical Markdown text: BOM stripped, CRLF normalized to LF.
     pub markdown: String,
+    /// Disk baseline derived from this same read: fingerprint over the same
+    /// raw bytes, size/modified from the same metadata pass.
+    pub snapshot: DiskSnapshot,
 }
 
-/// Read a Markdown file into raw bytes + envelope + logical text.
+/// Read a Markdown file into raw bytes + envelope + logical text + snapshot.
 ///
 /// The file must be valid UTF-8; anything else is a typed `NotUtf8` error -
 /// Alizarin never silently coerces non-UTF-8 bytes.
 pub fn read_markdown(path: &Path) -> Result<ReadMarkdown, FileError> {
+    let metadata = stat_path(path)?;
+
     let raw = std::fs::read(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             FileError::NotFound {
@@ -44,11 +52,13 @@ pub fn read_markdown(path: &Path) -> Result<ReadMarkdown, FileError> {
         path: path.to_path_buf(),
     })?;
     let markdown = decoded.into_owned();
+    let snapshot = DiskSnapshot::from_metadata_and_raw(&metadata, &raw);
 
     Ok(ReadMarkdown {
         raw,
         envelope,
         markdown,
+        snapshot,
     })
 }
 
@@ -158,5 +168,50 @@ mod tests {
         let read = read_markdown(&file).expect("read");
         assert_eq!(read.markdown, "");
         assert!(!read.envelope.final_newline);
+    }
+
+    #[test]
+    fn snapshot_comes_from_the_same_read() {
+        let dir = test_dir("snapshot-same-read");
+        let file = dir.join("f.md");
+        fs::write(&file, b"\xEF\xBB\xBF# title\r\nbody\r\n").unwrap();
+
+        let read = read_markdown(&file).expect("read");
+        assert!(read.snapshot.exists);
+        assert_eq!(read.snapshot.size, Some(read.raw.len() as u64));
+
+        // The baseline fingerprint must cover the exact raw bytes this read
+        // decoded - BOM and CRLF included - never the normalized text.
+        assert_eq!(
+            read.snapshot.raw_fingerprint,
+            Some(DiskSnapshot::raw_fingerprint(&read.raw))
+        );
+        assert_ne!(
+            read.snapshot.raw_fingerprint,
+            Some(DiskSnapshot::raw_fingerprint(read.markdown.as_bytes())),
+            "fingerprint must be over raw bytes, not normalized text"
+        );
+
+        // A Save-time from_path snapshot of the same unchanged file agrees.
+        assert_eq!(
+            read.snapshot,
+            DiskSnapshot::from_path(&file).expect("from_path")
+        );
+    }
+
+    #[test]
+    fn snapshot_tracks_the_file_across_rewrites() {
+        let dir = test_dir("snapshot-rewrite");
+        let file = dir.join("g.md");
+        fs::write(&file, "one").unwrap();
+        let first = read_markdown(&file).expect("first read");
+        fs::write(&file, "two-words").unwrap();
+        let second = read_markdown(&file).expect("second read");
+
+        assert_ne!(
+            first.snapshot.raw_fingerprint,
+            second.snapshot.raw_fingerprint
+        );
+        assert_ne!(first.snapshot.size, second.snapshot.size);
     }
 }

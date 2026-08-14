@@ -39,15 +39,38 @@ impl DiskSnapshot {
         hex_encode(&hasher.finalize())
     }
 
+    /// Build a snapshot from metadata and raw bytes that were captured
+    /// together.
+    ///
+    /// This is the constructor the read path uses (`read_markdown`), so the
+    /// baseline fingerprint always comes from the exact raw bytes the
+    /// decoded Markdown came from - the content and its baseline can never
+    /// drift apart because of a second read. The caller promises `metadata`
+    /// describes the same file `raw` was read from.
+    pub fn from_metadata_and_raw(metadata: &std::fs::Metadata, raw: &[u8]) -> DiskSnapshot {
+        DiskSnapshot {
+            exists: true,
+            size: Some(metadata.len()),
+            modified: Some(metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
+            raw_fingerprint: Some(Self::raw_fingerprint(raw)),
+        }
+    }
+
     /// Snapshot the current state of `path`.
     ///
     /// A missing file produces `exists: false` with every other field `None`;
     /// it is not an error, because a snapshot must be able to record "the
     /// file was deleted" for conflict detection later.
+    ///
+    /// Use this to capture current disk state before a Save (R5 conflict
+    /// check). For the Open/read path prefer `read_markdown`, whose snapshot
+    /// is derived from the same raw bytes as the decoded Markdown.
     pub fn from_path(path: &Path) -> Result<DiskSnapshot, FileError> {
-        let metadata = match std::fs::metadata(path) {
+        // Absence is not an error here: the snapshot must be able to record
+        // "the file was deleted" for conflict detection later.
+        let metadata = match stat_path(path) {
             Ok(metadata) => metadata,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Err(FileError::NotFound { .. }) => {
                 return Ok(DiskSnapshot {
                     exists: false,
                     size: None,
@@ -55,12 +78,7 @@ impl DiskSnapshot {
                     raw_fingerprint: None,
                 })
             }
-            Err(err) => {
-                return Err(FileError::ReadFailed {
-                    path: path.to_path_buf(),
-                    message: format!("cannot stat: {err}"),
-                })
-            }
+            Err(err) => return Err(err),
         };
 
         let raw = std::fs::read(path).map_err(|err| FileError::ReadFailed {
@@ -68,13 +86,27 @@ impl DiskSnapshot {
             message: format!("cannot read raw bytes: {err}"),
         })?;
 
-        Ok(DiskSnapshot {
-            exists: true,
-            size: Some(metadata.len()),
-            modified: Some(metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
-            raw_fingerprint: Some(Self::raw_fingerprint(&raw)),
-        })
+        Ok(Self::from_metadata_and_raw(&metadata, &raw))
     }
+}
+
+/// Stat `path` with typed errors, mapping absence to `NotFound`.
+///
+/// Shared by `DiskSnapshot::from_path` and `read_markdown` so both map stat
+/// failures identically.
+pub(crate) fn stat_path(path: &Path) -> Result<std::fs::Metadata, FileError> {
+    std::fs::metadata(path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            FileError::NotFound {
+                path: path.to_path_buf(),
+            }
+        } else {
+            FileError::ReadFailed {
+                path: path.to_path_buf(),
+                message: format!("cannot stat: {err}"),
+            }
+        }
+    })
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -192,5 +224,24 @@ mod tests {
             snapshot.raw_fingerprint,
             Some(DiskSnapshot::raw_fingerprint(b""))
         );
+    }
+
+    #[test]
+    fn from_metadata_and_raw_derives_fields_from_one_capture() {
+        let dir = test_dir("from-parts");
+        let file = dir.join("d.md");
+        fs::write(&file, b"abc").unwrap();
+        let metadata = fs::metadata(&file).unwrap();
+
+        let snapshot = DiskSnapshot::from_metadata_and_raw(&metadata, b"abc");
+        assert!(snapshot.exists);
+        assert_eq!(snapshot.size, Some(3));
+        assert!(snapshot.modified.is_some());
+        assert_eq!(
+            snapshot.raw_fingerprint,
+            Some(DiskSnapshot::raw_fingerprint(b"abc"))
+        );
+        // Agrees with the independent path-based snapshot of the same file.
+        assert_eq!(snapshot, DiskSnapshot::from_path(&file).expect("from_path"));
     }
 }
