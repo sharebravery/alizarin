@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
-import { createEditor, type EditorHandle, type DocumentPort } from '@/editor'
+import { createEditor, type DocumentPort } from '@/editor'
 import '@/editor/styles'
 
 /**
@@ -9,12 +9,13 @@ import '@/editor/styles'
  * Mounts one Crepe instance per window through the centralized `createEditor`
  * factory (ARCHITECTURE.md §1). `@milkdown/react`'s `useEditor` owns the Crepe
  * lifecycle: it calls `.create()` after the factory returns and `.destroy()` on
- * unmount; the adapter's `destroy` is wired to Crepe's destroy in
- * `createEditor`, so subscriptions clean up with the instance. React StrictMode
- * double-mounts create -> destroy -> create; each create yields a fresh port and
- * the prior port is destroyed deterministically.
+ * unmount. The `DocumentPort` is only surfaced after Milkdown reports the editor
+ * mounted (`onReady` inside the factory), so the lifecycle layer can never act
+ * on an un-created editor. React StrictMode double-mounts create -> destroy ->
+ * create; each mount delivers its own ready port and the prior port is
+ * destroyed with its editor, so no stale port leaks.
  *
- * The `DocumentPort` is surfaced through `onDocumentPort` (for the R4 lifecycle
+ * The port is surfaced through `onDocumentPort` (for the R4 lifecycle
  * controller) and, in the E2E build only, through `window.__alizarinEditor` so
  * WebdriverIO can drive programmatic replacement / read markdown per window.
  */
@@ -41,26 +42,34 @@ function CrepeMount({
 }: {
   onDocumentPort?: (port: DocumentPort) => void
 }) {
-  // Hold the latest callback in a ref so the `useEditor` factory stays stable
-  // (deps=[]); changing the callback must not recreate the editor.
+  // Hold the latest callbacks in refs so the `useEditor` factory stays stable
+  // (deps=[]); changing them must not recreate the editor.
   const cbRef = useRef(onDocumentPort)
   cbRef.current = onDocumentPort
-  const handleRef = useRef<EditorHandle | null>(null)
+  const portRef = useRef<DocumentPort | null>(null)
 
   useEditor((root) => {
-    const handle = createEditor(root as HTMLElement)
-    handleRef.current = handle
-    cbRef.current?.(handle.documentPort)
+    const handle = createEditor(root as HTMLElement, {
+      onReady: (port) => {
+        portRef.current = port
+        cbRef.current?.(port)
 
-    if (__E2E__) {
-      // E2E-only handle so WebdriverIO can exercise DocumentPort per window.
-      ;(window as Window & {
-        __alizarinEditor?: { getDocumentPort: () => DocumentPort | null }
-      }).__alizarinEditor = {
-        getDocumentPort: () => handleRef.current?.documentPort ?? null,
-      }
-    }
+        if (__E2E__) {
+          // E2E-only handle so WebdriverIO can exercise DocumentPort per
+          // window. Returns null before the editor is ready; after unmount it
+          // returns the destroyed port, whose operations fail explicitly.
+          ;(window as Window & {
+            __alizarinEditor?: { getDocumentPort: () => DocumentPort | null }
+          }).__alizarinEditor = {
+            getDocumentPort: () => portRef.current,
+          }
+        }
+      },
+    })
 
+    // The integration calls `crepe.destroy()` on unmount; the adapter's destroy
+    // (which drops its subscribers and fails all further operations explicitly)
+    // is wired to that inside `createEditor`.
     return handle.crepe
   }, [])
 

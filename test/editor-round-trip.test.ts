@@ -21,14 +21,20 @@
 // Frontmatter / raw HTML / BOM / CRLF fidelity classification is explicitly R5.
 
 import { describe, it, expect } from 'vitest'
-import { createEditor, type EditorHandle } from '../src/editor'
+import { createEditor, type DocumentPort } from '../src/editor'
 
-async function boot(): Promise<EditorHandle> {
+async function boot(): Promise<{ crepe: Awaited<ReturnType<typeof createEditor>>['crepe']; port: DocumentPort }> {
   const root = document.createElement('div')
   document.body.appendChild(root)
-  const handle = createEditor(root, {})
-  await handle.crepe.create()
-  return handle
+  let port: DocumentPort | null = null
+  const { crepe } = createEditor(root, {
+    onReady: (p) => {
+      port = p
+    },
+  })
+  await crepe.create()
+  if (!port) throw new Error('onReady did not fire during create()')
+  return { crepe, port }
 }
 
 interface Fixture {
@@ -134,8 +140,7 @@ const FIXTURES: Fixture[] = [
 
 describe('R2 semantic round-trip smoke corpus', () => {
   it('covers all approved R2 constructs and stays semantically equivalent', async () => {
-    const handle = await boot()
-    const port = handle.documentPort
+    const { crepe, port } = await boot()
 
     for (const fixture of FIXTURES) {
       const result = port.replaceMarkdown(fixture.markdown)
@@ -152,6 +157,6 @@ describe('R2 semantic round-trip smoke corpus', () => {
       expect(out2, `${fixture.name}: round-trip must be stable`).toBe(out1)
     }
 
-    await handle.crepe.destroy()
+    await crepe.destroy()
   })
 })

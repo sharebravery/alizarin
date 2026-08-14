@@ -93,9 +93,15 @@ export class CrepeDocumentPort implements DocumentPort {
     }
     this.suppressing = true
     try {
-      // Single undoable transaction (flush=false). Dispatched synchronously, so
-      // the observer's `update` runs while `suppressing` is true and is skipped.
-      this.crepe.editor.action(replaceAll(markdown))
+      // flush=true replaces the whole EditorState instead of dispatching a
+      // transaction, so the previous document's history is NOT kept: undo can
+      // never restore the pre-replacement document. `replaceMarkdown()` serves
+      // New/Open/Switch/rollback identity transitions, and a user must not be
+      // able to undo back into a different document (PRD §6). The Crepe instance
+      // itself is not recreated. `view.updateState` still runs the observer's
+      // `update` synchronously inside this call, so the suppression flag below
+      // covers it exactly like the transaction path.
+      this.crepe.editor.action(replaceAll(markdown, true))
       return { ok: true }
     } catch (error) {
       return {
@@ -137,10 +143,12 @@ export class CrepeDocumentPort implements DocumentPort {
   }
 
   /**
-   * Mark the adapter destroyed and drop subscribers. Tied to Crepe's lifecycle
-   * via the `destroy` listener in {@link createEditor}, so unmounting the editor
-   * cleans up deterministically without leaking subscriptions or firing stale
-   * signals on a torn-down view.
+   * Mark the adapter destroyed and drop subscribers. Invoked from a Milkdown
+   * plugin cleanup wired in {@link createEditor}, which runs only when the
+   * Editor itself is destroyed (not when ProseMirror re-initializes plugin
+   * views during flush replacement). Unmounting therefore cleans up
+   * deterministically without leaking subscriptions or firing stale signals on
+   * a torn-down view.
    */
   destroy(): void {
     if (this.destroyed) return

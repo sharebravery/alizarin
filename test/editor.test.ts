@@ -17,6 +17,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { Crepe } from '@milkdown/crepe'
 import { editorViewCtx } from '@milkdown/kit/core'
 import { replaceAll } from '@milkdown/kit/utils'
+import { undo, undoDepth } from '@milkdown/kit/prose/history'
 import { TextSelection } from '@milkdown/kit/prose/state'
 import {
   createEditor,
@@ -27,12 +28,20 @@ import {
 import type { DocumentPort } from '../src/editor'
 
 /** Boot a real editor on a fresh DOM node and wait for it to be created. */
-async function boot(defaultValue = ''): Promise<EditorHandle> {
+async function boot(defaultValue = ''): Promise<EditorHandle & { port: DocumentPort }> {
   const root = document.createElement('div')
   document.body.appendChild(root)
-  const handle = createEditor(root, { defaultValue })
+  let port: DocumentPort | null = null
+  const handle = createEditor(root, {
+    defaultValue,
+    onReady: (p) => {
+      port = p
+    },
+  })
   await handle.crepe.create()
-  return handle
+  // `mounted` fires during create(), so the port must already be delivered.
+  if (!port) throw new Error('onReady did not fire during create()')
+  return { ...handle, port }
 }
 
 /** Resolve the underlying ProseMirror view through the editor ctx. */
@@ -77,22 +86,53 @@ describe('editor factory + R2 feature policy', () => {
     expect(features[Crepe.Feature.Cursor]).toBe(true) // untouched default
   })
 
-  it('createEditor produces a Crepe instance and a DocumentPort', async () => {
-    const handle = await boot()
-    expect(handle.crepe).toBeInstanceOf(Crepe)
-    expect(typeof handle.documentPort.getMarkdown).toBe('function')
-    expect(handle.documentPort.getMode()).toBe('wysiwyg')
-    await handle.crepe.destroy()
+  it('createEditor produces a Crepe instance and delivers a DocumentPort on ready', async () => {
+    const { crepe, port } = await boot()
+    expect(crepe).toBeInstanceOf(Crepe)
+    expect(typeof port.getMarkdown).toBe('function')
+    expect(port.getMode()).toBe('wysiwyg')
+    await crepe.destroy()
   })
 
   it('uses the R2 feature set by default (Table parses, disabled features absent)', async () => {
-    const handle = await boot()
-    handle.documentPort.replaceMarkdown(
-      '| a | b |\n| --- | --- |\n| 1 | 2 |\n',
-    )
+    const { crepe, port } = await boot()
+    port.replaceMarkdown('| a | b |\n| --- | --- |\n| 1 | 2 |\n')
     // Table feature is enabled -> the doc serializes back to a table.
-    expect(handle.documentPort.getMarkdown()).toContain('|')
+    expect(port.getMarkdown()).toContain('|')
+    await crepe.destroy()
+  })
+
+  it('does not expose the DocumentPort before the editor is created', async () => {
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const readyPorts: DocumentPort[] = []
+    const handle = createEditor(root, {
+      onReady: (p) => readyPorts.push(p),
+    })
+    // Not awaiting create() yet: the editor is not Created/mounted, so the
+    // lifecycle-facing port must not have been handed out.
+    expect(readyPorts).toHaveLength(0)
+
+    await handle.crepe.create()
+    expect(readyPorts).toHaveLength(1)
+    expect(readyPorts[0].getMarkdown()).toBe('')
     await handle.crepe.destroy()
+  })
+
+  it('create -> destroy -> create (StrictMode shape) yields exactly one fresh port per mount', async () => {
+    const first = await boot('# First')
+    const firstPort = first.port
+    expect(firstPort.getMarkdown()).toContain('First')
+
+    await first.crepe.destroy()
+    // The old port is dead - the lifecycle layer cannot keep using it.
+    expect(firstPort.replaceMarkdown('x')).toEqual({ ok: false, message: 'editor unavailable' })
+    expect(firstPort.getMarkdown()).toBe('')
+
+    const second = await boot('# Second')
+    expect(second.port).not.toBe(firstPort)
+    expect(second.port.getMarkdown()).toContain('Second')
+    await second.crepe.destroy()
   })
 })
 
@@ -101,12 +141,12 @@ describe('editor factory + R2 feature policy', () => {
 // ---------------------------------------------------------------------------
 
 describe('DocumentPort adapter', () => {
-  let handle: EditorHandle
+  let handle: EditorHandle & { port: DocumentPort }
   let port: DocumentPort
 
   beforeEach(async () => {
     handle = await boot()
-    port = handle.documentPort
+    port = handle.port
   })
 
   afterEach(async () => {
@@ -132,6 +172,33 @@ describe('DocumentPort adapter', () => {
 
   it('replaceMarkdown returns ok on success', () => {
     expect(port.replaceMarkdown('plain text')).toEqual({ ok: true })
+  })
+
+  it('replaceMarkdown does not keep the previous document history (identity safety)', () => {
+    // Document A with real edit history.
+    port.replaceMarkdown('# Document A\n\noriginal paragraph')
+    handle.crepe.editor.action(replaceAll('# Document A\n\nedited by user'))
+    let view = viewOf(handle)
+    expect(undoDepth(view.state)).toBeGreaterThan(0)
+
+    // Identity transition to Document B through the port.
+    expect(port.replaceMarkdown('# Document B\n\nfresh content')).toEqual({ ok: true })
+
+    // The old document's history is gone: nothing to undo, and explicitly
+    // invoking undo must not resurrect Document A's content.
+    view = viewOf(handle)
+    expect(undoDepth(view.state)).toBe(0)
+    undo(view.state, view.dispatch)
+    expect(port.getMarkdown()).toContain('Document B')
+    expect(port.getMarkdown()).not.toContain('Document A')
+
+    // Undo still works normally for edits made AFTER the replacement.
+    handle.crepe.editor.action(replaceAll('# Document B\n\nedited after switch'))
+    view = viewOf(handle)
+    expect(undoDepth(view.state)).toBe(1)
+    undo(view.state, view.dispatch)
+    expect(port.getMarkdown()).toContain('fresh content')
+    expect(port.getMarkdown()).not.toContain('edited after switch')
   })
 
   it('getMode returns wysiwyg', () => {
