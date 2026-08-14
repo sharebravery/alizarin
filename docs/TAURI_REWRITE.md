@@ -1,100 +1,50 @@
-# Alizarin — Tauri Rewrite Baseline
+# Alizarin — Tauri Rewrite Constraints
 
-Status: **Binding for `rewrite/tauri`**
+Status: **Binding migration constraints for `rewrite/tauri`**
 
-Alizarin is being rebuilt on a clean Tauri 2 + Rust desktop core while preserving approved product behavior, design language, editor choices and safety invariants.
-
-The archived desktop implementation is reference material only. New code must not recreate temporary runtime-specific layers for compatibility.
+This file no longer duplicates the active architecture or lifecycle algorithms. Its job is only to prevent the rewrite from reintroducing temporary/legacy runtime patterns.
 
 ## Keep
 
-- approved product behavior and UX;
-- approved design tokens/themes/assets;
-- runtime-independent React/Vite UI where useful;
-- Crepe on top of Milkdown/ProseMirror as the WYSIWYG foundation;
-- `DocumentPort` as the only lifecycle-facing editor boundary;
-- one centralized `DocumentLifecycleController`;
-- dirty guard, single-active-document-per-window, canonical single-owner rule, conflict safety and Markdown fidelity requirements;
+- approved product behavior from `PRD.md`;
+- approved design language/assets;
+- React/Vite renderer where runtime-independent;
+- Crepe + Milkdown/ProseMirror as WYSIWYG foundation;
+- `DocumentPort` as lifecycle-facing editor boundary;
+- one `DocumentLifecycleController`;
+- canonical single-owner rule, dirty protection, external-conflict safety, Markdown fidelity, and Chinese IME requirements;
 - product-level regression scenarios.
-
-## Editor direction
-
-Alizarin is **Crepe-first, not Crepe-coupled**:
-
-- reuse Crepe's mature baseline editor interactions where they fit the approved product;
-- configure/skin Crepe with Alizarin design tokens rather than adopting stock Crepe product styling;
-- keep Crepe/Milkdown/ProseMirror imports inside the editor implementation;
-- application lifecycle and file code depend only on `DocumentPort`;
-- disable or replace an individual Crepe feature when it conflicts with Alizarin behavior;
-- Source Mode later uses a separate CodeMirror 6 adapter behind the same editor boundary.
-
-Crepe's optional CodeMirror feature is only fenced-code-block UI and is not Alizarin Source Mode.
 
 ## Replace
 
-- desktop runtime → Tauri 2;
+- archived Electron desktop runtime → Tauri 2;
 - privileged desktop/file logic → Rust;
-- preload/channel APIs → named Tauri commands behind `src/platform/`;
-- renderer path authority → Rust-issued `session_id`;
-- temporary runtime registries → one simple Rust document state model.
+- preload/channel APIs → typed `src/platform/` wrappers over named Tauri commands/events;
+- renderer path authority → Rust-issued `session_id` and Rust canonical path authority;
+- temporary runtime registries → the one approved Rust state model.
 
-## Final architecture target
+## Never reintroduce
 
-```text
-React UI
-   │
-   ▼
-DocumentLifecycleController
-   │
-   ▼
-DocumentPort
-├─ WYSIWYG adapter → Crepe → Milkdown / ProseMirror
-└─ Source adapter later → CodeMirror 6
-   │
-   ▼
-typed platform client
-   │
-   ▼
-Tauri commands
-   │
-   ▼
-Rust Core
-├─ Documents
-│  ├─ windows
-│  ├─ path_owners
-│  └─ pending_ops
-├─ PathLanes
-└─ Preferences
-   │
-   ▼
-Filesystem / dialogs / OS
-```
+- compatibility layers for the archived runtime;
+- generic JavaScript filesystem APIs;
+- renderer-selected writable path for Normal Save;
+- a second FileSession/path-owner/pending-reservation authority;
+- full Markdown mirrors in Zustand/React/Rust application state;
+- service/coordinator/event-bus layers that merely wrap the approved maps/controller;
+- application-wide direct Crepe/Milkdown/ProseMirror dependencies outside the editor layer;
+- plugin marketplace/arbitrary third-party JavaScript runtime for the baseline release.
 
-## Simplification rules
+## Binding documents
 
-- one window directly owns its active `FileSession`;
-- no separate global FileSession registry;
-- `FileSession` does not store an owner back-reference;
-- `path_owners` is the single reverse lookup from canonical path to window;
-- one `PendingDocumentOp` represents operation token + path reservation + identity candidate;
-- do not introduce separate reservation/candidate/token registries;
-- `PathLanes` only serialize same-path filesystem work; they do not own document state;
-- do not create coordinator/service classes that only wrap one of the approved maps;
-- no full Markdown in Zustand or React state;
-- no generic JavaScript filesystem bridge;
-- no renderer-selected writable path for normal Save;
-- no global lock across dialog/filesystem awaits;
-- no application-wide direct dependency on Crepe/Milkdown internals outside the editor layer.
+Read in this order before coding:
 
-## Active execution documents
+1. `PRD.md`
+2. `ARCHITECTURE.md`
+3. `DOCUMENT_LIFECYCLE.md`
+4. `FILE_SAFETY.md`
+5. `DESIGN_HANDOFF.md`
+6. `IMPLEMENTATION_PLAN.md`
 
-Read before coding:
+`STATE_AND_LIFECYCLE.md` is now only a compatibility index for older comments/references.
 
-1. `docs/PRD.md`
-2. `docs/ARCHITECTURE.md`
-3. `docs/STATE_AND_LIFECYCLE.md`
-4. `docs/DESIGN_HANDOFF.md`
-5. `docs/IMPLEMENTATION_PLAN.md`
-6. approved design assets
-
-Execute exactly one rewrite phase at a time. The execution agent may choose local file/function names, but must not change state ownership, lifecycle ordering, technology choices or phase scope without review.
+The execution agent may choose local file/function names, but must not change state ownership, lock ordering, lifecycle sequencing, technology choices, or phase scope without architecture review.
