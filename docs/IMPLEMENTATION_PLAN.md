@@ -9,7 +9,7 @@ Progress:
 - ✅ R2 — Milkdown/Crepe foundation experiment
 - ✅ R3 — Rust file kernel
 - ▶ R3.5 — Milkdown Kit + Alizarin editor UX
-- ⏸ R4 — Document lifecycle + FileSession (paused until R3.5 gate passes)
+- ⏸ R4 — Document lifecycle + FileSession (restart only after R3.5 gate passes)
 - ○ R5 — Markdown fidelity + conflict hardening
 - ○ R6 — Folder/sidebar + multi-window routing
 - ○ R7 — Source Mode + find/replace
@@ -121,13 +121,13 @@ Gate passed: deterministic independently-tested file primitives.
 
 Goal: replace the Crepe product layer with the final quiet-writing editor composition **before** production file lifecycle is wired to it.
 
-R3.5 uses the existing `r35-editor-kit` branch and has two gates.
+R3.5 uses the `r35-editor-kit` branch and has two gates.
 
 ### R3.5A — UX/design freeze
 
 No production editor rewrite yet.
 
-Freeze and review the actual interaction states in `DESIGN_HANDOFF.md`:
+Produce and review a new high-fidelity **Alizarin Prototype v6** covering the actual interaction states in `DESIGN_HANDOFF.md`:
 
 - empty/new document and immediate focus;
 - normal paragraph/headings;
@@ -154,13 +154,18 @@ Binding product decisions:
 - controls appear only for active context;
 - writing never requires workspace/mode/setup ceremony.
 
+R3.5A acceptance requires both:
+
+1. explicit visual/interaction approval of Prototype v6;
+2. a **Design Freeze documentation update** that makes v6 the sole current editor-interaction reference, demotes v5 to history/reference, and reconciles `DESIGN_HANDOFF.md`, design metadata, tokens and functional scope.
+
 R3.5A gate:
 
-> the editor interaction/design is explicitly accepted as quiet, useful and non-intrusive before the production editor implementation is rewritten.
+> Prototype v6 and its updated design contracts are explicitly accepted as quiet, useful and non-intrusive before production editor code is rewritten.
 
 ### R3.5B — Replace Crepe with Milkdown Kit
 
-After R3.5A acceptance, implement the frozen architecture.
+Only after the R3.5A Design Freeze commit, implement the frozen architecture.
 
 #### Package/runtime cleanup
 
@@ -188,9 +193,10 @@ Mount through official `@milkdown/react` integration.
 
 #### DocumentPort
 
-Replace `CrepeDocumentPort` with `MilkdownDocumentPort` while preserving the application contract:
+Replace `CrepeDocumentPort` with `MilkdownDocumentPort` while preserving/finalizing the application contract:
 
 - explicit `getMarkdown()` success/failure;
+- unavailable/destroyed editor never returns synthetic empty Markdown;
 - `replaceMarkdown()` through official Milkdown action with history flush semantics required by lifecycle identity changes;
 - real readonly behavior;
 - synchronous content-change observation;
@@ -228,21 +234,23 @@ Tests must continue to prove:
 
 R3.5B gate:
 
-> Crepe is absent from production runtime/dependencies; the running Milkdown Kit editor matches the accepted quiet-writing UX; `DocumentPort`, IME, history, replacement and smoke-fidelity behavior remain safe; no second document store exists.
+> Crepe is absent from production runtime/dependencies; the running Milkdown Kit editor matches the accepted v6 quiet-writing UX; `DocumentPort`, IME, history, replacement and smoke-fidelity behavior remain safe; no second document store exists.
 
-Only after this gate passes may R4 resume.
+Only after this gate passes and R3.5 is merged into `rewrite/tauri` may R4 restart.
 
 ## 7. R4 — Document lifecycle + FileSession ⏸
 
 Goal: connect the final `DocumentPort` implementation to Rust file/session authority with safe New/Open/Save/Save As/Close and working external-conflict protection.
 
-R4 is paused until R3.5 is merged into `rewrite/tauri`.
+The interrupted pre-R3.5 R4 implementation attempt is **discarded**, not resumed or cherry-picked as a partial implementation. GitHub currently has no R4 PR/branch to preserve. Any unpushed local R4 work should be treated as disposable reference only.
+
+R4 itself remains a required phase and restarts from the clean post-R3.5 `rewrite/tauri` baseline.
 
 All lifecycle/file algorithms remain binding in `DOCUMENT_LIFECYCLE.md` and `FILE_SAFETY.md`. The editor rewrite does not redesign them.
 
 R4 scope remains:
 
-- explicit editor read failure contract;
+- consume the finalized explicit `DocumentPort` read-failure contract from R3.5;
 - field-level AppState lock topology;
 - Documents/WindowState/FileSession/PendingDocumentOp;
 - renderer write + identity lanes;
