@@ -1,14 +1,15 @@
 # Alizarin — Implementation Plan
 
-Status: **R4 — Document lifecycle + FileSession is current**
+Status: **R3.5 — Milkdown Kit editor UX recomposition is current**
 
 Progress:
 
 - ✅ R0 — Clean Tauri foundation
 - ✅ R1 — Window + command boundary
-- ✅ R2 — Crepe editor foundation
+- ✅ R2 — Milkdown/Crepe foundation experiment
 - ✅ R3 — Rust file kernel
-- ▶ R4 — Document lifecycle + FileSession
+- ▶ R3.5 — Milkdown Kit + Alizarin editor UX
+- ⏸ R4 — Document lifecycle + FileSession (paused until R3.5 gate passes)
 - ○ R5 — Markdown fidelity + conflict hardening
 - ○ R6 — Folder/sidebar + multi-window routing
 - ○ R7 — Source Mode + find/replace
@@ -29,14 +30,15 @@ Execution rules:
 
 - one phase at a time;
 - binding algorithms live in the architecture contracts above, not in this plan;
-- execution AI implements the frozen design and does not redesign state ownership, lock order, lifecycle ordering, APIs, or phase boundaries;
+- execution AI implements the frozen design and does not redesign state ownership, editor architecture, lock order, lifecycle ordering, APIs, or phase boundaries;
 - if an actual framework/API constraint conflicts with a binding contract, report the concrete conflict instead of inventing an alternate architecture;
 - do not pre-implement later phases;
 - no full Markdown in Zustand/React mirror state or Rust application state;
 - no generic renderer filesystem bridge;
 - no second FileSession/reservation/candidate registry;
 - no extra coordinator/service/event-bus layer around the approved model;
-- Crepe/Milkdown/ProseMirror remain behind `DocumentPort`;
+- Milkdown/ProseMirror/CodeMirror internals remain behind the editor layer / `DocumentPort` boundary;
+- do not reintroduce `@milkdown/crepe` as the production editor UI;
 - every phase ends with automated tests and a short handoff.
 
 Testing stack:
@@ -71,22 +73,27 @@ Completed:
 
 Gate passed: privileged command/window boundary works without trusting renderer-supplied owner identity.
 
-## 4. R2 — Crepe editor foundation ✅
+## 4. R2 — Milkdown/Crepe foundation experiment ✅
 
-Completed:
+R2 used Crepe as a fast integration vehicle. The useful results remain binding:
 
-- centralized Crepe construction/configuration;
-- approved feature policy/theme bridge;
-- `DocumentPort` WYSIWYG adapter;
-- programmatic replacement suppression;
-- `replaceAll(..., true)` identity-safe history reset;
-- real user-edit observation;
-- semantic round-trip smoke corpus;
-- Chinese IME manually accepted.
+- Milkdown/ProseMirror works in the Tauri/React runtime;
+- one WYSIWYG editor authority per window;
+- `DocumentPort` boundary established;
+- programmatic full replacement can suppress user-edit notification;
+- `replaceAll(..., true)` prevents undo history from crossing document identities;
+- synchronous document-change observation works;
+- semantic round-trip smoke corpus exists;
+- Chinese IME was manually accepted.
 
-R4 must update the adapter contract so `getMarkdown()` returns explicit success/failure instead of silently returning empty text when unavailable.
+Superseded by R3.5:
 
-Gate passed: one WYSIWYG authority behind `DocumentPort`, no second Markdown store.
+- Crepe as product UI layer;
+- Crepe feature policy;
+- Crepe toolbar/block/link/table visual behavior;
+- Crepe theme bridge as the editor styling strategy.
+
+R2 remains historical evidence, not the active editor architecture.
 
 ## 5. R3 — Rust file kernel ✅
 
@@ -100,148 +107,168 @@ Completed under `src-tauri/src/files/`:
 - `PathLanes` same-path serialization;
 - typed pure file-kernel errors.
 
-R4 handoff rules:
+R4 handoff rules remain unchanged:
 
 - Open baseline is exactly `read_markdown().snapshot`;
 - Open does not re-read a second baseline;
-- `DiskSnapshot::from_path()` is the current-disk observation used by Normal Save conflict comparison;
-- R4 adds explicit `materially_matches()` semantics so mtime-only changes do not create false conflicts;
-- post-write baseline derives material fields from the exact encoded bytes Alizarin wrote.
+- `DiskSnapshot::from_path()` is current-disk observation for Save conflict comparison;
+- R4 adds explicit `materially_matches()` semantics;
+- post-write baseline derives material fields from exact encoded bytes Alizarin wrote.
 
 Gate passed: deterministic independently-tested file primitives.
 
-## 6. R4 — Document lifecycle + FileSession ▶
+## 6. R3.5 — Milkdown Kit + Alizarin editor UX ▶
 
-Goal: connect `DocumentPort` to Rust file/session authority with safe New/Open/Save/Save As/Close and working external-conflict protection.
+Goal: replace the Crepe product layer with the final quiet-writing editor composition **before** production file lifecycle is wired to it.
 
-All algorithms are binding in `DOCUMENT_LIFECYCLE.md` and `FILE_SAFETY.md`.
+R3.5 uses the existing `r35-editor-kit` branch and has two gates.
 
-### R4.1 — State/contract foundations
+### R3.5A — UX/design freeze
 
-Implement:
+No production editor rewrite yet.
 
-- R2 `DocumentPort.getMarkdown()` → explicit `EditorReadResult` failure contract;
-- field-level `AppState` lock topology from `ARCHITECTURE.md` / `FILE_SAFETY.md`;
-- `Documents`, `WindowState`, `FileSession`, `PendingFileCandidate`, `PendingDocumentOp`;
-- main/dynamic window registration and window-local destruction cleanup;
-- typed lifecycle command results/errors at Rust and `src/platform/` boundaries.
+Freeze and review the actual interaction states in `DESIGN_HANDOFF.md`:
 
-Do not add folder/settings implementation beyond minimal state placeholders required by the approved shape.
+- empty/new document and immediate focus;
+- normal paragraph/headings;
+- selection toolbar;
+- links;
+- lists/task lists;
+- tables;
+- fenced code;
+- blockquotes;
+- images;
+- keyboard behavior;
+- Chinese IME;
+- undo/redo;
+- paste;
+- narrow/normal window behavior.
 
-### R4.2 — Pending ops and ownership
+Binding product decisions:
 
-Implement only R4 kinds:
+- quiet Typora-like surface;
+- no permanent rich-text toolbar;
+- no default block handle;
+- no persistent block `+` button;
+- no slash-command palette in the baseline;
+- controls appear only for active context;
+- writing never requires workspace/mode/setup ceremony.
 
-- `Open`
-- `SaveAs`
+R3.5A gate:
 
-Implement the exact Reserved/Prepared/Written transitions, epoch validation, active-owner lookup, pending-target reservation, idempotent own-op cleanup, and foreign-op protection from `DOCUMENT_LIFECYCLE.md`.
+> the editor interaction/design is explicitly accepted as quiet, useful and non-intrusive before the production editor implementation is rewritten.
 
-### R4.3 — Renderer controller and lanes
+### R3.5B — Replace Crepe with Milkdown Kit
 
-Implement one `DocumentLifecycleController` with:
+After R3.5A acceptance, implement the frozen architecture.
 
-- one write lane;
-- one identity lane;
-- one `identityActive` admission flag;
-- private non-reentrant Save/Save As cores;
-- lane-tail recovery so a failed operation never poisons later queued work;
-- `onUserEdit()` → dirty/editRevision only;
-- `recovery-error` fail-closed state.
+#### Package/runtime cleanup
 
-### R4.4 — Normal Save + conflict
+- keep `@milkdown/react`;
+- keep `@milkdown/kit`;
+- remove `@milkdown/crepe` dependency;
+- remove Crepe runtime imports, feature config, theme imports/bridges, Crepe-specific tests and DOM assumptions;
+- do not add duplicate low-level Milkdown/ProseMirror packages already re-exported by `@milkdown/kit` unless a concrete official API requires it and architecture review approves it.
 
-Implement exactly the Save and lock order in `FILE_SAFETY.md`:
+#### Editor construction
 
-- Rust-issued session identity only;
-- explicit `DiskSnapshot::materially_matches()`;
-- current-disk vs latest Rust baseline inside canonical PathLane;
-- conflict → no write;
-- envelope encoding + atomic write;
-- refreshed baseline from exact encoded bytes;
-- overlapping Save correctness;
-- dirty clears only if captured renderer identity/revision is still current.
+Create one centralized official Milkdown construction path:
 
-### R4.5 — Open two-phase identity
+```text
+Editor.make()
++ CommonMark
++ GFM
++ history
++ clipboard
++ first-party synchronous user-edit observer
++ only approved contextual plugins/components
+```
 
-Implement:
+Mount through official `@milkdown/react` integration.
 
-- official native dialog from privileged Rust path;
-- owner/reservation checks;
-- exact single-read candidate baseline;
-- prepare → renderer replace → Rust commit/abort;
-- renderer descriptor changes only after commit;
-- rollback on commit failure;
-- rollback failure → read-only `recovery-error` instead of unlocking mismatched editor/Rust identity.
+#### DocumentPort
 
-### R4.6 — Save As / New / dirty guard / guarded Close
+Replace `CrepeDocumentPort` with `MilkdownDocumentPort` while preserving the application contract:
 
-Implement the binding contracts:
+- explicit `getMarkdown()` success/failure;
+- `replaceMarkdown()` through official Milkdown action with history flush semantics required by lifecycle identity changes;
+- real readonly behavior;
+- synchronous content-change observation;
+- no Markdown mirror state;
+- deterministic cleanup.
 
-- Save As writes target before attaching new identity;
-- current canonical target reuses Normal Save;
-- active document envelope inheritance / Untitled default envelope;
-- write-success/commit-failure keeps the written copy and old active session;
-- New has no pending op;
-- Discard does not clear dirty before the new identity actually commits;
-- Untitled dirty-guard Save uses private Save As core;
-- Rust intercepts registered editor `CloseRequested`, prevents immediate close, signals controller guard, and force-destroys exact caller only after guard success;
-- `Destroyed` performs authoritative Rust cleanup.
+#### Alizarin editor UI
 
-Application-wide quit remains R8.
+Implement only approved contextual interaction:
 
-### R4.7 — Acceptance
+- custom React selection toolbar positioned by Milkdown tooltip provider;
+- contextual link editing using official Milkdown primitives where appropriate;
+- task-list interaction using headless list component only if needed;
+- table mechanics using headless table component only if needed;
+- Alizarin CSS/tokens for all visible UI;
+- simple fenced code styling without adding the CodeMirror-powered code-block component;
+- standard Markdown image rendering; no upload UI.
 
-Automated tests must include at least:
+Do not implement slash/block providers merely because Milkdown exposes them.
 
-- unavailable editor read cannot become empty-file Save;
-- lane failure does not poison later work;
-- window registration/failed creation/destruction cleanup;
-- New/Open/Save/Save As success/cancel/failure;
-- Untitled Save routes to Save As;
-- Save As current path reuses Normal Save;
-- dirty guard Save/Discard/Cancel;
-- Discard then canceled dialog preserves original dirty state;
-- no dirty-guard self-deadlock;
-- public Save blocked during identity transition;
-- pre-existing Save drains before identity transition;
-- overlapping Saves use latest Rust baseline;
-- mtime-only change does not conflict;
-- external raw-byte change conflicts and is not overwritten;
-- Open baseline equals exact read candidate;
-- duplicate owner / duplicate pending target;
-- stale/foreign op protection;
-- rollback recovery and rollback-failure fail-closed behavior;
-- guarded Close cannot bypass dirty guard;
-- same-path PathLane serialization and binding lock order;
-- no second state registry.
+#### Preserve R2 behavioral evidence
 
-R4 gate:
+Tests must continue to prove:
+
+- IME composition;
+- typing/paste;
+- selection;
+- undo/redo;
+- programmatic replacement/history isolation;
+- real user edit vs selection-only update;
+- readonly;
+- independent editor windows;
+- semantic round-trip smoke corpus;
+- destroyed/unavailable editor fails explicitly.
+
+R3.5B gate:
+
+> Crepe is absent from production runtime/dependencies; the running Milkdown Kit editor matches the accepted quiet-writing UX; `DocumentPort`, IME, history, replacement and smoke-fidelity behavior remain safe; no second document store exists.
+
+Only after this gate passes may R4 resume.
+
+## 7. R4 — Document lifecycle + FileSession ⏸
+
+Goal: connect the final `DocumentPort` implementation to Rust file/session authority with safe New/Open/Save/Save As/Close and working external-conflict protection.
+
+R4 is paused until R3.5 is merged into `rewrite/tauri`.
+
+All lifecycle/file algorithms remain binding in `DOCUMENT_LIFECYCLE.md` and `FILE_SAFETY.md`. The editor rewrite does not redesign them.
+
+R4 scope remains:
+
+- explicit editor read failure contract;
+- field-level AppState lock topology;
+- Documents/WindowState/FileSession/PendingDocumentOp;
+- renderer write + identity lanes;
+- Normal Save baseline conflict;
+- Open two-phase identity;
+- Save As;
+- New;
+- dirty guard;
+- guarded Close;
+- fail-closed recovery.
+
+R4 gate remains:
 
 > Renderer/editor identity and Rust FileSession identity agree after every success/failure/cancel/stale path; Normal Save cannot silently overwrite material external changes; editor unavailability or failed identity rollback fails closed rather than writing ambiguous content.
 
-## 7. R5 — Markdown fidelity + conflict hardening
+## 8. R5 — Markdown fidelity + conflict hardening
 
 Goal: prove production WYSIWYG parse/serialize safety and aggressively exercise the R4 conflict path.
 
-Before implementation, freeze a dedicated fidelity-classifier contract. The intended direction is:
-
-```text
-prepared source Markdown
-→ temporary in-operation source copy
-→ load into active editor representation
-→ serialize through production DocumentPort
-→ classify safe canonicalization vs semantic loss
-→ unsafe writable WYSIWYG identity is blocked
-```
-
-The temporary comparison source is operation-local and does not become a second document store.
+Before implementation, freeze a dedicated fidelity-classifier contract using the final Milkdown Kit production path.
 
 Tasks:
 
 - 20+ realistic production fixtures;
 - Chinese/mixed language, code, lists/tasks, tables, links/images;
-- frontmatter/raw HTML and other unsupported-loss classification;
+- frontmatter/raw HTML and unsupported-loss classification;
 - BOM/EOL/final-newline integration;
 - external edit/delete/replacement/raw-byte-only conflict hardening;
 - no force-overwrite baseline shortcut;
@@ -249,14 +276,9 @@ Tasks:
 
 Gate: no supported fixture silently loses semantic content and no realistic external material change is silently overwritten.
 
-## 8. R6 — Folder/sidebar + multi-window routing
+## 9. R6 — Folder/sidebar + multi-window routing
 
-Before implementation, freeze `FolderContext` exact semantics. Expected minimal shape:
-
-```text
-canonical_root
-+ kind: Explicit | Implicit
-```
+Before implementation, freeze `FolderContext` exact semantics.
 
 Tasks:
 
@@ -269,9 +291,9 @@ Tasks:
 
 Gate: folder navigation introduces no second lifecycle or path authority.
 
-## 9. R7 — Source Mode + find/replace
+## 10. R7 — Source Mode + find/replace
 
-Before implementation, freeze the exact mode-switch handoff/rollback contract.
+Before implementation, freeze exact mode-switch handoff/rollback.
 
 Core invariant:
 
@@ -288,7 +310,7 @@ Tasks:
 
 Gate: mode switching never creates two logical documents or silent content loss.
 
-## 10. R8 — Settings/themes/export/OS integration/packaging
+## 11. R8 — Settings/themes/export/OS integration/packaging
 
 Before implementation, freeze:
 
@@ -309,7 +331,7 @@ Tasks:
 - updater only after packaging is stable;
 - platform release checks.
 
-## 11. Release gate
+## 12. Release gate
 
 Before release:
 
@@ -319,6 +341,7 @@ Before release:
 - production Markdown fixture/fidelity tests pass;
 - conflict and multi-window ownership tests pass;
 - manual Chinese IME checks pass on target platforms;
+- no `@milkdown/crepe` production dependency;
 - no generic renderer filesystem capability;
 - no known silent data-loss path;
 - no redundant document/session/path authority;
