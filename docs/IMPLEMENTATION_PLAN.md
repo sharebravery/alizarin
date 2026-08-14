@@ -21,6 +21,8 @@ Execution rules:
 - Crepe/Milkdown/ProseMirror stay behind `DocumentPort`;
 - prefer configuring/reusing mature Crepe features over rebuilding equivalent editor UI;
 - replace a Crepe feature only when it conflicts with an approved Alizarin behavior;
+- centralize Crepe construction/features/theme bridge/custom Milkdown extensions in the editor layer;
+- do not build a plugin manager/extension platform for the baseline release;
 - do not add extra coordinator/service abstractions beyond the approved state model;
 - every phase ends with tests and a short handoff.
 
@@ -75,7 +77,17 @@ Crepe is the baseline WYSIWYG product layer. Milkdown/ProseMirror remains undern
 
 Create one editor instance per Alizarin window and destroy it cleanly on unmount.
 
-### R2.2 Configure Crepe deliberately
+### R2.2 Centralize Crepe construction and feature policy
+
+Create one editor construction/config path under `src/editor/` for:
+
+- Crepe creation;
+- enabled/disabled features;
+- `featureConfigs`;
+- Alizarin theme bridging;
+- future first-party Milkdown plugins.
+
+React components may mount/use the resulting editor adapter but must not create or configure independent Crepe instances ad hoc.
 
 R2 baseline feature policy:
 
@@ -92,11 +104,23 @@ R2 baseline feature policy:
 - CodeMirror: disabled in R2; Crepe's code-block CodeMirror feature is not Source Mode
 - ImageBlock upload UI: disabled until local asset/path behavior is designed; standard Markdown image parse/render support remains required
 
-Use Alizarin design tokens/CSS. Crepe supplies interaction primitives, not the final visual identity.
-
 Keep the selection toolbar restrained to the approved high-frequency actions and style it to the design handoff.
 
-### R2.3 Implement the WYSIWYG DocumentPort adapter
+### R2.3 Establish the editor theme bridge
+
+The existing Alizarin semantic CSS variables are the theme authority.
+
+Create a small theme/style bridge so Crepe/editor components consume Alizarin semantics such as:
+
+- paper/background surfaces;
+- ink/text hierarchy;
+- accent/selection states;
+- code surfaces;
+- UI/editor/mono fonts.
+
+Do not fork Crepe styles per theme and do not hard-code Pure colors into editor components. R2 only establishes theme-neutral editor styling and the bridge. Full Pure / Paper / Dark / Pompon switching, preferences and persistence remain in R8.
+
+### R2.4 Implement the WYSIWYG DocumentPort adapter
 
 Use the binding interface from `STATE_AND_LIFECYCLE.md`:
 
@@ -119,7 +143,7 @@ Behavior:
 - `onUserEdit()` fires only for actual user content changes, not focus/selection-only activity;
 - lifecycle callers never import Crepe/Milkdown/ProseMirror directly.
 
-### R2.4 Programmatic replacement and dirty preparation
+### R2.5 Programmatic replacement and dirty preparation
 
 Use Crepe/Milkdown content-update notifications to prepare the later dirty/revision lifecycle.
 
@@ -133,7 +157,7 @@ suppression on
 
 Failure must never leave suppression stuck. Do not store the current Markdown in React state or Zustand just to detect changes.
 
-### R2.5 Editing behavior and styling
+### R2.6 Editing behavior, styling and round-trip smoke corpus
 
 Validate the PRD WYSIWYG baseline:
 
@@ -152,10 +176,33 @@ Validate the PRD WYSIWYG baseline:
 
 Style the actual editor states against the approved design handoff, including Chinese/English mixed text. Do not add a permanent rich-text toolbar.
 
-### R2.6 R2 tests
+Before real file lifecycle work, add a **small R2 semantic round-trip smoke corpus** using the actual production Crepe/Milkdown path. It is intentionally smaller than R5 and should cover at least:
+
+- paragraph + headings;
+- bold / italic / strikethrough;
+- ordered/unordered/task lists;
+- fenced code + inline code;
+- link + Markdown image syntax;
+- table;
+- blockquote + horizontal rule;
+- mixed Chinese/English Markdown.
+
+For each smoke fixture, exercise the real editor parse/serialize path:
+
+```text
+Markdown
+→ Crepe/Milkdown load/replace
+→ DocumentPort.getMarkdown()
+→ semantic-equivalence assertion
+```
+
+R2 does not need byte-for-byte preservation, BOM/CRLF/frontmatter/raw-HTML classification or external-conflict testing. Those remain in R5.
+
+### R2.7 R2 tests
 
 Vitest must cover at least:
 
+- centralized editor config/factory can create the approved R2 feature set without parallel configuration paths;
 - editor adapter ready/unavailable/destroyed behavior;
 - `getMarkdown()`;
 - `replaceMarkdown()`;
@@ -165,7 +212,8 @@ Vitest must cover at least:
 - selection/focus-only changes do not emit user-edit;
 - `setEditable(false/true)`;
 - `getMode() === 'wysiwyg'`;
-- instance/subscription cleanup.
+- instance/subscription cleanup;
+- R2 semantic round-trip smoke fixtures.
 
 Desktop E2E must cover at least:
 
@@ -185,7 +233,7 @@ Manual acceptance:
 - selection replacement;
 - undo/redo around composition.
 
-Gate: Crepe/Milkdown/ProseMirror is a stable WYSIWYG authority behind `DocumentPort`, with deterministic replacement/edit-lock/change-notification behavior and no second Markdown store.
+Gate: Crepe/Milkdown/ProseMirror is a stable WYSIWYG authority behind `DocumentPort`, editor configuration has one controlled extension/theme seam, the small production round-trip corpus is semantically safe, and no second Markdown store exists.
 
 ## Phase R3 — Rust file kernel
 
@@ -235,21 +283,54 @@ AppState
 └─ Preferences
 ```
 
-Tasks:
+R4 remains one phase/PR, but implementation should proceed in this internal order.
 
+### R4.1 Rust document state and ownership
+
+- add `Documents`, `WindowState`, `FileSession` and the approved `AppState` shape;
 - `WindowState` directly owns `active: Option<FileSession>` and folder context;
-- normal Save uses `session_id + markdown`, never renderer path;
-- global single-owner rule through `path_owners`;
-- one `PendingDocumentOp` model for Open/Save As/sidebar/OS identity operations;
-- document epoch stale-result protection;
-- native Open/Save dialogs in privileged flow;
-- centralized renderer `DocumentLifecycleController`;
-- renderer write lane + identity lane;
+- add `path_owners` as the only canonical-path → owner reverse lookup;
+- establish window registration/cleanup needed by document state;
+- keep state commits short and never add a second FileSession registry.
+
+### R4.2 Pending operations and stale-result protection
+
+- add one `PendingDocumentOp` model for Open/Save As/sidebar/OS identity operations;
+- add document epoch stale-result protection;
+- validate caller window + epoch + op id + kind + phase on every commit/abort;
+- keep pending-op cleanup idempotent.
+
+### R4.3 Renderer lifecycle controller and edit tracking
+
+- add one centralized `DocumentLifecycleController`;
+- add renderer write lane + identity lane;
 - connect `DocumentPort.onUserEdit()` to dirty/editRevision state;
-- Save / Discard / Cancel dirty guard;
-- two-phase Open: prepare → `DocumentPort.replaceMarkdown()` → Rust commit/abort;
-- New/Open editor locking through `DocumentPort.setEditable()`;
-- Save As commits a new FileSession only after write success and validation.
+- preserve the rule that full Markdown stays inside the active editor engine.
+
+### R4.4 Normal Save
+
+- normal Save uses `session_id + markdown`, never a renderer-selected writable path;
+- Save uses the renderer write lane;
+- Rust resolves the active session from caller window + session id;
+- overlapping Saves preserve revision semantics;
+- Save success clears dirty only when no newer edit revision exists.
+
+### R4.5 New + Open two-phase identity flow
+
+- native Open dialog/read happens in privileged flow;
+- Open uses prepare → `DocumentPort.replaceMarkdown()` → Rust commit/abort;
+- New and Open use `DocumentPort.setEditable()` to lock actual input during dangerous identity windows;
+- replacement/commit failure restores the previous editor document/state deterministically;
+- duplicate canonical owner focuses/rejects the competing writer according to the approved rule.
+
+### R4.6 Save As + dirty guard + close behavior
+
+- Save As writes first and attaches the new FileSession only after successful write + revalidation;
+- Save / Discard / Cancel dirty guard protects New/Open/Switch/close;
+- window close cleans its ownership/pending state without mutating unrelated windows;
+- canceled/failed operations leave the prior document/session intact.
+
+### R4.7 Lifecycle/concurrency acceptance
 
 Required tests:
 
@@ -263,7 +344,7 @@ Required tests:
 - rollback/edit-lock restoration;
 - no second FileSession registry exists.
 
-Gate: renderer and Rust agree on document identity after every success/failure/cancel/stale path.
+Gate: renderer and Rust agree on document identity after every success/failure/cancel/stale path, and each R4 sub-step reuses the same state/lifecycle model rather than creating parallel flows.
 
 ## Phase R5 — Crepe/Milkdown Markdown fidelity + external conflict gate
 
@@ -272,7 +353,7 @@ Goal: prove the real production WYSIWYG pipeline cannot silently damage Markdown
 Tasks:
 
 - test the actual Crepe/Milkdown/ProseMirror parse/serialize boundary used by `DocumentPort`, not a parallel test-only parser;
-- build 20+ realistic fixtures: Chinese/mixed language, code, lists, tasks, tables, links/images, LF/CRLF, BOM/final newline, frontmatter/raw HTML loss detection;
+- expand the R2 smoke corpus into 20+ realistic fixtures: Chinese/mixed language, code, lists, tasks, tables, links/images, LF/CRLF, BOM/final newline, frontmatter/raw HTML loss detection;
 - classify safe canonicalization vs semantic loss;
 - verify disabled Crepe UI features do not accidentally remove required parse/serialize support;
 - block destructive WYSIWYG Save for unsupported lossy constructs instead of pretending they round-trip safely;
@@ -331,8 +412,8 @@ Gate: mode switching never creates two logical documents, two active editor auth
 Tasks:
 
 - one app-level preferences authority;
-- Pure / Paper / Dark / Pompon themes;
-- theme Crepe components through Alizarin semantic tokens rather than stock Crepe visual identity;
+- Pure / Paper / Dark / Pompon themes using the semantic-token + Crepe theme bridge established in R2;
+- theme preference, switching and persistence;
 - font size, optional word count, sidebar persistence;
 - HTML export and reliable PDF/print flow;
 - `.md` / `.markdown` association metadata;
