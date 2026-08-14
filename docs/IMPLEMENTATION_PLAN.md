@@ -1,12 +1,13 @@
 # Alizarin — Implementation Plan
 
-Status: **R2 — Crepe editor foundation is current**
+Status: **R3 — Rust file kernel is current**
 
 Progress:
 
 - ✅ R0 — Clean Tauri foundation
 - ✅ R1 — Window + command boundary
-- ▶ R2 — Crepe editor foundation (current)
+- ✅ R2 — Crepe editor foundation
+- ▶ R3 — Rust file kernel (current)
 
 Before each phase read: `TAURI_REWRITE.md`, `PRD.md`, `ARCHITECTURE.md`, `STATE_AND_LIFECYCLE.md`, design handoff, then this file.
 
@@ -61,7 +62,7 @@ Completed baseline:
 - minimal capability shared by `main` and `editor-*`;
 - multi-window E2E coverage.
 
-## Phase R2 — Crepe editor foundation
+## Phase R2 — Crepe editor foundation ✅
 
 Goal: establish the production WYSIWYG editor boundary before connecting real files.
 
@@ -266,6 +267,37 @@ Required tests:
 - different paths can proceed independently.
 
 Gate: file primitives are deterministic and independently testable.
+
+Completed baseline:
+
+- `src-tauri/src/files/` holds the file kernel: `canonical.rs`, `error.rs`,
+  `envelope.rs`, `snapshot.rs`, `read.rs`, `write.rs`, `lanes.rs`; no new
+  Tauri commands, capabilities or renderer code were added;
+- canonical path helpers for existing files and for not-yet-existing write
+  targets (parent canonicalized + basename appended);
+- `DiskSnapshot` from raw bytes: exists / size / modified / hex SHA-256
+  raw-byte fingerprint; missing files snapshot as `exists: false`;
+  `from_metadata_and_raw` builds a snapshot from one open file handle
+  (metadata + raw bytes of the same `File` object) so the read path and its
+  baseline always describe the same inode;
+- `TextEnvelope` BOM / LF vs CRLF / final-newline detection, decoding
+  (BOM strip + CRLF→LF) and encoding with the envelope authoritative over
+  the terminal newline: `final_newline=false` output never ends with a
+  newline, `final_newline=true` guarantees one; uniform-line-ending files
+  round-trip byte-for-byte (`detect(bytes).encode(decode(bytes)) == bytes`),
+  mixed line endings normalize to the detected ending by documented policy;
+- raw Markdown read helper returning raw bytes + envelope + logical text +
+  the `DiskSnapshot` derived from the same open handle; non-UTF-8 is a typed
+  `NotUtf8` error;
+- atomic write: same-directory unique temp file (`create_new`), write +
+  fsync, POSIX mode preservation on Unix, atomic rename, temp cleanup on
+  every failure path;
+- `PathLanes` keyed by canonical path: same path serializes, different paths
+  proceed independently; lanes are never removed from the map so concurrent
+  acquirers can never split one path into two lanes;
+- typed `FileError` (NotFound / NotUtf8 / ReadFailed / WriteFailed /
+  InvalidTarget); lifecycle outcomes (conflict, superseded, busy, ...)
+  remain R4/R5 concerns.
 
 ## Phase R4 — Document lifecycle + FileSession
 

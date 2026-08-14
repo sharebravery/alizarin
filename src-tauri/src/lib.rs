@@ -5,14 +5,19 @@
 //   - `AppState` allocates unique editor window labels (`editor-1`, ...);
 //   - `new_window` builds a new editor `WebviewWindow` from Rust;
 //   - `identity` derives the caller from the invoking `WebviewWindow`.
-// File lifecycle, FileSession, PathLanes, preferences and dialogs all arrive in
-// later phases (ARCHITECTURE.md, STATE_AND_LIFECYCLE.md, IMPLEMENTATION_PLAN.md).
+// Phase R3 adds the pure filesystem primitives under `files/`: canonical
+// paths, `DiskSnapshot`, `TextEnvelope`, raw Markdown reads, atomic writes
+// and `PathLanes` serialization. These primitives carry no document
+// lifecycle semantics; `FileSession`, dirty guard, `PendingDocumentOp` and
+// the Open/Save/Save As lifecycle arrive in R4
+// (ARCHITECTURE.md, STATE_AND_LIFECYCLE.md, IMPLEMENTATION_PLAN.md).
 //
-// Do not add a generic filesystem bridge, a command dispatcher, or coordinator
-// services here.
+// Do not add a generic filesystem bridge, a command dispatcher, or
+// coordinator services here.
 
 mod commands;
 mod error;
+pub mod files;
 mod state;
 
 use serde::Serialize;
