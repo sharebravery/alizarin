@@ -131,7 +131,7 @@ DocumentLifecycleController
 There are only three important application authorities:
 
 1. editor state → active editor engine (ProseMirror via Crepe/Milkdown in WYSIWYG; CodeMirror in Source Mode later);
-2. renderer lifecycle/presentation → DocumentLifecycleController + Zustand;
+2. renderer lifecycle/presentation → `DocumentLifecycleController` + Zustand;
 3. filesystem/session correctness → Rust.
 
 Do not create extra sources of truth.
@@ -188,6 +188,8 @@ Rules:
 - do not expose generic filesystem APIs to the renderer;
 - privileged commands derive the caller from Tauri `WebviewWindow` context;
 - renderer-provided window labels never override caller identity;
+- renderer never supplies an arbitrary writable path for normal Save;
+- Rust command failures remain typed discriminated outcomes at the platform boundary;
 - capabilities/permissions are defense-in-depth, not a substitute for Rust ownership checks.
 
 ## 5. Rust state model
@@ -219,22 +221,12 @@ struct FileSession {
     baseline: DiskSnapshot,
     envelope: TextEnvelope,
 }
-```
 
-Important simplification:
+struct PendingFileCandidate {
+    baseline: DiskSnapshot,
+    envelope: TextEnvelope,
+}
 
-- a window directly owns its active `FileSession`;
-- there is no second global FileSession registry;
-- `FileSession` does not store an owner window back-reference;
-- global `path_owners` answers which window owns a canonical path.
-
-This removes bidirectional state that could drift out of sync.
-
-## 6. PendingDocumentOp
-
-Use one concept for pending identity-changing filesystem work:
-
-```rust
 struct PendingDocumentOp {
     id: Uuid,
     window: WindowLabel,
@@ -242,31 +234,74 @@ struct PendingDocumentOp {
     kind: DocumentOpKind,
     phase: DocumentOpPhase,
     canonical_path: PathBuf,
+    candidate: Option<PendingFileCandidate>,
 }
 ```
 
-Kinds may include `Open`, `SaveAs`, `SidebarOpen`, `OsOpen`.
+Important simplification:
+
+- a window directly owns its active `FileSession`;
+- there is no second global FileSession registry;
+- `FileSession` does not store an owner window back-reference;
+- global `path_owners` answers which window owns a canonical path;
+- pending candidate file facts stay in the one `PendingDocumentOp`; there is no second candidate/session registry;
+- Markdown is never stored in `Documents`, `WindowState`, `FileSession` or `PendingDocumentOp`.
+
+This removes bidirectional state that could drift out of sync.
+
+## 6. PendingDocumentOp
 
 `PendingDocumentOp` is simultaneously:
 
 - the operation token;
-- the path reservation;
-- the candidate identity-transition record.
+- the pending canonical-path reservation;
+- the Rust-owned candidate identity record.
 
-Do not introduce separate reservation/candidate/token registries for the same operation.
+R4 uses only `Open` and `SaveAs`. Later Sidebar/OS open work extends the same enum/model instead of adding a second lifecycle.
 
-Only the exact op id, expected caller, epoch, kind and phase may advance/commit/abort that operation.
+R4 phases are deliberately small:
+
+```text
+Open:   Reserved → Prepared → commit/remove
+                    ↘ abort/remove
+
+SaveAs: Reserved → Written  → commit/remove
+                    ↘ abort/remove
+```
+
+Terminal states are represented by removing the op, not by retaining committed/aborted entries.
+
+`candidate` is `None` while merely reserved. It becomes `Some(PendingFileCandidate)` only when the candidate identity is materialized:
+
+- Open `Prepared`: candidate uses the exact `TextEnvelope` + `DiskSnapshot` returned by the same `read_markdown()` call whose Markdown is sent to the renderer;
+- Save As `Written`: candidate uses the chosen envelope + baseline for the exact bytes that were written.
+
+Do not call `DiskSnapshot::from_path()` after Open read to rebuild the Open candidate baseline.
+
+Only the exact op id, expected caller, epoch, kind and phase may advance or commit that operation. A foreign caller never mutates another window's op. Abort cleanup is idempotent for the caller's own op.
 
 ## 7. Locking and concurrency
 
-- never hold a global state lock across native dialog or filesystem `await` points;
-- read/validate minimal state, release the guard, perform async work, then reacquire and revalidate before commit;
+The binding lock order is:
+
+- never hold `Documents` while waiting for a `PathLane`;
+- never hold `Documents` across native dialog or filesystem I/O;
+- if both a canonical PathLane lock and Documents lock are held at once, acquire **PathLane first, then Documents**;
+- it is valid to read Documents first only to obtain/validate a path, release Documents, acquire that PathLane, then re-lock/revalidate Documents;
 - same canonical path operations serialize through `PathLanes`;
 - different canonical paths may proceed concurrently;
+- all async identity work revalidates caller/epoch/op/kind/phase after filesystem work;
 - commit sections stay short;
 - cleanup is idempotent.
 
 `PathLanes` is a synchronization primitive, not a second document/session authority.
+
+Renderer serialization is also fixed:
+
+- one write lane for public normal Saves;
+- one identity lane for New/Open/Switch/Save As/guarded Close;
+- when identity takes control it blocks admission of new public Saves, makes the editor readonly, drains already-enqueued writes, then runs the identity operation;
+- dirty-guard Save calls private non-reentrant save cores instead of re-entering the public write/identity methods.
 
 ## 8. Window model
 
@@ -281,7 +316,7 @@ Each window has:
 
 One canonical file may have at most one active Alizarin writer. `path_owners` enforces this rule.
 
-Closing one window removes its active ownership safely and never mutates unrelated windows.
+Closing one window removes its active ownership and its own pending reservations safely and never mutates unrelated windows.
 
 ## 9. Editor ownership
 
@@ -341,7 +376,7 @@ R2 WYSIWYG adapter behavior:
 - editor-unavailable/destroyed states fail explicitly;
 - component unmount destroys the Crepe instance and subscriptions cleanly.
 
-Dangerous identity transitions lock actual editor input and always restore it.
+Dangerous identity transitions lock actual editor input and always restore it in `finally` while the window still exists.
 
 ## 11. Normal Save authority
 
@@ -351,20 +386,31 @@ Normal Save sends only:
 save({ sessionId, markdown })
 ```
 
-Rust resolves:
+Renderer captures `sessionId`, Markdown and edit revision synchronously when the queued Save actually starts. Rust then resolves the writable identity itself.
+
+Binding Rust flow:
 
 ```text
 caller window
-→ window.active
-→ active.id == sessionId ?
-→ canonical path
-→ PathLane
-→ disk baseline check
+→ short Documents validation, clone active canonical path
+→ release Documents
+→ canonical PathLane
+→ short Documents revalidation inside lane, clone latest baseline + envelope
+→ current DiskSnapshot::from_path()
+→ compare current snapshot to latest active baseline
+   mismatch → conflict, no write
+→ encode with active TextEnvelope
 → atomic write
-→ refresh active FileSession baseline
+→ refresh baseline from the exact bytes Alizarin wrote
+→ short Documents revalidation/update inside same lane
+→ success
 ```
 
-The renderer never chooses the writable path for an already-active session.
+The renderer never chooses the writable path for an already-active session and never supplies disk baseline metadata.
+
+Save 2 reads the baseline refreshed by Save 1 from Rust state while holding the same PathLane. This prevents false self-conflict between queued in-app saves.
+
+R4 implements this working conflict check. R5 later expands and hardens external-change coverage; it does not introduce the first baseline comparison.
 
 ## 12. Canonical path policy
 
@@ -381,6 +427,8 @@ Non-existing Save As target:
 3. coordinate the resulting canonical target identity.
 
 Hard-link identity detection is out of scope for the initial release.
+
+Save As selecting the currently active canonical path is treated as normal Save: no new `FileSession`, no pending Save As op and no epoch increment.
 
 ## 13. DiskSnapshot and TextEnvelope
 
@@ -399,31 +447,52 @@ struct TextEnvelope {
 }
 ```
 
-Read raw bytes, fingerprint raw bytes, then decode logical Markdown. Existing files preserve the approved text envelope on Save. New files default to UTF-8 without BOM and LF.
+Read raw bytes, fingerprint raw bytes, then decode logical Markdown.
+
+Baseline sources are fixed:
+
+```text
+Open:
+read_markdown(...).snapshot
+→ pending Open candidate
+→ FileSession.baseline
+
+Normal Save pre-write:
+DiskSnapshot::from_path(active canonical path)
+→ compare with FileSession.baseline
+
+Save/Save As post-write:
+exact encoded bytes Alizarin wrote
++ filesystem metadata for written target
+→ new Rust-owned baseline
+```
+
+Existing active files preserve their session `TextEnvelope` on normal Save. Save As inherits the active document envelope; Untitled Save As uses `TextEnvelope::new_default()`.
 
 ## 14. Atomic write and conflict safety
 
 Existing-file Save inside the path lane:
 
 1. read current disk snapshot;
-2. compare against the active FileSession baseline;
+2. compare against the latest active FileSession baseline;
 3. mismatch → typed `conflict`, no write;
 4. encode Markdown with the session TextEnvelope;
 5. prepare temp file in the same directory;
 6. preserve relevant metadata such as POSIX mode where supported;
 7. atomically replace target;
-8. refresh the active FileSession baseline;
-9. return success.
+8. build the refreshed baseline from the exact bytes written plus target metadata;
+9. revalidate active caller/session/path and update only that FileSession baseline;
+10. return success.
 
-Failure/conflict removes temp artifacts.
+Failure/conflict removes temp artifacts. Renderer metadata never overrides the Rust baseline.
 
-Two queued saves compare against the latest Rust-owned baseline, so an earlier in-app save does not create a false conflict for the next one.
+Save As writes the selected target before attaching a new FileSession. If the disk write succeeds but the later identity commit is superseded/fails, the old session remains active and Alizarin **does not delete or restore the written target**; destructive disk rollback is forbidden.
 
 ## 15. Folder context
 
 Folder context lives directly on `WindowState`.
 
-Rust owns the canonical root. Renderer receives safe navigation entries, not arbitrary traversal authority. Sidebar file switching resolves a target under the current root and then reuses the normal Open lifecycle.
+Rust owns the canonical root. Renderer receives safe navigation entries, not arbitrary traversal authority. Sidebar file switching in R6 resolves a target under the current root and then reuses the normal Open lifecycle.
 
 Do not create a separate folder state authority unless later requirements prove it necessary.
 
@@ -431,7 +500,7 @@ Do not create a separate folder state authority unless later requirements prove 
 
 Application preferences have one logical authority under `PreferencesState`.
 
-OS-originated file opens converge into the same document lifecycle:
+OS-originated file opens are not implemented in R4. When added later they converge into the same document lifecycle:
 
 ```text
 incoming file
