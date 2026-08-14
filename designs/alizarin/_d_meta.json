@@ -1,15 +1,16 @@
 {
   "project": "Alizarin",
-  "status": "approved",
+  "status": "r3.5-editor-ux-redesign",
   "designSystems": [],
-  "recommendedDirection": "The document remains the application. One quiet pompon chrysanthemum identifies Alizarin.",
+  "recommendedDirection": "Open, caret ready, write. The document remains the application; editor chrome appears only in context.",
   "assets": [
     {
       "name": "Editor Prototype",
       "path": "Alizarin Prototype v5.html",
       "type": "interactive-prototype",
       "version": 5,
-      "status": "approved"
+      "status": "shell-reference",
+      "note": "Shell/layout/theme reference only during R3.5A. Editor controls and interactions are superseded by docs/DESIGN_HANDOFF.md."
     },
     {
       "name": "Editor Prototype",
@@ -56,9 +57,15 @@
     {
       "name": "Functional Scope",
       "path": "functional-scope.md",
-      "type": "product-spec",
-      "version": 3,
-      "status": "approved"
+      "type": "product-design-scope",
+      "version": 4,
+      "status": "approved",
+      "note": "Subordinate to docs/PRD.md for product-scope decisions."
     }
-  ]
+  ],
+  "nextDesignGate": {
+    "phase": "R3.5A",
+    "deliverable": "Alizarin Prototype v6",
+    "status": "pending-acceptance"
+  }
 }
