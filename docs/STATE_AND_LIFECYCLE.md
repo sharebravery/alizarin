@@ -2,28 +2,30 @@
 
 Status: **Binding for the Tauri rewrite**
 
-This document defines the only lifecycle model for the rewrite. Keep the implementation linear: one controller in the renderer, one document/file authority in Rust, and one pending-operation model for identity transitions.
+This document defines the only lifecycle model for the rewrite. Keep the implementation linear: one controller in the renderer, one editor boundary, one document/file authority in Rust, and one pending-operation model for identity transitions.
 
 ## 1. Invariants
 
 1. Each editor window has exactly one active logical document.
 2. One canonical file has at most one active Alizarin editing authority.
-3. ProseMirror/Milkdown owns WYSIWYG document, selection, history and IME composition.
-4. CodeMirror owns Source Mode editing state while Source Mode is active.
-5. Zustand never stores a second full Markdown copy.
-6. Rust owns file identity, canonical paths, disk baselines, path ownership, pending identity operations, folder roots and conflict decisions.
-7. Only one document-identity transition runs per window at a time.
-8. Identity transitions wait for already-started writes and block new public Save operations until complete.
-9. Async work commits only when caller window, epoch, op id, kind and phase are still current.
-10. Dirty content is never discarded without Save / Discard / Cancel.
-11. Normal Save targets a Rust-issued `session_id`, never a renderer-selected writable path.
-12. No global state lock is held across long dialog/filesystem awaits.
+3. In WYSIWYG mode, Crepe supplies the editing UI while its underlying Milkdown/ProseMirror state owns document, selection, history and IME composition.
+4. In Source Mode later, CodeMirror owns Source Mode text, selection and history while that mode is active.
+5. Crepe/Milkdown/CodeMirror are hidden behind `DocumentPort`; lifecycle/file code never depends on their internals.
+6. Zustand never stores a second full Markdown copy.
+7. Rust owns file identity, canonical paths, disk baselines, path ownership, pending identity operations, folder roots and conflict decisions.
+8. Only one document-identity transition runs per window at a time.
+9. Identity transitions wait for already-started writes and block new public Save operations until complete.
+10. Async work commits only when caller window, epoch, op id, kind and phase are still current.
+11. Dirty content is never discarded without Save / Discard / Cancel.
+12. Normal Save targets a Rust-issued `session_id`, never a renderer-selected writable path.
+13. No global state lock is held across long dialog/filesystem awaits.
 
 ## 2. State authority
 
 | State | Authority |
 |---|---|
-| WYSIWYG document / selection / history / composition | ProseMirror/Milkdown |
+| WYSIWYG document / selection / history / composition | ProseMirror via Crepe/Milkdown |
+| WYSIWYG interaction components | Crepe, configured by Alizarin |
 | Source Mode text / selection / history | CodeMirror while active |
 | Active editor mode | DocumentLifecycleController |
 | Dirty / edit revision / save/transition presentation | Renderer lifecycle state |
@@ -33,6 +35,8 @@ This document defines the only lifecycle model for the rewrite. Keep the impleme
 | Folder root | Rust `WindowState.folder` |
 | Sidebar UI state | Zustand |
 | App preferences | one application-level preferences authority |
+
+Crepe does not become a fourth application state authority. It is the WYSIWYG implementation layer over Milkdown/ProseMirror.
 
 ## 3. Renderer lifecycle state
 
@@ -49,7 +53,8 @@ type DocumentLifecycleState = {
 
 Rules:
 
-- every user edit increments `editRevision` and sets dirty;
+- every real user content edit increments `editRevision` and sets dirty;
+- selection/focus-only changes do not mark dirty;
 - Save captures `editRevisionAtStart`;
 - Save success clears dirty only when current revision still equals the captured revision;
 - canceled/failed Save never resets revision;
@@ -88,18 +93,44 @@ Save / Discard / Cancel
 
 ```ts
 type EditorResult = { ok: true } | { ok: false; message: string }
+type Unsubscribe = () => void
 
 interface DocumentPort {
   getMarkdown(): string
   replaceMarkdown(markdown: string): EditorResult
   setEditable(editable: boolean): EditorResult
   getMode(): 'wysiwyg' | 'source'
+  onUserEdit(listener: () => void): Unsubscribe
 }
 ```
 
-File/lifecycle code never imports Milkdown/CodeMirror internals.
+File/lifecycle code never imports Crepe/Milkdown/ProseMirror/CodeMirror internals.
 
-Programmatic replacement uses `try/finally` dirty suppression. Editor-unavailable is an explicit error. Dangerous identity windows lock actual editor input.
+### R2 WYSIWYG adapter
+
+The R2 implementation uses Crepe behind this interface:
+
+- `getMarkdown()` reads the live Crepe document;
+- `replaceMarkdown()` performs a full document replacement through the underlying Milkdown editor action; it does not recreate the Crepe instance;
+- `setEditable(false)` uses Crepe readonly behavior so the actual editor cannot accept input;
+- `getMode()` returns `'wysiwyg'` in R2;
+- `onUserEdit()` is backed by content-update notifications and emits no Markdown payload to lifecycle state.
+
+Programmatic replacement must not look like a user edit:
+
+```text
+set programmatic-replace suppression
+→ perform replacement
+→ finally clear suppression
+```
+
+The suppression flag lives inside the editor adapter, not Zustand. It must be restored even if replacement throws/fails. Editor-unavailable/destroyed is an explicit failure state. Unmount destroys the Crepe instance and subscriptions.
+
+Crepe feature components may produce UI interactions, but every document change still resolves through the same ProseMirror document authority and user-edit notification path.
+
+### R7 Source adapter
+
+Source Mode later implements the same `DocumentPort` contract with CodeMirror 6. Exactly one adapter is active as document authority at a time. Crepe's optional CodeMirror feature for fenced code blocks is unrelated to Source Mode.
 
 ## 6. Rust document state
 

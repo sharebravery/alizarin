@@ -24,14 +24,28 @@ This document is binding for `rewrite/tauri`. The goal is a small, explicit desk
 
 ### Editor
 
-- Milkdown Core + `@milkdown/react`
-- ProseMirror owns WYSIWYG document/selection/history/composition
-- CodeMirror 6 is introduced later for Source Mode
+- `@milkdown/crepe` is the baseline WYSIWYG product layer
+- `@milkdown/react` + `@milkdown/kit` provide the React/Milkdown integration below Crepe
+- Milkdown remains the extensible editor framework; ProseMirror remains the actual WYSIWYG document/selection/history/composition authority
+- Crepe is an implementation detail behind `DocumentPort`, not an application-wide API
+- CodeMirror 6 is introduced later as the separate Source Mode editor
+
+Crepe-first means Alizarin reuses mature editor interaction primitives instead of recreating standard toolbar/list/table/link/block UI. It does **not** move document ownership into React state or lifecycle code.
+
+R2 uses an explicit Crepe feature policy rather than blindly accepting all defaults:
+
+- enable and theme the useful baseline features: Cursor, ListItem, LinkTooltip, BlockEdit, Placeholder, Toolbar, Table;
+- keep Latex, TopBar and AI disabled because they are outside the approved baseline;
+- keep Crepe's CodeMirror feature disabled in R2; it is code-block UI, not Alizarin Source Mode;
+- keep ImageBlock upload UI disabled until local-asset/path behavior is defined; standard Markdown image parse/render support remains required;
+- prefer Alizarin CSS/tokens over shipping a stock Crepe visual identity.
+
+If a Crepe feature later blocks an approved product behavior, disable/replace only that feature and use the underlying Milkdown/ProseMirror extension points. Do not abandon `DocumentPort`.
 
 ### Testing
 
 - `cargo test` for Rust file/session/path logic
-- Vitest for renderer/controller logic
+- Vitest for renderer/controller/editor-adapter logic
 - WebdriverIO + `@wdio/tauri-service` for Tauri desktop integration/E2E
 - real Markdown fixture corpus
 - manual Chinese IME acceptance checks on target platforms
@@ -45,30 +59,41 @@ React UI / menu / sidebar
           │
           ▼
 DocumentLifecycleController
-      │             │
-      │             ▼
-      │        DocumentPort
-      │        ├─ Milkdown
-      │        └─ CodeMirror later
-      ▼
+          │
+          ▼
+      DocumentPort
+      ├─ WYSIWYG adapter
+      │      │
+      │      ▼
+      │    Crepe
+      │      │
+      │      ▼
+      │ Milkdown / ProseMirror
+      │
+      └─ Source adapter (R7)
+             │
+             ▼
+         CodeMirror 6
+          │
+          ▼
  typed platform client
-      │
-      ▼
+          │
+          ▼
  Tauri named commands
-      │
-      ▼
+          │
+          ▼
       Rust Core
   ├─ Documents
   ├─ PathLanes
   └─ Preferences
-      │
-      ▼
+          │
+          ▼
  filesystem / dialogs / OS
 ```
 
 There are only three important application authorities:
 
-1. editor state → ProseMirror/CodeMirror;
+1. editor state → active editor engine (ProseMirror via Crepe/Milkdown in WYSIWYG; CodeMirror in Source Mode later);
 2. renderer lifecycle/presentation → DocumentLifecycleController + Zustand;
 3. filesystem/session correctness → Rust.
 
@@ -223,18 +248,24 @@ Closing one window removes its active ownership safely and never mutates unrelat
 
 ## 9. Editor ownership
 
-### ProseMirror/Milkdown owns
+### WYSIWYG
+
+Crepe provides the baseline editing UI and components. Its underlying Milkdown/ProseMirror editor owns:
 
 - WYSIWYG document tree
 - selection
 - transactions
 - undo/redo
 - IME composition
-- editor plugin state
+- editor/plugin state
 
-### CodeMirror owns later
+Do not continuously mirror `crepe.getMarkdown()` into React or Zustand. Content is pulled through `DocumentPort` only when lifecycle operations need it.
 
-- Source Mode text/selection/history while Source Mode is active
+Crepe may be accessed directly only inside the editor implementation/adapter. Components, file features and lifecycle code do not import Crepe APIs.
+
+### Source Mode later
+
+CodeMirror owns Source Mode text/selection/history while Source Mode is active. Crepe's optional CodeMirror feature for fenced code blocks is not Source Mode and must not be treated as the Source Mode authority.
 
 ### Zustand owns only
 
@@ -250,18 +281,30 @@ Zustand never continuously mirrors full Markdown, editor selection, history or c
 
 ```ts
 type EditorResult = { ok: true } | { ok: false; message: string }
+type Unsubscribe = () => void
 
 interface DocumentPort {
   getMarkdown(): string
   replaceMarkdown(markdown: string): EditorResult
   setEditable(editable: boolean): EditorResult
   getMode(): 'wysiwyg' | 'source'
+  onUserEdit(listener: () => void): Unsubscribe
 }
 ```
 
-Lifecycle/file code never imports editor-specific internals.
+Lifecycle/file code never imports Crepe/Milkdown/ProseMirror/CodeMirror internals.
 
-Programmatic replacement uses `try/finally` dirty suppression. Dangerous identity transitions lock actual editor input and always restore it.
+R2 WYSIWYG adapter behavior:
+
+- `getMarkdown()` reads from the live Crepe instance;
+- `replaceMarkdown()` uses the underlying Milkdown editor action for full replacement rather than recreating the editor;
+- `setEditable()` maps to Crepe readonly state and must actually block editing;
+- `onUserEdit()` is driven by document-content changes, not selection/focus-only changes;
+- programmatic replacement suppresses `onUserEdit()` with `try/finally` so failure cannot leave suppression stuck;
+- editor-unavailable/destroyed states fail explicitly;
+- component unmount destroys the Crepe instance and subscriptions cleanly.
+
+Dangerous identity transitions lock actual editor input and always restore it.
 
 ## 11. Normal Save authority
 

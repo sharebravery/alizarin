@@ -149,6 +149,8 @@ Implementation review should inspect:
 
 Document semantics and keyboard behavior take priority over decorative styling.
 
+Crepe is the baseline editor interaction layer, but its stock theme is not the Alizarin design system. Crepe components must inherit or be overridden by Alizarin semantic tokens and spacing/typography rules.
+
 ## 10. Selection toolbar
 
 - hidden when no relevant selection exists;
@@ -156,6 +158,8 @@ Document semantics and keyboard behavior take priority over decorative styling.
 - small high-frequency action set only;
 - visually neutral; Alizarin red only for an active/focus signal;
 - must not become a permanent rich-text toolbar.
+
+Use and theme Crepe's Toolbar feature where it satisfies these rules instead of creating a second independent selection-toolbar implementation. Disable or narrow individual actions when the Crepe default exceeds the approved baseline.
 
 ## 11. Source Mode
 
@@ -167,6 +171,8 @@ Entry:
 - overflow/application menu command.
 
 The source editor should use the same Pure/Paper/Dark semantic theme family and should not suddenly look like a separate IDE product.
+
+Crepe's optional CodeMirror feature for fenced code blocks is not Source Mode. Source Mode is implemented later as a separate CodeMirror 6 editor behind `DocumentPort`.
 
 ## 12. Settings
 
@@ -209,7 +215,7 @@ Dark writing theme. Preserve hierarchy and restrained Alizarin signal; do not si
 Never ship these merely because they exist in the HTML prototype:
 
 - bottom `PROTOTYPE ONLY` scene/theme switcher;
-- browser-style mock traffic lights where the actual Electron/native frame supplies window controls;
+- browser-style mock traffic lights where the actual native/Tauri frame supplies window controls;
 - DOM-class scene-switching implementation;
 - sample article content;
 - sample filenames;
@@ -217,13 +223,4 @@ Never ship these merely because they exist in the HTML prototype:
 
 ## 16. Implementation review rule
 
-For every major UI phase, compare the running Electron implementation side-by-side with the approved v5 prototype.
-
-If implementation pressure creates a conflict between the prototype and real editor behavior:
-
-1. preserve functional correctness and content safety;
-2. preserve the design principle;
-3. make the smallest visual adjustment;
-4. record the deviation for review.
-
-Do not silently redesign the product in code.
+For every major UI phase, compare the running Tauri implementation side-by-side with the approved v5 prototype. When Crepe supplies a baseline component, review the resulting Alizarin-styled component rather than accepting its stock appearance by default.

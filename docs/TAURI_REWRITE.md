@@ -11,10 +11,24 @@ The archived desktop implementation is reference material only. New code must no
 - approved product behavior and UX;
 - approved design tokens/themes/assets;
 - runtime-independent React/Vite UI where useful;
-- Milkdown/ProseMirror as WYSIWYG foundation;
-- `DocumentPort` and one centralized `DocumentLifecycleController`;
+- Crepe on top of Milkdown/ProseMirror as the WYSIWYG foundation;
+- `DocumentPort` as the only lifecycle-facing editor boundary;
+- one centralized `DocumentLifecycleController`;
 - dirty guard, single-active-document-per-window, canonical single-owner rule, conflict safety and Markdown fidelity requirements;
 - product-level regression scenarios.
+
+## Editor direction
+
+Alizarin is **Crepe-first, not Crepe-coupled**:
+
+- reuse Crepe's mature baseline editor interactions where they fit the approved product;
+- configure/skin Crepe with Alizarin design tokens rather than adopting stock Crepe product styling;
+- keep Crepe/Milkdown/ProseMirror imports inside the editor implementation;
+- application lifecycle and file code depend only on `DocumentPort`;
+- disable or replace an individual Crepe feature when it conflicts with Alizarin behavior;
+- Source Mode later uses a separate CodeMirror 6 adapter behind the same editor boundary.
+
+Crepe's optional CodeMirror feature is only fenced-code-block UI and is not Alizarin Source Mode.
 
 ## Replace
 
@@ -30,9 +44,13 @@ The archived desktop implementation is reference material only. New code must no
 React UI
    │
    ▼
-DocumentLifecycleController ───► DocumentPort
-   │                              ├─ Milkdown
-   │                              └─ CodeMirror later
+DocumentLifecycleController
+   │
+   ▼
+DocumentPort
+├─ WYSIWYG adapter → Crepe → Milkdown / ProseMirror
+└─ Source adapter later → CodeMirror 6
+   │
    ▼
 typed platform client
    │
@@ -62,10 +80,11 @@ Filesystem / dialogs / OS
 - do not introduce separate reservation/candidate/token registries;
 - `PathLanes` only serialize same-path filesystem work; they do not own document state;
 - do not create coordinator/service classes that only wrap one of the approved maps;
-- no full Markdown in Zustand;
+- no full Markdown in Zustand or React state;
 - no generic JavaScript filesystem bridge;
 - no renderer-selected writable path for normal Save;
-- no global lock across dialog/filesystem awaits.
+- no global lock across dialog/filesystem awaits;
+- no application-wide direct dependency on Crepe/Milkdown internals outside the editor layer.
 
 ## Active execution documents
 
