@@ -8,6 +8,7 @@
 // `FileSession` baseline; R5 compares it against a fresh snapshot inside the
 // path lane before every write.
 
+use std::io::Read;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -64,12 +65,12 @@ impl DiskSnapshot {
     ///
     /// Use this to capture current disk state before a Save (R5 conflict
     /// check). For the Open/read path prefer `read_markdown`, whose snapshot
-    /// is derived from the same raw bytes as the decoded Markdown.
+    /// is derived from the same open handle as the decoded Markdown.
     pub fn from_path(path: &Path) -> Result<DiskSnapshot, FileError> {
         // Absence is not an error here: the snapshot must be able to record
         // "the file was deleted" for conflict detection later.
-        let metadata = match stat_path(path) {
-            Ok(metadata) => metadata,
+        let (metadata, raw) = match read_with_metadata(path) {
+            Ok(pair) => pair,
             Err(FileError::NotFound { .. }) => {
                 return Ok(DiskSnapshot {
                     exists: false,
@@ -81,21 +82,13 @@ impl DiskSnapshot {
             Err(err) => return Err(err),
         };
 
-        let raw = std::fs::read(path).map_err(|err| FileError::ReadFailed {
-            path: path.to_path_buf(),
-            message: format!("cannot read raw bytes: {err}"),
-        })?;
-
         Ok(Self::from_metadata_and_raw(&metadata, &raw))
     }
 }
 
-/// Stat `path` with typed errors, mapping absence to `NotFound`.
-///
-/// Shared by `DiskSnapshot::from_path` and `read_markdown` so both map stat
-/// failures identically.
-pub(crate) fn stat_path(path: &Path) -> Result<std::fs::Metadata, FileError> {
-    std::fs::metadata(path).map_err(|err| {
+/// Open `path` with typed errors, mapping absence to `NotFound`.
+pub(crate) fn open_file(path: &Path) -> Result<std::fs::File, FileError> {
+    std::fs::File::open(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             FileError::NotFound {
                 path: path.to_path_buf(),
@@ -103,10 +96,32 @@ pub(crate) fn stat_path(path: &Path) -> Result<std::fs::Metadata, FileError> {
         } else {
             FileError::ReadFailed {
                 path: path.to_path_buf(),
-                message: format!("cannot stat: {err}"),
+                message: format!("cannot open: {err}"),
             }
         }
     })
+}
+
+/// Read a file's metadata and raw bytes through ONE open handle.
+///
+/// Metadata comes from the open file object (`File::metadata`), never from a
+/// second path lookup, so size/modified and the raw bytes always describe the
+/// same inode - a concurrent path replacement cannot make the snapshot's
+/// metadata disagree with the bytes that were read. No retries: a failed
+/// open/read is a typed error.
+pub(crate) fn read_with_metadata(path: &Path) -> Result<(std::fs::Metadata, Vec<u8>), FileError> {
+    let mut file = open_file(path)?;
+    let metadata = file.metadata().map_err(|err| FileError::ReadFailed {
+        path: path.to_path_buf(),
+        message: format!("cannot stat open file: {err}"),
+    })?;
+    let mut raw = Vec::new();
+    file.read_to_end(&mut raw)
+        .map_err(|err| FileError::ReadFailed {
+            path: path.to_path_buf(),
+            message: format!("cannot read open file: {err}"),
+        })?;
+    Ok((metadata, raw))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -243,5 +258,44 @@ mod tests {
         );
         // Agrees with the independent path-based snapshot of the same file.
         assert_eq!(snapshot, DiskSnapshot::from_path(&file).expect("from_path"));
+    }
+
+    #[test]
+    fn read_with_metadata_returns_matching_metadata_and_raw() {
+        let dir = test_dir("single-handle");
+        let file = dir.join("e.md");
+        fs::write(&file, b"hello\nworld\n").unwrap();
+
+        let (metadata, raw) = read_with_metadata(&file).expect("read");
+        assert_eq!(
+            metadata.len() as usize,
+            raw.len(),
+            "one handle: metadata and bytes agree"
+        );
+        assert_eq!(&raw, b"hello\nworld\n");
+        assert!(metadata.is_file());
+    }
+
+    #[test]
+    fn open_handle_metadata_describes_the_opened_inode() {
+        // The property that makes a single-handle snapshot consistent: after
+        // the path is replaced by a different inode, the open handle still
+        // describes the inode it was opened on. A stat-then-read pair of
+        // path lookups could mix the two; one handle cannot.
+        let dir = test_dir("handle-inode");
+        let file = dir.join("f.md");
+        fs::write(&file, b"short").unwrap();
+        let handle = open_file(&file).expect("open");
+
+        let tmp = dir.join("f.tmp");
+        fs::write(&tmp, b"a much longer replacement").unwrap();
+        fs::rename(&tmp, &file).unwrap();
+
+        let metadata = handle.metadata().expect("handle metadata");
+        assert_eq!(
+            metadata.len() as usize,
+            b"short".len(),
+            "handle metadata must describe the opened inode, not the new path content"
+        );
     }
 }

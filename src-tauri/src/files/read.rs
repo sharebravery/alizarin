@@ -2,16 +2,17 @@
 //
 // Reads a Markdown file as raw bytes, detects its text envelope, fingerprints
 // the raw bytes and decodes logical Markdown text in one deterministic step.
-// The result carries the `DiskSnapshot` derived from the same raw bytes (and
-// the same metadata pass), so R4's Open baseline and the decoded content can
-// never drift apart from a second, independent read. `DiskSnapshot::from_path`
-// remains for capturing current disk state later, e.g. before a Save.
+// Metadata and raw bytes come from ONE open file handle, and the result
+// carries the `DiskSnapshot` derived from them, so R4's Open baseline and the
+// decoded content always describe the same inode - a concurrent path
+// replacement cannot make them disagree. `DiskSnapshot::from_path` remains
+// for capturing current disk state later, e.g. before a Save.
 
 use std::path::Path;
 
 use super::envelope::TextEnvelope;
 use super::error::FileError;
-use super::snapshot::{stat_path, DiskSnapshot};
+use super::snapshot::{read_with_metadata, DiskSnapshot};
 
 /// Result of reading one Markdown file.
 #[derive(Debug)]
@@ -32,20 +33,7 @@ pub struct ReadMarkdown {
 /// The file must be valid UTF-8; anything else is a typed `NotUtf8` error -
 /// Alizarin never silently coerces non-UTF-8 bytes.
 pub fn read_markdown(path: &Path) -> Result<ReadMarkdown, FileError> {
-    let metadata = stat_path(path)?;
-
-    let raw = std::fs::read(path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            FileError::NotFound {
-                path: path.to_path_buf(),
-            }
-        } else {
-            FileError::ReadFailed {
-                path: path.to_path_buf(),
-                message: format!("cannot read: {err}"),
-            }
-        }
-    })?;
+    let (metadata, raw) = read_with_metadata(path)?;
 
     let envelope = TextEnvelope::detect(&raw);
     let decoded = envelope.decode(&raw).ok_or_else(|| FileError::NotUtf8 {

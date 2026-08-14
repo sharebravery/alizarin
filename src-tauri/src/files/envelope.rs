@@ -14,7 +14,8 @@
 // - decode: strip the UTF-8 BOM, convert CRLF to LF; lone CR is preserved.
 // - encode: normalize all line endings to the envelope ending (LF first,
 //   then CRLF), make the final-newline state authoritative (append one when
-//   required, strip one when not allowed) and prepend the BOM if required.
+//   required, strip trailing newlines when not allowed) and prepend the BOM
+//   if required.
 //
 // Round-trip: for files with uniform line endings (all LF or all CRLF),
 // `detect(bytes).encode(decode(bytes)) == bytes` byte-for-byte. Files with
@@ -100,9 +101,10 @@ impl TextEnvelope {
     /// Line endings are normalized to the envelope ending (all `\r\n`/`\r`
     /// collapse to `\n` first, then CRLF expansion if required). The
     /// final-newline state is authoritative over the input: when
-    /// `final_newline` is set, exactly one trailing newline is guaranteed
-    /// (an empty document never gains one); when unset, a trailing newline
-    /// is stripped. Internal newlines (including blank lines) are untouched.
+    /// `final_newline` is set, a trailing newline is guaranteed (an empty
+    /// document never gains one); when unset, ALL trailing newlines are
+    /// removed so the output never ends with a newline - trailing blank
+    /// lines are therefore dropped, while internal ones are untouched.
     /// The UTF-8 BOM is prepended when the envelope requires it.
     pub fn encode(&self, text: &str) -> Vec<u8> {
         // Normalize every line ending to LF.
@@ -112,14 +114,16 @@ impl TextEnvelope {
             .collect::<Vec<_>>()
             .join("\n");
 
-        // The envelope decides the terminal newline: strip one when not
-        // wanted, add one when required.
+        // The envelope decides the terminal newline: strip every trailing
+        // newline when not wanted, add one when required.
         if self.final_newline {
             if !normalized.is_empty() && !normalized.ends_with('\n') {
                 normalized.push('\n');
             }
-        } else if normalized.ends_with('\n') {
-            normalized.pop();
+        } else {
+            while normalized.ends_with('\n') {
+                normalized.pop();
+            }
         }
 
         if matches!(self.line_ending, LineEnding::Crlf) {
@@ -250,39 +254,37 @@ mod tests {
     }
 
     #[test]
-    fn encode_final_newline_false_strips_trailing_newline() {
-        // LF envelope, LF-terminated input.
+    fn encode_final_newline_false_never_ends_with_newline() {
         let lf = TextEnvelope {
             bom: false,
             line_ending: LineEnding::Lf,
             final_newline: false,
         };
         assert_eq!(lf.encode("a\nb\n"), b"a\nb");
-        // CRLF envelope, CRLF-terminated input.
+        assert_eq!(lf.encode("a\n"), b"a");
+        assert_eq!(
+            lf.encode("a\n\n"),
+            b"a",
+            "all trailing newlines are removed - output must not end with a newline"
+        );
+        assert_eq!(
+            lf.encode("a\n\nb\n\n"),
+            b"a\n\nb",
+            "internal blank lines survive; trailing ones are dropped"
+        );
+
         let crlf = TextEnvelope {
             bom: false,
             line_ending: LineEnding::Crlf,
             final_newline: false,
         };
         assert_eq!(crlf.encode("a\r\nb\r\n"), b"a\r\nb");
-    }
-
-    #[test]
-    fn encode_final_newline_false_keeps_inner_blank_lines() {
-        // Only the terminal newline is removed; a trailing blank line
-        // survives because its own newline is not the terminal one.
-        let lf = TextEnvelope {
-            bom: false,
-            line_ending: LineEnding::Lf,
-            final_newline: false,
-        };
-        assert_eq!(lf.encode("a\n\n"), b"a\n");
-        let crlf = TextEnvelope {
-            bom: false,
-            line_ending: LineEnding::Crlf,
-            final_newline: false,
-        };
-        assert_eq!(crlf.encode("a\r\n\r\n"), b"a\r\n");
+        assert_eq!(crlf.encode("a\r\n\r\n"), b"a");
+        assert_eq!(
+            crlf.encode("a\r\n\nb\r\n\r\n"),
+            b"a\r\n\r\nb",
+            "mixed CRLF/LF input normalizes, keeps inner blank line, drops trailing ones"
+        );
     }
 
     #[test]
@@ -298,6 +300,9 @@ mod tests {
             b"a\n",
             "already-terminated input stays single-terminated"
         );
+        // Existing behavior is preserved: final_newline=true appends when
+        // missing but never trims.
+        assert_eq!(lf.encode("a\n\n"), b"a\n\n");
 
         let crlf = TextEnvelope {
             bom: false,

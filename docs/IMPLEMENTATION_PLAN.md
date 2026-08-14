@@ -277,15 +277,17 @@ Completed baseline:
   targets (parent canonicalized + basename appended);
 - `DiskSnapshot` from raw bytes: exists / size / modified / hex SHA-256
   raw-byte fingerprint; missing files snapshot as `exists: false`;
-  `from_metadata_and_raw` builds a snapshot from one captured metadata +
-  raw-byte pair so the read path and its baseline can never diverge;
+  `from_metadata_and_raw` builds a snapshot from one open file handle
+  (metadata + raw bytes of the same `File` object) so the read path and its
+  baseline always describe the same inode;
 - `TextEnvelope` BOM / LF vs CRLF / final-newline detection, decoding
   (BOM strip + CRLF→LF) and encoding with the envelope authoritative over
-  the terminal newline; uniform-line-ending files round-trip byte-for-byte
-  (`detect(bytes).encode(decode(bytes)) == bytes`), mixed line endings
-  normalize to the detected ending by documented policy;
+  the terminal newline: `final_newline=false` output never ends with a
+  newline, `final_newline=true` guarantees one; uniform-line-ending files
+  round-trip byte-for-byte (`detect(bytes).encode(decode(bytes)) == bytes`),
+  mixed line endings normalize to the detected ending by documented policy;
 - raw Markdown read helper returning raw bytes + envelope + logical text +
-  the `DiskSnapshot` derived from the same read; non-UTF-8 is a typed
+  the `DiskSnapshot` derived from the same open handle; non-UTF-8 is a typed
   `NotUtf8` error;
 - atomic write: same-directory unique temp file (`create_new`), write +
   fsync, POSIX mode preservation on Unix, atomic rename, temp cleanup on
