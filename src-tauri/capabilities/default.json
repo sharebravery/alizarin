@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "R0 minimal capability for the main window. No filesystem, dialog, or WDIO permissions.",
-  "windows": ["main"],
+  "description": "Minimal capability shared by the static main window and dynamically created editor-* windows. No filesystem, dialog, or WDIO permissions. App commands (smoke/new_window/identity) are not gated by the ACL; core:* grants only the base Tauri surface.",
+  "windows": ["main", "editor-*"],
   "permissions": ["core:default", "core:window:default"]
 }
