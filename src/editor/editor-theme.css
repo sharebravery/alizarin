@@ -1,108 +1,87 @@
 /*
- * Crepe -> Alizarin theme bridge.
+ * Alizarin editor theme bridge (v6 quiet-writing contract).
  *
- * ARCHITECTURE.md §1 "Theme contract": Alizarin semantic CSS variables
- * (styles/theme.css) are the theme authority. Crepe component CSS consumes
- * `--crepe-*` variables; this bridge maps Alizarin tokens onto them instead of
- * importing a stock Crepe theme (classic/nord/frame ship hard-coded colors and
- * would leak a non-Alizarin visual identity).
+ * DESIGN_HANDOFF §3/§22: Alizarin semantic tokens (styles/theme.css) are the
+ * theme authority; Milkdown/ProseMirror supply mechanics only. Every visible
+ * editor component - typography, lists, links, tables, toolbar, link popover,
+ * placeholder - is styled from Alizarin tokens. No Crepe theme or component
+ * CSS is imported (Prototype v6 supersedes the v5/Crepe surface).
  *
- * R2 establishes theme-neutral editor styling only. Full Pure/Paper/Dark/Pompon
- * switching + persistence arrives in R8 by overriding the Alizarin tokens; this
- * bridge then re-skins Crepe automatically. No per-theme Crepe forks here.
+ * R8 adds Pure/Paper/Dark/Pompon switching by overriding the Alizarin tokens;
+ * this file re-skins automatically. No per-theme editor forks here.
  *
- * The Crepe base component styles are imported in src/index.css
- * (`@milkdown/crepe/theme/common/style.css`); this file overrides variables and
- * adds Alizarin content typography against the approved design handoff (§4/§9).
+ * The ProseMirror base styles are imported in src/editor/styles.ts
+ * (`@milkdown/kit/prose/view/style/prosemirror.css` + tables css); this file
+ * provides the editor surface, content typography and all component styling.
  */
 
-/* ---- Variable bridge: Alizarin semantic tokens -> Crepe component variables ---- */
-/* Scope on the editor wrapper so the whole subtree (editor + floating UI) inherits. */
-.alizarin-editor {
-  --crepe-color-background: var(--paper);
-  --crepe-color-on-background: var(--ink-2);
-  --crepe-color-surface: var(--paper-raised);
-  --crepe-color-surface-low: var(--paper-soft);
-  --crepe-color-on-surface: var(--ink);
-  --crepe-color-on-surface-variant: var(--muted);
-  --crepe-color-outline: var(--hairline-strong);
-  --crepe-color-primary: var(--accent);
-  --crepe-color-secondary: var(--accent-strong);
-  --crepe-color-on-secondary: var(--paper);
-  --crepe-color-inverse: var(--paper);
-  --crepe-color-on-inverse: var(--ink);
-  --crepe-color-inline-code: var(--accent-strong);
-  --crepe-color-error: var(--accent-strong);
-  --crepe-color-hover: var(--paper-soft);
-  --crepe-color-selected: var(--accent-soft);
-  --crepe-color-inline-area: var(--paper-soft);
-
-  --crepe-base-font-size: 16px;
-  --crepe-font-default: var(--editor-font);
-  --crepe-font-title: var(--editor-font);
-  --crepe-font-code: var(--mono-font);
-
-  --crepe-shadow-1: 0 1px 3px 1px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.24);
-  --crepe-shadow-2: 0 2px 6px 2px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.24);
-}
-
-/* ---- Editor surface ---- */
+/* ---- Editor surface ----
+   The `.milkdown` wrapper is the positioning context for floating contextual
+   UI (selection toolbar, link popover); the floating elements are appended
+   here by the Milkdown tooltip provider. */
 .alizarin-editor .milkdown {
+  position: relative;
   background: var(--paper);
   color: var(--ink-2);
   font-family: var(--editor-font);
   font-size: 16px;
   line-height: 1.78;
+  letter-spacing: -0.006em;
   min-height: 100%;
   caret-color: var(--accent);
 }
-.alizarin-editor .milkdown:focus {
+.alizarin-editor .milkdown .ProseMirror:focus {
   outline: none;
 }
-/* Selection tint uses the accent at low opacity (tokens.md: very light selection). */
-.alizarin-editor .milkdown ::selection {
+.alizarin-editor .milkdown .ProseMirror:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  outline-offset: 2px;
+}
+/* Selection tint uses the accent at low opacity (tokens: very light selection). */
+.alizarin-editor .milkdown .ProseMirror ::selection,
+.alizarin-editor .milkdown .ProseMirror ::-moz-selection {
   background: var(--selection);
 }
 
-/* ---- Headings (DESIGN_HANDOFF §4) ---- */
+/* ---- Headings (DESIGN_HANDOFF §5) ---- */
 .alizarin-editor .milkdown h1 {
-  margin: 1.4em 0 0.5em;
+  margin: 0 0 28px;
   font-size: 35px;
   line-height: 1.15;
-  font-weight: 640;
-  letter-spacing: -0.01em;
+  font-weight: 720;
+  letter-spacing: -0.045em;
   color: var(--ink);
 }
 .alizarin-editor .milkdown h2 {
-  margin: 1.3em 0 0.45em;
+  margin: 42px 0 13px;
   font-size: 23px;
   line-height: 1.3;
-  font-weight: 600;
-  letter-spacing: -0.005em;
+  font-weight: 680;
+  letter-spacing: -0.03em;
   color: var(--ink);
 }
 .alizarin-editor .milkdown h3 {
-  margin: 1.2em 0 0.4em;
+  margin: 31px 0 10px;
   font-size: 18px;
   line-height: 1.35;
-  font-weight: 600;
+  font-weight: 660;
   color: var(--ink);
 }
 .alizarin-editor .milkdown h4,
 .alizarin-editor .milkdown h5,
 .alizarin-editor .milkdown h6 {
-  margin: 1.1em 0 0.35em;
+  margin: 26px 0 9px;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 640;
   color: var(--ink);
 }
 
 /* ---- Paragraph + text ---- */
 .alizarin-editor .milkdown p {
-  margin: 0 0 0.9em;
+  margin: 0 0 17px;
 }
 .alizarin-editor .milkdown strong {
-  font-weight: 640;
+  font-weight: 670;
   color: var(--ink);
 }
 .alizarin-editor .milkdown em {
@@ -113,143 +92,415 @@
   color: var(--muted);
 }
 
-/* ---- Inline + fenced code (DESIGN_HANDOFF §9) ---- */
+/* ---- Inline + fenced code (DESIGN_HANDOFF §14: calm, no chrome) ---- */
 .alizarin-editor .milkdown code {
   font-family: var(--mono-font);
-  font-size: 0.88em;
+  font-size: 0.86em;
   background: var(--code);
   color: var(--ink);
   border-radius: 4px;
-  padding: 0.12em 0.36em;
+  padding: 2px 5px;
 }
 .alizarin-editor .milkdown pre {
-  margin: 0 0 1em;
-  padding: 14px 16px;
+  margin: 24px 0 27px;
+  padding: 16px 18px;
   background: var(--code);
-  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 7px;
   overflow-x: auto;
   font-family: var(--mono-font);
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 12px;
+  line-height: 1.72;
 }
 .alizarin-editor .milkdown pre code {
   background: none;
   padding: 0;
+  border: 0;
   font-size: inherit;
   color: var(--ink-2);
 }
 
 /* ---- Blockquote ---- */
 .alizarin-editor .milkdown blockquote {
-  margin: 0 0 1em;
-  padding: 0.2em 0 0.2em 16px;
-  border-left: 2px solid var(--hairline-strong);
+  margin: 26px 0;
+  padding: 1px 0 1px 16px;
+  border-left: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
   color: var(--muted);
 }
 .alizarin-editor .milkdown blockquote p {
   margin: 0 0 0.5em;
 }
 
-/* ---- Lists (bullet / ordered / task) ---- */
+/* ---- Lists (bullet / ordered / task) ----
+   The official list-item component (DESIGN_HANDOFF §12) renders the label
+   (bullet / number / task checkbox); no drag handle or block menu beside
+   items. The label glyph stays a restrained ink-adjacent mark. */
 .alizarin-editor .milkdown ul,
 .alizarin-editor .milkdown ol {
-  margin: 0 0 0.9em;
-  padding-left: 1.5em;
+  margin: 5px 0 18px;
+  padding-left: 1.35em;
 }
 .alizarin-editor .milkdown li {
-  margin: 0.2em 0;
+  margin: 4px 0;
 }
 .alizarin-editor .milkdown li > p {
   margin: 0;
 }
-/* Task list: checkbox accent restrained, no large fills (DESIGN_HANDOFF §8). */
-.alizarin-editor .milkdown .milkdown-list-item-block input[type='checkbox'] {
-  accent-color: var(--accent);
-  width: 14px;
-  height: 14px;
-  margin: 0.3em 0.5em 0 0;
+.alizarin-editor .milkdown .milkdown-list-item-block {
+  display: block;
+  padding: 0;
+}
+.alizarin-editor .milkdown .milkdown-list-item-block > .list-item {
+  display: flex;
+  align-items: flex-start;
+}
+.alizarin-editor .milkdown .milkdown-list-item-block > .list-item > .children {
+  min-width: 0;
+  flex: 1;
+}
+.alizarin-editor .milkdown .milkdown-list-item-block .label-wrapper {
+  color: var(--muted);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 32px;
+  width: 24px;
+  flex: none;
+  cursor: pointer;
+}
+.alizarin-editor .milkdown .milkdown-list-item-block .label-wrapper .label {
+  height: 32px;
+  padding: 4px 0;
+  width: 24px;
+  text-align: right;
+}
+/* Task checkbox glyphs are directly interactive and follow the accent rule
+   (tiny state mark only, DESIGN_HANDOFF §18). */
+.alizarin-editor .milkdown .milkdown-list-item-block li[data-item-type='task'] .label-wrapper .label {
+  color: var(--accent-strong);
+  font-size: 14px;
 }
 
-/* ---- Links (restrained 1px accent underline, §8) ---- */
+/* ---- Links (DESIGN_HANDOFF §11: restrained inline link state) ---- */
 .alizarin-editor .milkdown a {
-  color: var(--ink);
-  text-decoration: underline;
-  text-decoration-color: var(--accent);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 2px;
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 80%, transparent);
+  padding-bottom: 1px;
 }
 
-/* ---- Images (standard Markdown image; ImageBlock upload UI disabled in R2) ---- */
+/* ---- Images (DESIGN_HANDOFF §15: standard Markdown rendering only) ---- */
 .alizarin-editor .milkdown img {
+  display: block;
   max-width: 100%;
-  height: auto;
-  border-radius: 6px;
+  max-height: 260px;
+  object-fit: cover;
+  border-radius: 8px;
+  margin: 24px 0;
+  background: var(--paper-soft);
 }
 
-/* ---- Tables ---- */
+/* ---- Tables (DESIGN_HANDOFF §13: document content first) ---- */
 .alizarin-editor .milkdown table {
-  border-collapse: collapse;
-  margin: 0 0 1em;
+  border-collapse: separate;
+  border-spacing: 0;
   width: 100%;
-  font-size: 14.5px;
+  margin: 26px 0 30px;
+  font-size: 13px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 7px;
+  overflow: hidden;
 }
 .alizarin-editor .milkdown th,
 .alizarin-editor .milkdown td {
-  border: 1px solid var(--hairline-strong);
-  padding: 7px 11px;
   text-align: left;
+  padding: 9px 12px;
+  border-right: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+}
+.alizarin-editor .milkdown th:last-child,
+.alizarin-editor .milkdown td:last-child {
+  border-right: 0;
+}
+.alizarin-editor .milkdown tr:last-child td {
+  border-bottom: 0;
 }
 .alizarin-editor .milkdown th {
-  background: var(--paper-soft);
-  font-weight: 600;
+  font-weight: 620;
   color: var(--ink);
+  background: color-mix(in srgb, var(--paper-soft) 55%, transparent);
 }
 
-/* ---- Horizontal rule (faint neutral, no accent fill) ---- */
+/* ---- Horizontal rule ---- */
 .alizarin-editor .milkdown hr {
   border: 0;
   border-top: 1px solid var(--hairline-strong);
-  margin: 1.6em 0;
+  margin: 34px 0;
 }
 
-/* ---- Selection toolbar (DESIGN_HANDOFF §10: small, neutral, accent only as
-   active/focus signal; never a permanent rich-text toolbar) ---- */
-.alizarin-editor .milkdown-toolbar {
-  background: color-mix(in srgb, var(--paper) 96%, transparent);
+/* ---- Table block component (official headless mechanics, Alizarin styling).
+   Controls render only inside a table (contextual by construction) and stay
+   quiet otherwise (DESIGN_HANDOFF §13). ---- */
+.alizarin-editor .milkdown .milkdown-table-block {
+  display: block;
+  margin: 4px 0;
+}
+.alizarin-editor .milkdown .milkdown-table-block .selectedCell::after {
+  background-color: var(--accent-soft);
+  opacity: 0.55;
+}
+.alizarin-editor .milkdown .milkdown-table-block .selectedCell ::selection,
+.alizarin-editor .milkdown .milkdown-table-block .selectedCell ::-moz-selection {
+  background: transparent;
+}
+.alizarin-editor .milkdown .milkdown-table-block .drag-preview {
+  background-color: var(--paper-raised);
+  opacity: 0.4;
+  position: absolute;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.alizarin-editor .milkdown .milkdown-table-block .drag-preview[data-show='false'] {
+  display: none;
+}
+.alizarin-editor .milkdown .milkdown-table-block .handle {
+  position: absolute;
+  transition: opacity ease-in-out 0.2s;
+}
+.alizarin-editor .milkdown .milkdown-table-block .handle[data-show='false'] {
+  opacity: 0;
+}
+.alizarin-editor .milkdown .milkdown-table-block svg {
+  fill: var(--muted);
+}
+/* Cell drag handle carries the contextual row/column button group. */
+.alizarin-editor .milkdown .milkdown-table-block .cell-handle {
+  z-index: 50;
+  left: -999px;
+  top: -999px;
+  cursor: grab;
+  background-color: var(--paper-raised);
+  color: var(--muted);
+  border-radius: 100px;
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.24);
+  transition: background-color 0.2s ease-in-out;
+}
+.alizarin-editor .milkdown .milkdown-table-block .cell-handle:hover {
+  background-color: var(--paper-soft);
+}
+.alizarin-editor .milkdown .milkdown-table-block .cell-handle[data-role='col-drag-handle'] {
+  transform: translateY(50%);
+  padding: 0 6px;
+  width: 28px;
+  height: 16px;
+}
+.alizarin-editor .milkdown .milkdown-table-block .cell-handle[data-role='row-drag-handle'] {
+  transform: translateX(50%);
+  padding: 6px 0;
+  width: 16px;
+  height: 28px;
+}
+.alizarin-editor .milkdown .milkdown-table-block .cell-handle .button-group {
+  position: absolute;
+  transform: translateX(-50%);
+  left: 50%;
+  top: -52px;
+  display: flex;
+  background-color: var(--paper-raised);
+  border-radius: 8px;
+  box-shadow: 0 2px 6px 2px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.24);
+}
+.alizarin-editor .milkdown .milkdown-table-block .cell-handle .button-group[data-show='false'] {
+  display: none;
+}
+.alizarin-editor .milkdown .milkdown-table-block .cell-handle .button-group button {
+  cursor: pointer;
+  margin: 6px;
+  padding: 4px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  border-radius: 4px;
+  border: 0;
+  background: transparent;
+}
+.alizarin-editor .milkdown .milkdown-table-block .cell-handle .button-group button svg {
+  width: 24px;
+  height: 24px;
+}
+.alizarin-editor .milkdown .milkdown-table-block .cell-handle .button-group button:hover {
+  border-radius: 8px;
+  background-color: var(--paper-soft);
+}
+.alizarin-editor .milkdown .milkdown-table-block .cell-handle .button-group button:active {
+  background: var(--accent-soft);
+}
+/* Row/column insertion lines stay restrained; the accent marks only the
+   active resize line. */
+.alizarin-editor .milkdown .milkdown-table-block .line-handle {
+  z-index: 20;
+  background-color: var(--accent);
+}
+.alizarin-editor .milkdown .milkdown-table-block .line-handle .add-button {
+  cursor: pointer;
+  background-color: var(--paper-raised);
+  color: var(--muted);
+  border-radius: 100px;
+  box-shadow: 0 1px 3px 1px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.24);
+  transition: background-color 0.2s ease-in-out;
+}
+.alizarin-editor .milkdown .milkdown-table-block .line-handle .add-button svg {
+  width: 16px;
+  height: 16px;
+}
+.alizarin-editor .milkdown .milkdown-table-block .line-handle .add-button:hover {
+  background-color: var(--paper-soft);
+}
+.alizarin-editor .milkdown .milkdown-table-block .line-handle .add-button:active {
+  background: var(--accent-soft);
+}
+.alizarin-editor .milkdown .milkdown-table-block .line-handle[data-role='x-line-drag-handle'] {
+  height: 1px;
+  z-index: 2;
+}
+.alizarin-editor .milkdown .milkdown-table-block .line-handle[data-role='y-line-drag-handle'] {
+  width: 1px;
+  z-index: 2;
+}
+
+/* ---- Selection toolbar (DESIGN_HANDOFF §10 + Prototype v6: one compact
+   horizontal surface, appears only for a meaningful selection) ---- */
+.alizarin-editor .milkdown .milkdown-toolbar {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 34px;
+  padding: 3px;
   border: 1px solid var(--hairline-strong);
   border-radius: 8px;
-  box-shadow: var(--crepe-shadow-1);
-  backdrop-filter: blur(12px);
-  padding: 3px;
+  background: color-mix(in srgb, var(--paper) 96%, transparent);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.11);
+  backdrop-filter: blur(16px);
 }
-.alizarin-editor .milkdown-toolbar .toolbar-item {
-  color: var(--muted);
+.alizarin-editor .milkdown .milkdown-toolbar .toolbar-item {
+  width: 28px;
+  height: 26px;
+  border: 0;
   border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
 }
-.alizarin-editor .milkdown-toolbar .toolbar-item:hover {
+.alizarin-editor .milkdown .milkdown-toolbar .toolbar-item em {
+  font-style: italic;
+}
+.alizarin-editor .milkdown .milkdown-toolbar .toolbar-item.toolbar-code {
+  font-family: var(--mono-font);
+  font-size: 10px;
+}
+.alizarin-editor .milkdown .milkdown-toolbar .toolbar-item:hover,
+.alizarin-editor .milkdown .milkdown-toolbar .toolbar-item.active {
   background: var(--paper-soft);
   color: var(--ink);
 }
-.alizarin-editor .milkdown-toolbar .toolbar-item.active {
-  color: var(--accent-strong);
-  background: var(--accent-soft);
+.alizarin-editor .milkdown .milkdown-toolbar .toolbar-item.active {
+  box-shadow: inset 0 -1px var(--accent);
+}
+.alizarin-editor .milkdown .milkdown-toolbar .toolbar-item:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  outline-offset: 1px;
 }
 
-/* ---- Block-edit handle / slash menu: neutral, restrained ---- */
-.alizarin-editor .milkdown-block-handle,
-.alizarin-editor [data-milkdown-block-handle] {
-  color: var(--faint);
-}
-.alizarin-editor .milkdown-slash-menu,
-.alizarin-editor [data-milkdown-slash-menu] {
-  background: color-mix(in srgb, var(--paper) 97%, transparent);
+/* ---- Link popover (DESIGN_HANDOFF §11 + Prototype v6: compact contextual
+   URL edit; never permanently occupies the document surface) ---- */
+.alizarin-editor .milkdown .milkdown-link-edit,
+.alizarin-editor .milkdown .milkdown-link-preview {
+  position: absolute;
+  z-index: 30;
   border: 1px solid var(--hairline-strong);
   border-radius: 9px;
-  box-shadow: var(--crepe-shadow-2);
-  backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--paper) 96%, transparent);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.11);
+  backdrop-filter: blur(16px);
+}
+.alizarin-editor .milkdown .milkdown-link-edit {
+  width: 330px;
+  padding: 8px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.alizarin-editor .milkdown .milkdown-link-edit .input-area {
+  height: 31px;
+  flex: 1;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 6px;
+  background: var(--paper);
+  padding: 0 9px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--ink-2);
+  outline: none;
+}
+.alizarin-editor .milkdown .milkdown-link-edit .input-area:focus {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+}
+.alizarin-editor .milkdown .milkdown-link-edit .button {
+  color: var(--accent-strong);
+  cursor: pointer;
+  border-radius: 5px;
+  padding: 4px;
+  display: grid;
+  place-items: center;
+}
+.alizarin-editor .milkdown .milkdown-link-edit .button:hover {
+  background: var(--paper-soft);
+}
+.alizarin-editor .milkdown .milkdown-link-preview {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  max-width: 420px;
+}
+.alizarin-editor .milkdown .milkdown-link-preview .button {
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 5px;
+  padding: 4px;
+  display: grid;
+  place-items: center;
+}
+.alizarin-editor .milkdown .milkdown-link-preview .button:hover {
+  background: var(--paper-soft);
+  color: var(--ink);
+}
+.alizarin-editor .milkdown .milkdown-link-preview .link-display {
+  font-size: 11px;
+  color: var(--ink-2);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 80%, transparent);
+  padding: 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* Placeholder hint (Crepe Placeholder feature) stays faint. */
-.alizarin-editor .milkdown .crepe-placeholder::before {
+/* ---- Empty-document placeholder (DESIGN_HANDOFF §6/§7: hint only, no
+   control chrome; text from Prototype v6 empty state) ---- */
+.alizarin-editor .milkdown .alizarin-placeholder::before {
+  position: absolute;
   color: var(--faint);
+  pointer-events: none;
+  height: 0;
+  content: attr(data-placeholder);
 }

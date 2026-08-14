@@ -1,6 +1,6 @@
 // R2.7 WebdriverIO Tauri editor E2E (IMPLEMENTATION_PLAN.md R2.7).
 //
-// Drives the real Crepe editor inside the running Tauri app and verifies the
+// Drives the real Milkdown Kit editor inside the running Tauri app and verifies the
 // desktop-editor baseline: load + focus, typing, paste (markdown), undo/redo,
 // the selection toolbar, programmatic replacement, and per-window
 // content/history independence.
@@ -24,7 +24,7 @@ import { withExecuteOptions } from '@wdio/tauri-service'
 
 const EDITOR_SEL = '.milkdown [contenteditable]'
 
-/** Switch to a window and wait for its Crepe contentEditable to mount. */
+/** Switch to a window and wait for its Milkdown Kit contentEditable to mount. */
 async function waitForEditor(label = 'main'): Promise<WebdriverIO.Element> {
   await browser.tauri.switchWindow(label)
   const ed = await $(EDITOR_SEL)
@@ -40,13 +40,23 @@ async function focusEditor(label = 'main'): Promise<WebdriverIO.Element> {
 
 /** Read the live document Markdown of a window (no switch needed). */
 async function getMarkdown(label = 'main'): Promise<string> {
-  return browser.tauri.execute(
+  const result = await browser.tauri.execute(
     (_tauri: unknown) =>
       (window as unknown as {
-        __alizarinEditor?: { getDocumentPort: () => { getMarkdown: () => string } | null }
+        __alizarinEditor?: {
+          getDocumentPort: () => {
+            getMarkdown: () => { ok: boolean; markdown?: string } | string | null
+          } | null
+        }
       }).__alizarinEditor?.getDocumentPort()?.getMarkdown() ?? '',
     withExecuteOptions({ windowLabel: label }),
   )
+  // R3.5B: the port returns an explicit result ({ ok, markdown }) - unwrap it
+  // for the assertions below; unavailable reads become ''.
+  if (result && typeof result === 'object' && 'markdown' in result) {
+    return result.markdown ?? ''
+  }
+  return ''
 }
 
 /** Programmatic replacement through DocumentPort (no switch needed). */
@@ -153,9 +163,9 @@ describe('Alizarin R2 editor', () => {
     await replaceMarkdown('main', '')
   })
 
-  it('loads the Crepe editor and receives focus', async () => {
+  it('loads the Milkdown Kit editor and receives focus', async () => {
     const ed = await focusEditor('main')
-    assert.ok(await ed.isExisting(), 'Crepe .milkdown surface must mount')
+    assert.ok(await ed.isExisting(), 'Milkdown Kit .milkdown surface must mount')
     assert.equal(await isEditable('main'), true, 'editor surface must be editable')
   })
 
@@ -191,7 +201,7 @@ describe('Alizarin R2 editor', () => {
   it('shows the selection toolbar on a text selection', async () => {
     await replaceMarkdown('main', 'selectable word')
     await focusEditor('main')
-    // Select all -> a non-empty text selection -> the Crepe toolbar appears.
+    // Select all -> a non-empty text selection -> the Milkdown Kit toolbar appears.
     await browser.keys([Key.Ctrl, 'a'])
     const toolbar = await $('.milkdown-toolbar')
     await toolbar.waitForExist({ timeout: 5000 })

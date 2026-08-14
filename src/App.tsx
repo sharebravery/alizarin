@@ -6,7 +6,7 @@ import { EditorPane } from '@/components/EditorPane'
 /**
  * Alizarin shell.
  *
- * R2 mounts the real WYSIWYG editor (Crepe/Milkdown/ProseMirror behind
+ * R2 mounts the real WYSIWYG editor (Milkdown/ProseMirror behind
  * `DocumentPort`) in the editor pane, replacing the R1 placeholder. The shell
  * stays minimal: titlebar (sidebar toggle + New Window), the Files/Outline
  * sidebar, and the editor surface. There is no file lifecycle, dialog or

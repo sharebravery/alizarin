@@ -348,9 +348,9 @@
   }
 }
 
-/* ---------- R2 editor mount ---------- */
-/* The Crepe editor (with its wrapper) mounts inside `.page`; content typography
-   lives in src/editor/editor-theme.css (the Crepe -> Alizarin theme bridge).
+/* ---------- R3.5B editor mount ---------- */
+/* The Milkdown editor (with its wrapper) mounts inside `.page`; content
+   typography lives in src/editor/editor-theme.css (the Alizarin theme bridge).
    A min-height keeps the empty editor a large clickable/focusable surface. */
 .page .alizarin-editor [data-milkdown-root],
 .page .alizarin-editor .milkdown {

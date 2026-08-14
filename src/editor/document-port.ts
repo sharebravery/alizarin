@@ -1,21 +1,22 @@
 /**
- * WYSIWYG DocumentPort adapter over Crepe/Milkdown/ProseMirror.
+ * WYSIWYG DocumentPort adapter over Milkdown/ProseMirror.
  *
- * STATE_AND_LIFECYCLE.md §5 (R2 WYSIWYG adapter), ARCHITECTURE.md §9/§10.
+ * DOCUMENT_LIFECYCLE.md §2 (editor boundary), ARCHITECTURE.md §6/§7.
  *
- * Crepe/Milkdown/ProseMirror stay behind this class. Lifecycle/file/controller
- * code depends only on the {@link DocumentPort} interface.
+ * Milkdown/ProseMirror stay behind this class. Lifecycle/file/controller code
+ * depends only on the {@link DocumentPort} interface. R3.5B replaces the Crepe
+ * adapter with a direct Milkdown Kit `Editor` adapter - same contract, no Crepe
+ * runtime.
  *
- * # Why a synchronous observer instead of Crepe's `markdownUpdated`
+ * # Why a synchronous observer instead of the listener plugin's `markdownUpdated`
  *
- * Crepe's built-in listener (`crepe.on(mgr => mgr.markdownUpdated(...))`) is
- * debounced ~200ms by `@milkdown/plugin-listener`. That debounce makes the
- * doc-state-mandated `try/finally` suppression impossible: the listener fires
- * long after `finally` has restored the suppression flag, so a programmatic
- * `replaceMarkdown()` would wrongly look like a user edit.
+ * `@milkdown/plugin-listener`'s markdown hook is debounced ~200ms. That debounce
+ * makes the doc-state-mandated `try/finally` suppression impossible: the
+ * listener fires long after `finally` has restored the suppression flag, so a
+ * programmatic `replaceMarkdown()` would wrongly look like a user edit.
  *
  * Instead the adapter installs one first-party ProseMirror observer plugin
- * (the sanctioned extension seam, ARCHITECTURE.md §1 "future first-party
+ * (the sanctioned extension seam, ARCHITECTURE.md §7 "future first-party
  * Milkdown plugins") whose `view.update` fires *synchronously* during
  * `view.dispatch` inside `replaceAll`. That makes `try/finally` suppression
  * work exactly as specified: the flag is set before the dispatch, seen by the
@@ -25,30 +26,39 @@
  * count as user edits.
  */
 
-import { Crepe } from '@milkdown/crepe'
-import { $prose, replaceAll } from '@milkdown/kit/utils'
+import type { Editor } from '@milkdown/kit/core'
+import { EditorStatus, editorViewCtx } from '@milkdown/kit/core'
+import { $prose, getMarkdown, replaceAll } from '@milkdown/kit/utils'
 import { Plugin, PluginKey } from '@milkdown/kit/prose/state'
 import type { MilkdownPlugin } from '@milkdown/kit/ctx'
-import type { DocumentPort, EditorResult, Unsubscribe } from './types'
+import type { DocumentPort, EditorReadResult, EditorResult, Unsubscribe } from './types'
 
 const userEditKey = new PluginKey('alizarin-user-edit')
 
-export class CrepeDocumentPort implements DocumentPort {
-  private crepe: Crepe | null = null
+export class MilkdownDocumentPort implements DocumentPort {
+  private editor: Editor | null = null
   private readonly listeners = new Set<() => void>()
   /** True only while a programmatic `replaceMarkdown()` dispatch is in flight. */
   private suppressing = false
+  /** Current editability, kept in sync with `setEditable()` and read by the
+   *  first-party placeholder decoration (quiet at-rest surface). */
+  private editable = true
   private destroyed = false
 
-  /** Bind the adapter to its Crepe instance. Called once during construction. */
-  attach(crepe: Crepe): void {
-    this.crepe = crepe
+  /** Bind the adapter to its Milkdown Editor. Called once during construction. */
+  attach(editor: Editor): void {
+    this.editor = editor
+  }
+
+  /** Live editability, for editor-layer plugins that must stay quiet when readonly. */
+  isEditable(): boolean {
+    return this.editable
   }
 
   /**
    * The first-party ProseMirror observer that turns real document changes into
    * `onUserEdit()` signals. Added through the centralized `createEditor` path
-   * before `crepe.create()`.
+   * before `editor.create()`.
    */
   userEditPlugin(): MilkdownPlugin {
     const port = this
@@ -82,13 +92,24 @@ export class CrepeDocumentPort implements DocumentPort {
     }
   }
 
-  getMarkdown(): string {
-    if (!this.crepe) return ''
-    return this.crepe.getMarkdown()
+  getMarkdown(): EditorReadResult {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
+      // Explicit failure - an unavailable editor is never an empty document
+      // (DOCUMENT_LIFECYCLE.md §2).
+      return { ok: false, message: 'editor unavailable' }
+    }
+    try {
+      return { ok: true, markdown: this.editor.action(getMarkdown()) }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
   }
 
   replaceMarkdown(markdown: string): EditorResult {
-    if (!this.crepe || this.destroyed) {
+    if (!this.editor || this.destroyed) {
       return { ok: false, message: 'editor unavailable' }
     }
     this.suppressing = true
@@ -97,11 +118,11 @@ export class CrepeDocumentPort implements DocumentPort {
       // transaction, so the previous document's history is NOT kept: undo can
       // never restore the pre-replacement document. `replaceMarkdown()` serves
       // New/Open/Switch/rollback identity transitions, and a user must not be
-      // able to undo back into a different document (PRD §6). The Crepe instance
-      // itself is not recreated. `view.updateState` still runs the observer's
-      // `update` synchronously inside this call, so the suppression flag below
-      // covers it exactly like the transaction path.
-      this.crepe.editor.action(replaceAll(markdown, true))
+      // able to undo back into a different document (PRD §6). The Editor itself
+      // is not recreated. `view.updateState` still runs the observer's `update`
+      // synchronously inside this call, so the suppression flag below covers it
+      // exactly like the transaction path.
+      this.editor.action(replaceAll(markdown, true))
       return { ok: true }
     } catch (error) {
       return {
@@ -109,19 +130,24 @@ export class CrepeDocumentPort implements DocumentPort {
         message: error instanceof Error ? error.message : String(error),
       }
     } finally {
-      // Restored on both success and failure (STATE_AND_LIFECYCLE.md §5).
+      // Restored on both success and failure (DOCUMENT_LIFECYCLE.md §2).
       this.suppressing = false
     }
   }
 
   setEditable(editable: boolean): EditorResult {
-    if (!this.crepe || this.destroyed) {
+    if (!this.editor || this.destroyed) {
       return { ok: false, message: 'editor unavailable' }
     }
     try {
-      // Crepe's `setReadonly(true)` sets `view.setProps({ editable: () => false })`,
-      // which actually blocks input (not just a visual hint).
-      this.crepe.setReadonly(!editable)
+      this.editable = editable
+      if (this.editor.status === EditorStatus.Created) {
+        // `view.setProps({ editable })` actually blocks input, not just
+        // presentation (same mechanism the Crepe builder used).
+        this.editor.action((ctx) => {
+          ctx.get(editorViewCtx).setProps({ editable: () => editable })
+        })
+      }
       return { ok: true }
     } catch (error) {
       return {
@@ -154,6 +180,6 @@ export class CrepeDocumentPort implements DocumentPort {
     if (this.destroyed) return
     this.destroyed = true
     this.listeners.clear()
-    this.crepe = null
+    this.editor = null
   }
 }
