@@ -1,45 +1,77 @@
-import type { SmokeResult, WindowIdentity } from '@/platform'
+import { useRef } from 'react'
+import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
+import { createEditor, type DocumentPort } from '@/editor'
+import '@/editor/styles'
 
 /**
- * R1 placeholder editor area.
+ * The R2 WYSIWYG editor surface.
  *
- * The real WYSIWYG editor (Milkdown/ProseMirror) lands in Phase R2. This keeps
- * the Alizarin editor frame - the centered page column with focus gutter - and
- * surfaces two boundary round-trips so they are visibly proven per window:
+ * Mounts one Crepe instance per window through the centralized `createEditor`
+ * factory (ARCHITECTURE.md §1). `@milkdown/react`'s `useEditor` owns the Crepe
+ * lifecycle: it calls `.create()` after the factory returns and `.destroy()` on
+ * unmount. The `DocumentPort` is only surfaced after Milkdown reports the editor
+ * mounted (`onReady` inside the factory), so the lifecycle layer can never act
+ * on an un-created editor. React StrictMode double-mounts create -> destroy ->
+ * create; each mount delivers its own ready port and the prior port is
+ * destroyed with its editor, so no stale port leaks.
  *
- * - the `smoke` result (R0 renderer -> Rust path);
- * - the calling window's real label from `identity` (R1 caller-identity proof).
- *
- * The window label is the R1 identity surface. It is replaced by document
- * identity in R4 and is NOT the titlebar document-identity model. No editing
- * happens here yet.
+ * The port is surfaced through `onDocumentPort` (for the R4 lifecycle
+ * controller) and, in the E2E build only, through `window.__alizarinEditor` so
+ * WebdriverIO can drive programmatic replacement / read markdown per window.
  */
 export function EditorPane({
-  smoke,
-  identity,
+  onDocumentPort,
 }: {
-  smoke: SmokeResult | null
-  identity: WindowIdentity | null
+  onDocumentPort?: (port: DocumentPort) => void
 }) {
   return (
     <main className="editor-pane" aria-label="Editor" data-testid="editor-pane">
       <div className="editor-scroll">
-        <div className="page">
-          <h1 className="placeholder-heading">Alizarin</h1>
-          {smoke?.ok ? (
-            <p className="placeholder-sub" data-testid="smoke-result">
-              {smoke.app} v{smoke.version} · {smoke.platform}
-            </p>
-          ) : (
-            <p className="placeholder-sub">A quiet place to write.</p>
-          )}
-          {identity ? (
-            <p className="placeholder-sub" data-testid="window-label">
-              window · {identity.label}
-            </p>
-          ) : null}
+        <div className="page alizarin-editor" data-testid="editor-root">
+          <MilkdownProvider>
+            <CrepeMount onDocumentPort={onDocumentPort} />
+          </MilkdownProvider>
         </div>
       </div>
     </main>
   )
+}
+
+function CrepeMount({
+  onDocumentPort,
+}: {
+  onDocumentPort?: (port: DocumentPort) => void
+}) {
+  // Hold the latest callbacks in refs so the `useEditor` factory stays stable
+  // (deps=[]); changing them must not recreate the editor.
+  const cbRef = useRef(onDocumentPort)
+  cbRef.current = onDocumentPort
+  const portRef = useRef<DocumentPort | null>(null)
+
+  useEditor((root) => {
+    const handle = createEditor(root as HTMLElement, {
+      onReady: (port) => {
+        portRef.current = port
+        cbRef.current?.(port)
+
+        if (__E2E__) {
+          // E2E-only handle so WebdriverIO can exercise DocumentPort per
+          // window. Returns null before the editor is ready; after unmount it
+          // returns the destroyed port, whose operations fail explicitly.
+          ;(window as Window & {
+            __alizarinEditor?: { getDocumentPort: () => DocumentPort | null }
+          }).__alizarinEditor = {
+            getDocumentPort: () => portRef.current,
+          }
+        }
+      },
+    })
+
+    // The integration calls `crepe.destroy()` on unmount; the adapter's destroy
+    // (which drops its subscribers and fails all further operations explicitly)
+    // is wired to that inside `createEditor`.
+    return handle.crepe
+  }, [])
+
+  return <Milkdown />
 }

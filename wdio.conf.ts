@@ -11,7 +11,14 @@
 // global types; wdio validates it at load time.
 export const config = {
   runner: 'local',
-  specs: ['./test/e2e/**/*.spec.ts'],
+  // Explicit order: the whole suite shares ONE app instance, so the editor spec
+  // (which creates a second window) must run LAST - windows.spec asserts the
+  // fresh-app state (only `main`, first editor label is `editor-1`).
+  specs: [
+    './test/e2e/shell.spec.ts',
+    './test/e2e/windows.spec.ts',
+    './test/e2e/editor.spec.ts',
+  ],
   maxInstances: 1,
 
   services: [

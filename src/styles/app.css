@@ -348,20 +348,11 @@
   }
 }
 
-/* ---------- R0 placeholder editor ---------- */
-/* The real WYSIWYG editor lands in Phase R2; this keeps the page frame and
-   uses the approved H1/body token proportions (DESIGN_HANDOFF §4). */
-.placeholder-heading {
-  margin: 0;
-  font-size: 35px;
-  line-height: 1.15;
-  font-weight: 640;
-  letter-spacing: -0.01em;
-  color: var(--ink);
-}
-
-.placeholder-sub {
-  margin: 14px 0 0;
-  font-size: 11px;
-  color: var(--faint);
+/* ---------- R2 editor mount ---------- */
+/* The Crepe editor (with its wrapper) mounts inside `.page`; content typography
+   lives in src/editor/editor-theme.css (the Crepe -> Alizarin theme bridge).
+   A min-height keeps the empty editor a large clickable/focusable surface. */
+.page .alizarin-editor [data-milkdown-root],
+.page .alizarin-editor .milkdown {
+  min-height: 50vh;
 }
