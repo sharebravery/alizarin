@@ -90,26 +90,29 @@ Consequences:
 
 ## 4. Dependency direction
 
+There are two separate renderer-facing seams over the same active editor engine:
+
 ```text
-React app shell / menus / sidebar
-          │
-          ├──────────────► Alizarin editor UI
-          │                  │
-          │                  ▼
-          │           Milkdown plugins/components
-          │                  │
-          │                  ▼
-          │            Milkdown/ProseMirror
-          │                  │
-          │                  ▼
-          │             DocumentPort
+React app shell / editor UI
           │
           ▼
+ editor command/query seam
+          │
+          ▼
+ Milkdown / ProseMirror
+
 DocumentLifecycleController
           │
-          ├──────────────► DocumentPort
-          │                  ├─ WYSIWYG: MilkdownDocumentPort
-          │                  └─ Source later: CodeMirror adapter
+          ▼
+      DocumentPort              application-facing interface
+          │
+          ▼
+  MilkdownDocumentPort          adapter owned by Alizarin
+          │
+          ▼
+ Milkdown / ProseMirror
+
+DocumentLifecycleController
           │
           ▼
  typed platform client (`src/platform/`)
@@ -127,9 +130,13 @@ DocumentLifecycleController
  filesystem / native dialogs / OS lifecycle
 ```
 
+The arrows above are dependency/call direction. Milkdown/ProseMirror does **not** depend on `DocumentPort`; `MilkdownDocumentPort` wraps the editor engine and implements the application interface.
+
 Rules:
 
-- React UI may issue editor commands through an editor-facing command seam, but file/lifecycle code depends only on `DocumentPort`;
+- React editor UI issues formatting/query actions only through a narrow editor-facing command seam;
+- file/lifecycle code depends only on `DocumentPort`, never on Milkdown/ProseMirror internals;
+- `DocumentPort` is not a UI command surface and must not grow formatting/table/link actions;
 - components/features never scatter raw `invoke()` strings;
 - renderer filesystem access is task-oriented (`Open`, `Save`, `Save As`), never generic read/write/path APIs;
 - privileged commands derive caller identity from the invoking Tauri `WebviewWindow`;
@@ -277,10 +284,11 @@ The application-facing boundary remains:
 ```text
 DocumentLifecycleController
 → DocumentPort
-→ active editor engine
+→ MilkdownDocumentPort
+→ active Milkdown/ProseMirror editor
 ```
 
-R3.5 replaces the current `CrepeDocumentPort` implementation with `MilkdownDocumentPort`; R4 does not depend on that implementation detail.
+R3.5 replaces the current `CrepeDocumentPort` implementation with `MilkdownDocumentPort`; R4 depends only on `DocumentPort`, not on either implementation.
 
 ## 8. Repository shape
 
@@ -319,7 +327,11 @@ One repository, not a monorepo.
 
 R3.5 is inserted before file lifecycle work because the final editor surface must be confirmed before R4 wires production document lifecycle/E2E around it.
 
-R3.5 first freezes/accepts the editor UX, then replaces Crepe with the approved Milkdown Kit composition while preserving the existing `DocumentPort` safety boundary and R2 behavioral learnings.
+R3.5A freezes and accepts Prototype v6 plus the editor UX contract. Acceptance is followed by a Design Freeze documentation update so v6 becomes the sole current editor interaction reference and v5 is demoted to history/reference. Only then does R3.5B replace Crepe with the approved Milkdown Kit composition while preserving the existing `DocumentPort` safety boundary and R2 behavioral learnings.
+
+### R4 — Document lifecycle
+
+R4 remains a required release phase. The interrupted pre-R3.5 implementation attempt is discarded; R4 restarts from the clean post-R3.5 baseline and binds only to the stable `DocumentPort` contract.
 
 ### R5 — Markdown fidelity/conflict hardening
 
