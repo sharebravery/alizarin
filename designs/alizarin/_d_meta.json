@@ -6,11 +6,19 @@
   "assets": [
     {
       "name": "Editor Prototype",
+      "path": "Alizarin Prototype v6.html",
+      "type": "interactive-prototype",
+      "version": 6,
+      "status": "pending-review",
+      "note": "R3.5A quiet-writing interaction proposal. Prototype-only review controls are not product UI. Must not be treated as implementation authority until Design Freeze."
+    },
+    {
+      "name": "Editor Prototype",
       "path": "Alizarin Prototype v5.html",
       "type": "interactive-prototype",
       "version": 5,
       "status": "shell-reference",
-      "note": "Shell/layout/theme reference only during R3.5A. Editor controls and interactions are superseded by docs/DESIGN_HANDOFF.md."
+      "note": "Shell/layout/theme reference only during R3.5A. Editor controls and interactions are superseded by docs/DESIGN_HANDOFF.md and the pending v6 review."
     },
     {
       "name": "Editor Prototype",
