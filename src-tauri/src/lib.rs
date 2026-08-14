@@ -1,15 +1,24 @@
 // Alizarin - Tauri 2 desktop core.
 //
-// Phase R0 keeps Rust intentionally thin. The only command here is a
-// side-effect-free `smoke` command proving the renderer -> src/platform ->
-// Tauri invoke -> Rust -> typed result path. File lifecycle, FileSession,
-// PathLanes, windows, preferences and dialogs all arrive in later phases
-// (see ARCHITECTURE.md, STATE_AND_LIFECYCLE.md, IMPLEMENTATION_PLAN.md).
+// Phase R1 adds the minimal multi-window + command boundary on top of the R0
+// smoke path:
+//   - `AppState` allocates unique editor window labels (`editor-1`, ...);
+//   - `new_window` builds a new editor `WebviewWindow` from Rust;
+//   - `identity` derives the caller from the invoking `WebviewWindow`.
+// File lifecycle, FileSession, PathLanes, preferences and dialogs all arrive in
+// later phases (ARCHITECTURE.md, STATE_AND_LIFECYCLE.md, IMPLEMENTATION_PLAN.md).
 //
 // Do not add a generic filesystem bridge, a command dispatcher, or coordinator
-// services here in R0.
+// services here.
+
+mod commands;
+mod error;
+mod state;
 
 use serde::Serialize;
+
+use commands::{identity, new_window};
+use state::AppState;
 
 /// Typed result of the R0 `smoke` command. Side-effect free.
 #[derive(Debug, Serialize)]
@@ -35,13 +44,16 @@ fn smoke() -> SmokeResult {
 
 /// Application entry shared by `main.rs` and tests.
 ///
-/// The WebdriverIO plugins are compiled and registered ONLY with the `e2e`
-/// Cargo feature (see Cargo.toml). A normal `tauri build` (no feature) links
-/// zero WDIO code. The embedded WebDriver server (`tauri-plugin-wdio-webdriver`)
+/// `AppState` is managed so commands can allocate editor labels. The
+/// WebdriverIO plugins are compiled and registered ONLY with the `e2e` Cargo
+/// feature (see Cargo.toml). A normal `tauri build` (no feature) links zero
+/// WDIO code. The embedded WebDriver server (`tauri-plugin-wdio-webdriver`)
 /// is what lets the WebdriverIO harness drive the app; `tauri-plugin-wdio`
 /// provides the execute/mock API used by E2E tests.
 pub fn run() {
-    let builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![smoke]);
+    let builder = tauri::Builder::default()
+        .manage(AppState::new())
+        .invoke_handler(tauri::generate_handler![smoke, new_window, identity]);
 
     #[cfg(feature = "e2e")]
     let builder = builder
