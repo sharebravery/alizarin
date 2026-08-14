@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal capability shared by the static main window and dynamically created editor-* windows. No filesystem, dialog, or WDIO permissions. App commands (smoke/new_window/identity) are not gated by the ACL; core:* grants only the base Tauri surface.",
+  "description": "Minimal capability shared by the static main window and dynamically created editor-* windows. Only titlebar dragging is granted; application commands are authorized by the Rust command boundary. No filesystem, dialog, broad core-default, or WDIO permissions.",
   "windows": ["main", "editor-*"],
-  "permissions": ["core:default", "core:window:default"]
+  "permissions": ["core:window:allow-start-dragging"]
 }

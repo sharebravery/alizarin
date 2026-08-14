@@ -78,10 +78,14 @@ describe('platform.windows boundary (R1)', () => {
     })
   })
 
-  it('toCommandError narrows an unknown rejection into a CommandError', () => {
+  it('toCommandError accepts only the known discriminant', () => {
     expect(toCommandError({ kind: 'window-create', message: 'x' })).toEqual({
       kind: 'window-create',
       message: 'x',
+    })
+    expect(toCommandError({ kind: 'future-error', message: 'future' })).toEqual({
+      kind: 'window-create',
+      message: 'future',
     })
     expect(toCommandError(new Error('nope'))).toEqual({
       kind: 'window-create',

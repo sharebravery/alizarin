@@ -18,24 +18,32 @@ export type CommandError = {
   message: string
 }
 
-/**
- * Narrow an unknown `invoke` rejection into a `CommandError`. Anything that does
- * not match the expected shape is wrapped as a generic `window-create` error so
- * callers always have a typed value to handle.
- */
+/** Narrow an unknown invoke rejection into the currently known CommandError. */
 export function toCommandError(value: unknown): CommandError {
   if (
     typeof value === 'object' &&
     value !== null &&
     'kind' in value &&
-    typeof (value as { kind: unknown }).kind === 'string' &&
+    (value as { kind: unknown }).kind === 'window-create' &&
     'message' in value &&
     typeof (value as { message: unknown }).message === 'string'
   ) {
     return value as CommandError
   }
-  return {
-    kind: 'window-create',
-    message: value instanceof Error ? value.message : String(value),
+
+  let message: string
+  if (value instanceof Error) {
+    message = value.message
+  } else if (
+    typeof value === 'object' &&
+    value !== null &&
+    'message' in value &&
+    typeof (value as { message: unknown }).message === 'string'
+  ) {
+    message = (value as { message: string }).message
+  } else {
+    message = String(value)
   }
+
+  return { kind: 'window-create', message }
 }

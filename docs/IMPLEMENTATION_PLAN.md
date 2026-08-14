@@ -1,6 +1,12 @@
 # Alizarin — Implementation Plan
 
-Status: **Approved execution sequence for the Tauri rewrite**
+Status: **R2 — Editor foundation is current**
+
+Progress:
+
+- ✅ R0 — Clean Tauri foundation
+- ✅ R1 — Window + command boundary
+- ▶ R2 — Editor foundation (current)
 
 Before each phase read: `TAURI_REWRITE.md`, `PRD.md`, `ARCHITECTURE.md`, `STATE_AND_LIFECYCLE.md`, design handoff, then this file.
 
