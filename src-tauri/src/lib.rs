@@ -11,9 +11,11 @@
 // lifecycle semantics. Phase R4A adds the document/session state foundation
 // (`documents.rs` + `state.rs`): `Documents`, `WindowState`, `FileSession`,
 // `PendingDocumentOp` and the minimal registration/query/cleanup/validation
-// helpers - no lifecycle flows yet. Dirty guard, `PendingDocumentOp`
-// advancement and the Open/Save/Save As lifecycle arrive in R4B+
-// (ARCHITECTURE.md §6, DOCUMENT_LIFECYCLE.md, IMPLEMENTATION_PLAN.md).
+// helpers. R4B adds the Normal Save core (`save.rs`): material conflict
+// detection, envelope-preserving atomic write and baseline refresh under the
+// binding lock order. Open/Save As/New/dirty guard arrive in later R4
+// checkpoints (ARCHITECTURE.md §6, DOCUMENT_LIFECYCLE.md, FILE_SAFETY.md,
+// IMPLEMENTATION_PLAN.md).
 //
 // Do not add a generic filesystem bridge, a command dispatcher, or
 // coordinator services here.
@@ -22,11 +24,12 @@ mod commands;
 pub mod documents;
 mod error;
 pub mod files;
+mod save;
 pub mod state;
 
 use serde::Serialize;
 
-use commands::{identity, new_window};
+use commands::{identity, new_window, save_document};
 use state::AppState;
 
 /// Typed result of the R0 `smoke` command. Side-effect free.
@@ -62,7 +65,12 @@ fn smoke() -> SmokeResult {
 pub fn run() {
     let builder = tauri::Builder::default()
         .manage(AppState::new())
-        .invoke_handler(tauri::generate_handler![smoke, new_window, identity]);
+        .invoke_handler(tauri::generate_handler![
+            smoke,
+            new_window,
+            identity,
+            save_document
+        ]);
 
     #[cfg(feature = "e2e")]
     let builder = builder

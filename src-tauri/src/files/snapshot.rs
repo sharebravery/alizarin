@@ -84,6 +84,53 @@ impl DiskSnapshot {
 
         Ok(Self::from_metadata_and_raw(&metadata, &raw))
     }
+
+    /// Build the refreshed baseline for bytes that were just written to
+    /// `path` (FILE_SAFETY.md §9: "build refreshed baseline from exact
+    /// written bytes").
+    ///
+    /// The fingerprint and size both come from the exact bytes handed to
+    /// `atomic_write`; `modified` is diagnostic metadata from a stat of the
+    /// target. This deliberately does NOT re-read the path: re-reading could
+    /// absorb a concurrent external replacement into the baseline, which
+    /// would let the next Save mistake external bytes for Alizarin's own
+    /// written state.
+    pub fn from_written_bytes(path: &Path, written: &[u8]) -> Result<DiskSnapshot, FileError> {
+        let metadata = std::fs::metadata(path).map_err(|err| FileError::ReadFailed {
+            path: path.to_path_buf(),
+            message: format!("cannot stat written target: {err}"),
+        })?;
+        Ok(DiskSnapshot {
+            exists: true,
+            size: Some(written.len() as u64),
+            modified: Some(metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
+            raw_fingerprint: Some(Self::raw_fingerprint(written)),
+        })
+    }
+
+    /// Material conflict comparison (FILE_SAFETY.md §4).
+    ///
+    /// Two snapshots describe the same MATERIAL disk state when:
+    ///
+    /// - both record a missing file → `true`;
+    /// - one exists and the other does not → `false`;
+    /// - both exist → size AND raw fingerprint must match.
+    ///
+    /// `modified` is diagnostic metadata and never participates: an
+    /// mtime-only change with identical raw bytes is not a material
+    /// conflict, and an identical mtime cannot hide a byte difference.
+    ///
+    /// This is the ONLY conflict decision for Normal Save; whole-struct
+    /// derived equality must not be used for that purpose.
+    pub fn materially_matches(&self, other: &DiskSnapshot) -> bool {
+        match (self.exists, other.exists) {
+            (false, false) => true,
+            (true, true) => {
+                self.size == other.size && self.raw_fingerprint == other.raw_fingerprint
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Open `path` with typed errors, mapping absence to `NotFound`.
@@ -258,6 +305,122 @@ mod tests {
         );
         // Agrees with the independent path-based snapshot of the same file.
         assert_eq!(snapshot, DiskSnapshot::from_path(&file).expect("from_path"));
+    }
+
+    #[test]
+    fn materially_matches_rules() {
+        let dir = test_dir("material");
+        let file = dir.join("a.md");
+        fs::write(&file, b"abc").unwrap();
+        let present = DiskSnapshot::from_path(&file).expect("snapshot");
+        let missing = DiskSnapshot::from_path(&dir.join("gone.md")).expect("snapshot");
+
+        // Both missing → same material state.
+        assert!(missing.materially_matches(&missing));
+        assert!(missing.materially_matches(&DiskSnapshot {
+            exists: false,
+            size: None,
+            modified: None,
+            raw_fingerprint: None,
+        }));
+
+        // Existence differs → material change, in both directions.
+        assert!(!present.materially_matches(&missing));
+        assert!(!missing.materially_matches(&present));
+
+        // Identical present state → matches.
+        assert!(present.materially_matches(&DiskSnapshot::from_path(&file).expect("snapshot")));
+
+        // Size differs → conflict even if fingerprints could not be compared.
+        let resized = DiskSnapshot {
+            exists: true,
+            size: Some(4),
+            modified: present.modified,
+            raw_fingerprint: present.raw_fingerprint.clone(),
+        };
+        assert!(!present.materially_matches(&resized));
+        assert!(!resized.materially_matches(&present));
+
+        // Fingerprint differs → conflict even when size is equal.
+        let different_bytes = DiskSnapshot {
+            exists: true,
+            size: present.size,
+            modified: present.modified,
+            raw_fingerprint: Some(DiskSnapshot::raw_fingerprint(b"abd")),
+        };
+        assert!(!present.materially_matches(&different_bytes));
+    }
+
+    #[test]
+    fn materially_matches_ignores_mtime_only_changes() {
+        let dir = test_dir("material-mtime");
+        let file = dir.join("b.md");
+        fs::write(&file, b"same bytes").unwrap();
+        let original = DiskSnapshot::from_path(&file).expect("snapshot");
+
+        // A purely diagnostic mtime difference: clone the snapshot and only
+        // change `modified`, leaving size + fingerprint byte-identical. No
+        // real filesystem mtime mutation is needed (and would be
+        // platform-fragile); the material comparison must ignore it.
+        let mut after = original.clone();
+        after.modified = Some(SystemTime::now() + std::time::Duration::from_secs(60));
+
+        assert_ne!(
+            original.modified, after.modified,
+            "test setup must actually differ on mtime"
+        );
+        assert_eq!(original.size, after.size);
+        assert_eq!(original.raw_fingerprint, after.raw_fingerprint);
+        assert!(
+            original.materially_matches(&after),
+            "an mtime-only change is not a material conflict"
+        );
+        assert!(
+            after.materially_matches(&original),
+            "material comparison is symmetric"
+        );
+        assert_ne!(
+            original, after,
+            "whole-struct equality still sees the mtime; save must not use it"
+        );
+    }
+
+    #[test]
+    fn from_written_bytes_describes_the_exact_written_bytes() {
+        let dir = test_dir("written");
+        let file = dir.join("c.md");
+        let written = b"\xEF\xBB\xBF# title\r\n";
+        // The helper is called after a completed atomic write, so the target
+        // exists with exactly the bytes that were written.
+        fs::write(&file, written).unwrap();
+
+        let snapshot = DiskSnapshot::from_written_bytes(&file, written).expect("snapshot");
+        assert!(snapshot.exists);
+        assert_eq!(snapshot.size, Some(12));
+        assert_eq!(
+            snapshot.raw_fingerprint,
+            Some(DiskSnapshot::raw_fingerprint(written))
+        );
+        assert_ne!(
+            snapshot.raw_fingerprint,
+            Some(DiskSnapshot::raw_fingerprint(b"# title\n")),
+            "baseline must fingerprint raw written bytes, never normalized text"
+        );
+
+        // The resulting file on disk matches what was claimed written.
+        assert_eq!(fs::read(&file).unwrap(), b"\xEF\xBB\xBF# title\r\n");
+        assert_eq!(
+            snapshot,
+            DiskSnapshot::from_path(&file).expect("from_path agrees")
+        );
+    }
+
+    #[test]
+    fn from_written_bytes_missing_target_is_read_failed() {
+        let dir = test_dir("written-missing");
+        let err = DiskSnapshot::from_written_bytes(&dir.join("gone.md"), b"x")
+            .expect_err("must fail for a missing target");
+        assert!(matches!(err, FileError::ReadFailed { .. }));
     }
 
     #[test]
