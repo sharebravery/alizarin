@@ -1,6 +1,13 @@
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { lifecycleCopy } from '@/lifecycle/copy'
 import type { LifecycleErrorSurface } from '@/lifecycle/document-lifecycle-controller'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 export type LifecycleErrorDialogProps = {
   open: boolean
@@ -11,18 +18,25 @@ export type LifecycleErrorDialogProps = {
 }
 
 /**
- * Compact Alizarin-owned recoverable error dialog (DESIGN_HANDOFF §23.3–23.4).
+ * Compact Alizarin-owned recoverable error dialog (DESIGN_HANDOFF §23.3-23.4).
  *
- * One dialog language, three surfaces:
+ * R6: the interaction layer is the shadcn/ui Dialog primitive on Base UI,
+ * restyled with the existing Alizarin `.lifecycle-*` classes. One dialog
+ * language, three surfaces:
  * - conflict: Save As… (primary, initial focus) / Keep Editing; Escape keeps
  *   editing; no force-overwrite path;
  * - read-error: single OK (primary);
  * - write-error: Save As… (primary, initial focus) / OK; Escape/OK keeps
  *   editing with the current content intact.
  *
- * This is a pure presentation surface: choices are reported through explicit
- * callbacks and the controller decides what they mean. Copy lives in the
- * renderer copy boundary (`src/lifecycle/copy.ts`), filenames stay data.
+ * Choices are reported through explicit callbacks and the controller decides
+ * what they mean. Copy lives in `src/lifecycle/copy.ts`; filenames stay data.
+ * The backdrop is inert (`disablePointerDismissal` on the Base UI Dialog API),
+ * Escape is mapped through the primitive's `escape-key` close reason, initial
+ * focus uses the official `initialFocus` API (Save As…, or OK for read
+ * errors), Tab/Shift+Tab stays contained in the action ring, and
+ * `finalFocus={false}` leaves close-focus restoration to the lifecycle flow
+ * so the primitive never interferes with a subsequent native Open/Save dialog.
  */
 export function LifecycleErrorDialog({
   open,
@@ -31,20 +45,17 @@ export function LifecycleErrorDialog({
   onKeepEditing,
   onOk,
 }: LifecycleErrorDialogProps) {
-  const titleId = useId()
-  const bodyId = useId()
   const saveAsRef = useRef<HTMLButtonElement>(null)
   const keepEditingRef = useRef<HTMLButtonElement>(null)
   const okRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
-    if (!open || surface === null) {
-      return
-    }
-    if (surface.kind === 'read-error') {
-      okRef.current?.focus()
-    } else {
-      saveAsRef.current?.focus()
+    if (open && surface !== null) {
+      if (surface.kind === 'read-error') {
+        okRef.current?.focus()
+      } else {
+        saveAsRef.current?.focus()
+      }
     }
   }, [open, surface])
 
@@ -76,16 +87,6 @@ export function LifecycleErrorDialog({
     : lifecycleCopy.writeError.ok
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      if (isConflict) {
-        onKeepEditing()
-      } else {
-        onOk()
-      }
-      return
-    }
-
     if (event.key !== 'Tab') {
       return
     }
@@ -112,35 +113,43 @@ export function LifecycleErrorDialog({
   }
 
   return (
-    <div className="lifecycle-backdrop">
-      <div
+    <Dialog
+      open={open}
+      disablePointerDismissal
+      onOpenChange={(next, details) => {
+        if (!next && details.reason === 'escape-key') {
+          if (isConflict) {
+            onKeepEditing()
+          } else {
+            onOk()
+          }
+        }
+      }}
+    >
+      <DialogContent
         className="lifecycle-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={bodyId}
+        overlayClassName="lifecycle-backdrop"
+        initialFocus={isReadError ? okRef : saveAsRef}
+        finalFocus={false}
         onKeyDown={handleKeyDown}
       >
-        <h2 className="lifecycle-title" id={titleId}>
-          {title}
-        </h2>
-        <p className="lifecycle-body" id={bodyId}>
-          {body}
-        </p>
+        <DialogTitle className="lifecycle-title">{title}</DialogTitle>
+        <DialogDescription className="lifecycle-body">{body}</DialogDescription>
         <div className="lifecycle-actions">
           {!isReadError && (
-            <button
+            <Button
               ref={saveAsRef}
               type="button"
+              variant="primary"
               className="lifecycle-action lifecycle-primary"
               data-testid="lifecycle-error-save-as"
               onClick={onSaveAs}
             >
               {saveAsLabel}
-            </button>
+            </Button>
           )}
           {isConflict ? (
-            <button
+            <Button
               ref={keepEditingRef}
               type="button"
               className="lifecycle-action"
@@ -148,20 +157,21 @@ export function LifecycleErrorDialog({
               onClick={onKeepEditing}
             >
               {keepEditingLabel}
-            </button>
+            </Button>
           ) : (
-            <button
+            <Button
               ref={okRef}
               type="button"
+              variant={isReadError ? 'primary' : 'default'}
               className={`lifecycle-action${isReadError ? ' lifecycle-primary' : ''}`}
               data-testid="lifecycle-error-ok"
               onClick={onOk}
             >
               {okLabel}
-            </button>
+            </Button>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

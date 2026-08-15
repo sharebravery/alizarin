@@ -51,22 +51,30 @@ function dialogProps(overrides: Partial<DirtyGuardDialogProps> = {}) {
 }
 
 function saveButton(): HTMLButtonElement {
-  return container.querySelector('[data-testid="dirty-guard-save"]') as HTMLButtonElement
+  return document.querySelector('[data-testid="dirty-guard-save"]') as HTMLButtonElement
 }
 function discardButton(): HTMLButtonElement {
-  return container.querySelector('[data-testid="dirty-guard-discard"]') as HTMLButtonElement
+  return document.querySelector('[data-testid="dirty-guard-discard"]') as HTMLButtonElement
 }
 function cancelButton(): HTMLButtonElement {
-  return container.querySelector('[data-testid="dirty-guard-cancel"]') as HTMLButtonElement
+  return document.querySelector('[data-testid="dirty-guard-cancel"]') as HTMLButtonElement
 }
 function dialogElement(): HTMLElement {
-  return container.querySelector('[role="dialog"]') as HTMLElement
+  return document.querySelector('[role="dialog"]') as HTMLElement
 }
 
 function keydown(target: Element, key: string, options: KeyboardEventInit = {}) {
   target.dispatchEvent(
     new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }),
   )
+}
+
+// Base UI applies `initialFocus` on the next animation frame, so focus
+// assertions flush one frame before checking the active element.
+async function flushFocus() {
+  await act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+  })
 }
 
 beforeEach(() => {
@@ -88,8 +96,8 @@ describe('DirtyGuardDialog', () => {
     const props = dialogProps({ open: false })
     renderDialog(props)
 
-    expect(container.querySelector('[role="dialog"]')).toBeNull()
-    expect(container.querySelector('.lifecycle-backdrop')).toBeNull()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.querySelector('.lifecycle-backdrop')).toBeNull()
     expect(container.textContent).toBe('')
     expect(mockedInvoke).not.toHaveBeenCalled()
   })
@@ -111,8 +119,9 @@ describe('DirtyGuardDialog', () => {
     )
   })
 
-  it('focuses Save when the dialog opens', () => {
+  it('focuses Save when the dialog opens', async () => {
     renderDialog(dialogProps())
+    await flushFocus()
 
     expect(document.activeElement).toBe(saveButton())
     expect(saveButton().textContent).toBe('Save')
@@ -222,7 +231,7 @@ describe('DirtyGuardDialog', () => {
     const props = dialogProps()
     renderDialog(props)
 
-    const backdrop = container.querySelector('.lifecycle-backdrop') as HTMLElement
+    const backdrop = document.querySelector('.lifecycle-backdrop') as HTMLElement
     backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     dialogElement().dispatchEvent(new MouseEvent('click', { bubbles: true }))
 
@@ -235,19 +244,19 @@ describe('DirtyGuardDialog', () => {
     const props = dialogProps({ displayPath: '/Users/alizarin/Notes/Draft Note.md' })
     renderDialog(props)
 
-    const docName = container.querySelector('.lifecycle-doc-name')
+    const docName = document.querySelector('.lifecycle-doc-name')
     expect(docName?.textContent).toBe('Draft Note.md')
     expect(container.textContent).not.toContain('/Users/alizarin')
   })
 
   it('handles Windows-style displayPath and hides the file line when null', () => {
     renderDialog(dialogProps())
-    expect(container.querySelector('.lifecycle-doc-name')).toBeNull()
+    expect(document.querySelector('.lifecycle-doc-name')).toBeNull()
 
     renderDialog(
       dialogProps({ displayPath: 'C:\\Users\\alizarin\\Docs\\journal.md' }),
     )
-    expect(container.querySelector('.lifecycle-doc-name')?.textContent).toBe('journal.md')
+    expect(document.querySelector('.lifecycle-doc-name')?.textContent).toBe('journal.md')
     expect(container.textContent).not.toContain('C:\\Users')
   })
 

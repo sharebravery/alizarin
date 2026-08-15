@@ -2,6 +2,13 @@ import { useState } from 'react'
 import { useUiStore } from '@/stores/ui-store'
 import { lifecycleCopy } from '@/lifecycle/copy'
 import type { DocumentLifecycleState } from '@/lifecycle/document-lifecycle-controller'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 
 /**
  * R1 titlebar: the Alizarin visual frame plus the shell-level chrome.
@@ -22,6 +29,14 @@ import type { DocumentLifecycleState } from '@/lifecycle/document-lifecycle-cont
  * presentation surface: every command is a prop wired by the App to the
  * existing DocumentLifecycleController / platform boundary - no command bus,
  * service, store or queue. The menu also owns no lifecycle state.
+ * R6 replaces the hand-rolled menu with the shadcn/ui DropdownMenu primitive
+ * on Base UI, restyled with the existing Alizarin `.menu` classes; commands,
+ * shortcut display and callbacks are unchanged. The menu is non-modal (the
+ * `.menu-backdrop` keeps consuming outside clicks exactly like before),
+ * outside press/Escape close through the primitive's own dismissal flow, and
+ * `finalFocus={false}` preserves the previous no-focus-restore behavior. The
+ * titlebar itself keeps no bottom border so it and the editor form one
+ * continuous visual plane (DESIGN_HANDOFF §8).
  *
  * `data-tauri-drag-region` makes the strip draggable in Tauri's webview,
  * replacing the Electron-only `-webkit-app-region` hint (which WKWebView
@@ -144,91 +159,79 @@ export function Titlebar({
         )}
       </div>
 
-      <div className="title-right">
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={lifecycleCopy.documentMenu.openMenu}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          title={lifecycleCopy.documentMenu.openMenu}
-          data-testid="document-menu-button"
-          onClick={() => setMenuOpen((open) => !open)}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              closeMenu()
-            }
-          }}
+      <DropdownMenu open={menuOpen} modal={false} onOpenChange={setMenuOpen}>
+        <div className="title-right">
+          <DropdownMenuTrigger
+            type="button"
+            className="icon-btn"
+            aria-label={lifecycleCopy.documentMenu.openMenu}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            title={lifecycleCopy.documentMenu.openMenu}
+            data-testid="document-menu-button"
+          >
+            <span className="more-dot" aria-hidden="true">
+              •••
+            </span>
+          </DropdownMenuTrigger>
+        </div>
+        {menuOpen && <div className="menu-backdrop" onClick={closeMenu} />}
+        <DropdownMenuContent
+          className="menu"
+          data-testid="document-menu"
+          align="end"
+          side="bottom"
+          sideOffset={-2}
+          finalFocus={false}
         >
-          <span className="more-dot" aria-hidden="true">
-            •••
-          </span>
-        </button>
-        {menuOpen && (
-          <>
-            <div className="menu-backdrop" onClick={closeMenu} />
-            <div
-              className="menu"
-              role="menu"
-              aria-label={lifecycleCopy.documentMenu.openMenu}
-              data-testid="document-menu"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  closeMenu()
-                }
-              }}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="document-menu-new"
-                onClick={() => run(onNewDocument)}
-              >
-                <span>{lifecycleCopy.documentMenu.newDocument}</span>
-                <span className="shortcut">{shortcut.newDocument}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="document-menu-open"
-                onClick={() => run(onOpenFile)}
-              >
-                <span>{lifecycleCopy.documentMenu.openFile}</span>
-                <span className="shortcut">{shortcut.openFile}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="document-menu-save"
-                onClick={() => run(onSave)}
-              >
-                <span>{lifecycleCopy.documentMenu.save}</span>
-                <span className="shortcut">{shortcut.save}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="document-menu-save-as"
-                onClick={() => run(onSaveAs)}
-              >
-                <span>{lifecycleCopy.documentMenu.saveAs}</span>
-                <span className="shortcut">{shortcut.saveAs}</span>
-              </button>
-              <hr />
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="document-menu-new-window"
-                onClick={() => run(onNewWindow)}
-              >
-                <span>{lifecycleCopy.documentMenu.newWindow}</span>
-                <span className="shortcut">{shortcut.newWindow}</span>
-              </button>
-            </div>
-          </>
-        )}
-      </div>
+          <DropdownMenuItem
+            render={<button type="button" />}
+            nativeButton
+            data-testid="document-menu-new"
+            onClick={() => run(onNewDocument)}
+          >
+            <span>{lifecycleCopy.documentMenu.newDocument}</span>
+            <span className="shortcut">{shortcut.newDocument}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            render={<button type="button" />}
+            nativeButton
+            data-testid="document-menu-open"
+            onClick={() => run(onOpenFile)}
+          >
+            <span>{lifecycleCopy.documentMenu.openFile}</span>
+            <span className="shortcut">{shortcut.openFile}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            render={<button type="button" />}
+            nativeButton
+            data-testid="document-menu-save"
+            onClick={() => run(onSave)}
+          >
+            <span>{lifecycleCopy.documentMenu.save}</span>
+            <span className="shortcut">{shortcut.save}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            render={<button type="button" />}
+            nativeButton
+            data-testid="document-menu-save-as"
+            onClick={() => run(onSaveAs)}
+          >
+            <span>{lifecycleCopy.documentMenu.saveAs}</span>
+            <span className="shortcut">{shortcut.saveAs}</span>
+          </DropdownMenuItem>
+          <DropdownMenuSeparator className="menu-separator" />
+          <DropdownMenuItem
+            render={<button type="button" />}
+            nativeButton
+            data-testid="document-menu-new-window"
+            onClick={() => run(onNewWindow)}
+          >
+            <span>{lifecycleCopy.documentMenu.newWindow}</span>
+            <span className="shortcut">{shortcut.newWindow}</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </header>
   )
 }

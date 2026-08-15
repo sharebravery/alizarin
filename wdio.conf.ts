@@ -22,6 +22,7 @@ export const config = {
   specs: [
     './test/e2e/shell.spec.ts',
     './test/e2e/windows.spec.ts',
+    './test/e2e/ui-foundation.spec.ts',
     './test/e2e/editor.spec.ts',
   ],
   maxInstances: 1,

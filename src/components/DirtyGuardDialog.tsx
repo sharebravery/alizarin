@@ -1,5 +1,12 @@
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { lifecycleCopy } from '@/lifecycle/copy'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 export type DirtyGuardDialogProps = {
   open: boolean
@@ -10,21 +17,28 @@ export type DirtyGuardDialogProps = {
 }
 
 /**
- * Alizarin-owned dirty guard dialog (R4E4A UI foundation).
+ * Alizarin-owned dirty guard dialog (R4E4A UI foundation, R6 UI Foundation).
  *
- * This is a pure presentation surface: it renders the compact centered dialog
- * and reports Save / Discard / Cancel through explicit callbacks. It owns no
- * lifecycle state, calls no platform/Rust API and never restores editor focus -
- * the lifecycle layer decides what happens after an action.
+ * R6: the interaction layer is the shadcn/ui Dialog primitive on Base UI,
+ * restyled with the existing Alizarin `.lifecycle-*` classes - no default
+ * shadcn visuals. This remains a pure presentation surface: it reports
+ * Save / Discard / Cancel through explicit callbacks, owns no lifecycle state
+ * and never calls a platform/Rust API.
  *
- * Keyboard contract (DESIGN_HANDOFF §23.2):
+ * Keyboard/focus contract (DESIGN_HANDOFF §23.1-23.2):
  * - initial focus is Save; Enter activates only the currently focused button
- *   (so the default Enter path is Save and Discard is never implicit);
+ *   (so Discard is never implicit);
  * - Escape is Cancel;
- * - Tab / Shift+Tab cycle between the three buttons only.
+ * - Tab / Shift+Tab stay contained within the three-button ring.
  *
- * The backdrop is intentionally inert: clicking outside the dialog never maps
- * to Cancel; only the buttons or Escape cancel.
+ * The backdrop is intentionally inert: `disablePointerDismissal` is set on
+ * the official Base UI Dialog API, so pointer presses outside the dialog never
+ * dismiss it or map to an action - only the explicit buttons or Escape act.
+ * Escape reaches this surface through the primitive's `onOpenChange` close
+ * reason (`escape-key`) and is mapped to Cancel. Initial focus uses the
+ * official `initialFocus` API (Save); `finalFocus={false}` keeps close-focus
+ * restoration owned by the lifecycle flow (which may open a native Open/Save
+ * dialog next), so the primitive never restores focus on its own.
  */
 export function DirtyGuardDialog({
   open,
@@ -33,8 +47,6 @@ export function DirtyGuardDialog({
   onDiscard,
   onCancel,
 }: DirtyGuardDialogProps) {
-  const titleId = useId()
-  const bodyId = useId()
   const saveRef = useRef<HTMLButtonElement>(null)
   const discardRef = useRef<HTMLButtonElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
@@ -54,26 +66,15 @@ export function DirtyGuardDialog({
     : null
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      onCancel()
-      return
-    }
-
     if (event.key === 'Enter') {
       // Enter activates only the button that currently has focus. With the
       // initial Save focus this is the default safe action; Discard is never
-      // reachable by Enter while Save or Cancel is focused.
-      const target = event.target
-      if (target === saveRef.current) {
+      // reachable by Enter while Save or Cancel is focused. preventDefault
+      // stops the native button activation so it never fires twice.
+      const button = (event.target as HTMLElement).closest('button')
+      if (button !== null) {
         event.preventDefault()
-        onSave()
-      } else if (target === discardRef.current) {
-        event.preventDefault()
-        onDiscard()
-      } else if (target === cancelRef.current) {
-        event.preventDefault()
-        onCancel()
+        button.click()
       }
       return
     }
@@ -105,42 +106,51 @@ export function DirtyGuardDialog({
   }
 
   return (
-    <div className="lifecycle-backdrop">
-      <div
+    <Dialog
+      open={open}
+      disablePointerDismissal
+      onOpenChange={(next, details) => {
+        if (!next && details.reason === 'escape-key') {
+          onCancel()
+        }
+      }}
+    >
+      <DialogContent
         className="lifecycle-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={bodyId}
+        overlayClassName="lifecycle-backdrop"
+        initialFocus={saveRef}
+        finalFocus={false}
         onKeyDown={handleKeyDown}
       >
-        <h2 className="lifecycle-title" id={titleId}>
+        <DialogTitle className="lifecycle-title">
           {lifecycleCopy.dirtyGuard.title}
-        </h2>
+        </DialogTitle>
         {fileName != null && <p className="lifecycle-doc-name">{fileName}</p>}
-        <p className="lifecycle-body" id={bodyId}>
+        <DialogDescription className="lifecycle-body">
           {lifecycleCopy.dirtyGuard.body}
-        </p>
+        </DialogDescription>
         <div className="lifecycle-actions">
-          <button
+          <Button
             ref={saveRef}
             type="button"
+            variant="primary"
             className="lifecycle-action lifecycle-primary"
             data-testid="dirty-guard-save"
             onClick={onSave}
           >
             {lifecycleCopy.dirtyGuard.save}
-          </button>
-          <button
+          </Button>
+          <Button
             ref={discardRef}
             type="button"
+            variant="destructive"
             className="lifecycle-action lifecycle-destructive"
             data-testid="dirty-guard-discard"
             onClick={onDiscard}
           >
             {lifecycleCopy.dirtyGuard.discard}
-          </button>
-          <button
+          </Button>
+          <Button
             ref={cancelRef}
             type="button"
             className="lifecycle-action"
@@ -148,9 +158,9 @@ export function DirtyGuardDialog({
             onClick={onCancel}
           >
             {lifecycleCopy.dirtyGuard.cancel}
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

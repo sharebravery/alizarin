@@ -16,12 +16,17 @@
     "test:e2e": "tauri build --debug --no-bundle --features e2e --config src-tauri/tauri.e2e.conf.json && wdio run ./wdio.conf.ts"
   },
   "dependencies": {
+    "@base-ui/react": "1.7.0",
     "@milkdown/kit": "7.22.1",
     "@milkdown/react": "7.22.1",
     "@tauri-apps/api": "^2",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "lucide-react": "1.31.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "remark-frontmatter": "5.0.0",
+    "tailwind-merge": "3.6.0",
     "zustand": "5.0.15"
   },
   "devDependencies": {

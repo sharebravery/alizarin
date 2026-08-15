@@ -90,7 +90,7 @@ function menuButton(): HTMLButtonElement {
 }
 
 function menuItem(testid: string): HTMLElement | null {
-  return container.querySelector(`[data-testid="${testid}"]`)
+  return document.querySelector(`[data-testid="${testid}"]`)
 }
 
 function openMenu() {

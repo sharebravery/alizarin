@@ -219,7 +219,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
     mockedSaveDocument.mockResolvedValueOnce({ kind: 'conflict' })
     await pressShortcut('s', { metaKey: true })
 
-    const dialog = container.querySelector('[role="dialog"]')
+    const dialog = document.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
     const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
     expect(document.getElementById(titleId)?.textContent).toBe(
@@ -239,7 +239,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
     })
     await pressShortcut('s', { metaKey: true })
 
-    const dialog = container.querySelector('[role="dialog"]')
+    const dialog = document.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
     const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
     expect(document.getElementById(titleId)?.textContent).toBe(
@@ -259,7 +259,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
     })
     await pressShortcut('s', { metaKey: true })
 
-    const dialog = container.querySelector('[role="dialog"]')
+    const dialog = document.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
     const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
     expect(document.getElementById(titleId)?.textContent).toBe(
@@ -276,7 +276,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
     mockedSaveAsDocument.mockResolvedValueOnce({ kind: 'conflict' })
     await pressShortcut('S', { metaKey: true, shiftKey: true })
 
-    const dialog = container.querySelector('[role="dialog"]')
+    const dialog = document.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
     const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
     expect(document.getElementById(titleId)?.textContent).toBe(
@@ -296,7 +296,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
     })
     await pressShortcut('S', { metaKey: true, shiftKey: true })
 
-    const dialog = container.querySelector('[role="dialog"]')
+    const dialog = document.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
     const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
     expect(document.getElementById(titleId)?.textContent).toBe(
@@ -314,11 +314,11 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
     mockedSaveAsDocument.mockResolvedValueOnce({ kind: 'conflict' })
     await pressShortcut('s', { metaKey: true })
 
-    let dialog = container.querySelector('[role="dialog"]')
+    let dialog = document.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
     await act(async () => {
       ;(
-        container.querySelector(
+        document.querySelector(
           '[data-testid="lifecycle-error-save-as"]',
         ) as HTMLButtonElement
       ).click()
@@ -329,7 +329,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
 
     expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
     // The repeated Save As conflict reopens the conflict dialog.
-    dialog = container.querySelector('[role="dialog"]')
+    dialog = document.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
     const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
     expect(document.getElementById(titleId)?.textContent).toBe(
@@ -346,12 +346,12 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
     mockedSaveDocument.mockResolvedValueOnce({ kind: 'conflict' })
     await pressShortcut('s', { metaKey: true })
 
-    const dialog = container.querySelector('[role="dialog"]')
+    const dialog = document.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
 
     act(() => {
       ;(
-        container.querySelector(
+        document.querySelector(
           '[data-testid="lifecycle-error-save-as"]',
         ) as HTMLButtonElement
       ).click()
@@ -361,7 +361,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
     })
 
     expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
-    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
   it('the titlebar warning reopens the dialog after the user closed it', async () => {
@@ -374,26 +374,26 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
     await pressShortcut('s', { metaKey: true })
 
     // The failure dialog opened immediately from the Save command.
-    let dialog = container.querySelector('[role="dialog"]')
+    let dialog = document.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
     act(() => {
       ;(
-        container.querySelector(
+        document.querySelector(
           '[data-testid="lifecycle-error-keep-editing"]',
         ) as HTMLButtonElement
       ).click()
     })
-    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
 
     // The titlebar warning remains the entry to reopen it.
-    const warning = container.querySelector(
+    const warning = document.querySelector(
       '[data-testid="titlebar-warning"]',
     ) as HTMLButtonElement
     expect(warning).not.toBeNull()
     act(() => {
       warning.click()
     })
-    dialog = container.querySelector('[role="dialog"]')
+    dialog = document.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
     const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
     expect(document.getElementById(titleId)?.textContent).toBe(
@@ -410,7 +410,7 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     })
     await pressShortcut('n', { metaKey: true })
 
-    const cancelButton = container.querySelector(
+    const cancelButton = document.querySelector(
       '[data-testid="dirty-guard-cancel"]',
     ) as HTMLButtonElement
     expect(cancelButton).not.toBeNull()
@@ -433,7 +433,7 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     await act(async () => {
       await flushTicks()
     })
-    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
 
     // Shortcuts are restored: New Window runs directly (no guard involved).
     await pressShortcut('N', { metaKey: true, shiftKey: true })
@@ -443,7 +443,7 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     // being swallowed or queued behind the canceled operation.
     await pressShortcut('o', { metaKey: true })
     expect(
-      container.querySelector('[data-testid="dirty-guard-cancel"]'),
+      document.querySelector('[data-testid="dirty-guard-cancel"]'),
     ).not.toBeNull()
     expect(mockedOpenDocument).not.toHaveBeenCalled()
   })
@@ -457,7 +457,7 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     mockedSaveDocument.mockResolvedValueOnce({ kind: 'conflict' })
     await pressShortcut('s', { metaKey: true })
 
-    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
 
     await pressShortcut('n', { metaKey: true })
     await pressShortcut('o', { metaKey: true })
@@ -474,7 +474,7 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     // Keep Editing closes the dialog; shortcuts work again.
     act(() => {
       ;(
-        container.querySelector(
+        document.querySelector(
           '[data-testid="lifecycle-error-keep-editing"]',
         ) as HTMLButtonElement
       ).click()
@@ -482,7 +482,7 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     await act(async () => {
       await flushTicks()
     })
-    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
 
     await pressShortcut('N', { metaKey: true, shiftKey: true })
     expect(mockedNewWindow).toHaveBeenCalledTimes(1)
