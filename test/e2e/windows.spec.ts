@@ -16,6 +16,7 @@
 
 import assert from 'node:assert'
 import { withExecuteOptions } from '@wdio/tauri-service'
+import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
 
 /** Invoke the Rust `identity` command from a specific window's context. */
 async function invokeIdentity(windowLabel: string): Promise<string> {
@@ -29,6 +30,7 @@ async function invokeIdentity(windowLabel: string): Promise<string> {
 
 describe('Alizarin R1 multi-window boundary', () => {
   it('starts with only the main window', async () => {
+    await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
     const shell = await $('[data-testid="alizarin-shell"]')
     await shell.waitForExist({ timeout: 15000 })
 
@@ -55,6 +57,41 @@ describe('Alizarin R1 multi-window boundary', () => {
     await browser.waitUntil(
       async () => (await browser.tauri.listWindows()).includes('editor-1'),
       { timeout: 15000, timeoutMsg: 'editor-1 window never appeared' },
+    )
+
+    // Fresh editor windows autofocus their writing surface: wait for the
+    // Milkdown surface to mount in the new window - without clicking or
+    // calling focus() and without a WebDriver window switch (the switch itself
+    // can blur the document) - then assert it owns that window's
+    // document.activeElement.
+    await browser.waitUntil(
+      async () => {
+        try {
+          const mounted = await browser.tauri.execute(
+            (tauri: unknown) =>
+              document.querySelector('.milkdown [contenteditable]') != null,
+            withExecuteOptions({ windowLabel: 'editor-1' }),
+          )
+          if (!mounted) {
+            return false
+          }
+          return browser.tauri.execute(
+            (tauri: unknown) => {
+              const surface = document.querySelector('.milkdown [contenteditable]')
+              return surface != null && document.activeElement === surface
+            },
+            withExecuteOptions({ windowLabel: 'editor-1' }),
+          )
+        } catch {
+          // The window exists in Tauri but its webview may not accept execute
+          // yet; keep polling.
+          return false
+        }
+      },
+      {
+        timeout: 15000,
+        timeoutMsg: 'new editor window must autofocus its writing surface',
+      },
     )
 
     const windows = await browser.tauri.listWindows()

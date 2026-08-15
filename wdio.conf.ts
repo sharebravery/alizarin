@@ -20,6 +20,7 @@ export const config = {
   // (which creates a second window) must run LAST - windows.spec asserts the
   // fresh-app state (only `main`, first editor label is `editor-1`).
   specs: [
+    './test/e2e/startup-window.spec.ts',
     './test/e2e/shell.spec.ts',
     './test/e2e/windows.spec.ts',
     './test/e2e/ui-foundation.spec.ts',

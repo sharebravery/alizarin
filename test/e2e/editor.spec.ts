@@ -1,5 +1,12 @@
 // R2.7 WebdriverIO Tauri editor E2E (IMPLEMENTATION_PLAN.md R2.7).
 //
+// Startup autofocus note: the fresh-main-window writing surface mounts during
+// app boot, before the embedded WebDriver session attaches, so boot-time
+// `document.activeElement` is not observable through this harness. Autofocus
+// is verified two ways: the new-window autofocus E2E in windows.spec.ts (the
+// surface mounts after the session attaches) and the real-input first-key
+// acceptance on macOS (docs/E2E_TESTING.md §6), which passes.
+//
 // Drives the real Milkdown Kit editor inside the running Tauri app and verifies the
 // desktop-editor baseline: load + focus, typing, paste (markdown), undo/redo,
 // the selection toolbar, programmatic replacement, and per-window
@@ -21,6 +28,7 @@
 import assert from 'node:assert'
 import { Key } from 'webdriverio'
 import { withExecuteOptions } from '@wdio/tauri-service'
+import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
 
 const EDITOR_SEL = '.milkdown [contenteditable]'
 
@@ -86,6 +94,9 @@ async function replaceMarkdown(label: string, markdown: string): Promise<void> {
  *  insertion into the contentEditable, which the DOM observer reconciles into
  *  a real (undoable) document transaction. WKWebView's WebDriver keystrokes and
  *  synthetic `beforeinput` both fail to produce this. */
+// This helper intentionally focuses the editor because WebDriver cannot type
+// into the surface on its own. It is an INPUT helper and must never be used as
+// evidence for startup autofocus (docs/E2E_TESTING.md §6).
 async function typeText(label: string, text: string): Promise<void> {
   await browser.tauri.execute(
     (_tauri: unknown, md: string) => {
@@ -219,12 +230,16 @@ describe('Alizarin R2 editor', () => {
   // first and may have consumed that label).
   let secondWindow = ''
 
+  before(async () => {
+    await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
+  })
+
   // Reset the main editor between single-window tests so they don't leak state.
   beforeEach(async () => {
     await replaceMarkdown('main', '')
   })
 
-  it('loads the Milkdown Kit editor and receives focus', async () => {
+  it('editor mounts and is editable', async () => {
     const ed = await focusEditor('main')
     assert.ok(await ed.isExisting(), 'Milkdown Kit .milkdown surface must mount')
     assert.equal(await isEditable('main'), true, 'editor surface must be editable')

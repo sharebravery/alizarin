@@ -1,8 +1,8 @@
 // UI Foundation checkpoint real-app acceptance (docs/UI_FOUNDATION.md §15-16).
 //
 // Drives the migrated shadcn/ui (Base UI) surfaces in the real Tauri app:
-// - first-launch default window is 1000×700; macOS collapsed-sidebar
-//   traffic-light clearance and the Sidebar chrome drag spacer;
+// - macOS collapsed-sidebar traffic-light clearance and the Sidebar chrome
+//   drag spacer (startup default size is covered by startup-window.spec);
 // - titlebar and editor are one continuous visual plane (no bottom border);
 // - overflow DropdownMenu: five commands, Alizarin styling, Escape close,
 //   keyboard Arrow/Enter activation;
@@ -10,7 +10,7 @@
 //   proceeds (Tab containment / Enter activation are native keyboard
 //   behavior, covered by manual real-keyboard acceptance);
 // - full-height Sidebar with Files/Outline tabs, open/closed states;
-// - responsive acceptance at 1260×824, 960×700 and 720×480: no document
+// - responsive acceptance at 1260×824, 1000×700 and 720×480: no document
 //   chrome overflow, menu/dialog inside the viewport, editor stays writable;
 // - accessible names for icon-only controls and titlebar truncation.
 //
@@ -22,6 +22,12 @@
 import assert from 'node:assert'
 import { Key } from 'webdriverio'
 import { withExecuteOptions } from '@wdio/tauri-service'
+import {
+  E2E_VIEWPORT,
+  readViewport,
+  RESPONSIVE_VIEWPORTS,
+  setLogicalViewport,
+} from './viewport'
 
 const EDITOR_SEL = '.milkdown [contenteditable]'
 
@@ -96,13 +102,6 @@ async function rect(selector: string): Promise<{
     },
     withExecuteOptions({ windowLabel: 'main' }),
     selector,
-  )
-}
-
-async function viewportSize(): Promise<{ width: number; height: number }> {
-  return browser.tauri.execute(
-    (_tauri: unknown) => ({ width: window.innerWidth, height: window.innerHeight }),
-    withExecuteOptions({ windowLabel: 'main' }),
   )
 }
 
@@ -208,49 +207,16 @@ async function waitForFocus(testid: string): Promise<void> {
   })
 }
 
-async function setWindowSize(width: number, height: number): Promise<void> {
-  // The embedded WebDriver applies the rect in physical pixels, so scale by
-  // the device pixel ratio to reach the intended CSS-pixel viewport.
-  const dpr = await browser.tauri.execute(
-    (_tauri: unknown) => window.devicePixelRatio,
-    withExecuteOptions({ windowLabel: 'main' }),
-  )
-  await browser.setWindowSize(width * dpr, height * dpr)
-  await browser.waitUntil(async () => {
-    const size = await viewportSize()
-    return size.width === width && size.height === height
-  }, {
-    timeout: 10000,
-    timeoutMsg: `window must reach ${width}x${height}`,
-  })
-  await browser.pause(200)
-}
-
 describe('UI Foundation checkpoint in the real Tauri app', () => {
-  it('starts at the 1000x700 first-launch default with collapsed-sidebar traffic-light clearance', async () => {
-    await waitForEditor()
-    const size = await viewportSize()
-    assert.equal(size.width, 1000, 'first-launch default width must be 1000')
-    assert.equal(size.height, 700, 'first-launch default height must be 700')
-
-    // macOS, sidebar collapsed: the titlebar clears the native traffic lights.
-    const platform = await browser.tauri.execute(
-      (_tauri: unknown) => document.documentElement.dataset.platform ?? '',
-      withExecuteOptions({ windowLabel: 'main' }),
-    )
-    if (platform === 'darwin') {
-      const collapsedPadding = await computedStyles('.titlebar', ['padding-left'])
-      assert.equal(
-        collapsedPadding['padding-left'],
-        '78px',
-        'collapsed sidebar must keep titlebar traffic-light clearance',
-      )
-    }
+  beforeEach(async () => {
+    // Ordinary E2E runs at the canonical viewport unless a test explicitly
+    // concerns responsive or startup geometry (docs/E2E_TESTING.md §2).
+    await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
   })
 
   it('keeps the titlebar and editor on one continuous visual plane', async () => {
     await waitForEditor()
-    await setWindowSize(1260, 824)
+    await setLogicalViewport(1260, 824)
     assert.equal(
       await computedStyles('.titlebar', ['border-bottom-width']).then((s) => s['border-bottom-width']),
       '0px',
@@ -457,7 +423,7 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
     await sidebar.waitForExist({ timeout: 5000 })
 
     const asideRect = await rect('[aria-label="Sidebar"]')
-    const viewport = await viewportSize()
+    const viewport = await readViewport()
     assert.ok(asideRect, 'sidebar must exist')
     assert.equal(asideRect.top, 0, 'sidebar must start at the window top')
     assert.ok(
@@ -544,15 +510,11 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
     }
   })
 
-  it('responsive acceptance at 960x700 and 720x480 without chrome overflow', async () => {
-    for (const [width, height] of [
-      [1260, 824],
-      [960, 700],
-      [720, 480],
-    ] as const) {
-      await setWindowSize(width, height)
+  it('responsive acceptance at 1260x824, 1000x700 and 720x480 without chrome overflow', async () => {
+    for (const { width, height } of RESPONSIVE_VIEWPORTS) {
+      await setLogicalViewport(width, height)
 
-      const viewport = await viewportSize()
+      const viewport = await readViewport()
       assert.equal(viewport.width, width, `viewport width must be ${width}`)
       assert.equal(viewport.height, height, `viewport height must be ${height}`)
 

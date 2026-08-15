@@ -8,9 +8,11 @@
 // in windows.spec.ts, which already uses execute).
 
 import assert from 'node:assert'
+import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
 
 describe('Alizarin shell', () => {
   it('shows the shell and sidebar toggle', async () => {
+    await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
     const shell = await $('[data-testid="alizarin-shell"]')
     await shell.waitForExist({ timeout: 15000 })
     assert.ok(await shell.isExisting(), 'alizarin shell must render')
