@@ -40,7 +40,7 @@
 // to supply a writable path (DOCUMENT_LIFECYCLE.md §9).
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::MutexGuard;
 
 use serde::Serialize;
@@ -106,6 +106,15 @@ pub enum SaveAsCommitResult {
         session_id: Uuid,
         display_path: String,
     },
+    /// The final canonical target became actively owned by another window
+    /// between the written reservation and commit. The written file remains
+    /// a valid saved copy, the old identity stays active, and only this
+    /// Save As op is removed. `window` names the owner the renderer can
+    /// focus.
+    AlreadyOpen {
+        window: WindowLabel,
+        display_path: String,
+    },
 }
 
 /// Typed result of an abort; always `aborted`, including repeated calls.
@@ -131,8 +140,9 @@ pub enum SaveAsDocumentError {
     /// The op no longer matches the caller's current epoch, phase or
     /// existence - stale same-caller work. The stale op (if any) is removed
     /// by the caller; a foreign op is never modified. A written file is
-    /// never deleted.
-    Superseded { op_id: String },
+    /// never deleted. No fabricated op id is returned: the renderer already
+    /// owns the op id when it calls commit/abort.
+    Superseded,
     /// The target could not be canonicalized or its written state could not
     /// be snapshotted.
     ReadFailed { message: String },
@@ -145,12 +155,6 @@ pub enum SaveAsDocumentError {
 }
 
 impl SaveAsDocumentError {
-    fn superseded(op_id: Uuid) -> Self {
-        SaveAsDocumentError::Superseded {
-            op_id: op_id.to_string(),
-        }
-    }
-
     fn read_failed(err: FileError) -> Self {
         SaveAsDocumentError::ReadFailed {
             message: err.to_string(),
@@ -196,7 +200,7 @@ pub fn save_as_core(
     markdown: &str,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
     // §11.1: validate basename, then canonicalize the existing parent.
-    let basename = validate_basename(selected)?;
+    validate_basename(selected)?;
     let parent = selected.parent().ok_or_else(|| {
         SaveAsDocumentError::write_failed_message("Save As target has no parent directory")
     })?;
@@ -220,7 +224,13 @@ pub fn save_as_core(
     }
     let target = parent_canonical.join(&basename);
 
-    if target.exists() {
+    let target_exists = target.try_exists().map_err(|err| {
+        SaveAsDocumentError::read_failed_message(format!(
+            "cannot check Save As target {}: {err}",
+            target.display()
+        ))
+    })?;
+    if target_exists {
         save_as_existing_target(state, caller, &target, markdown)
     } else {
         save_as_missing_target(state, caller, &target, markdown)
@@ -256,8 +266,8 @@ fn save_as_existing_target(
             Err(SaveDocumentError::InvalidSession { .. }) => {
                 // The active identity moved between our check and the Normal
                 // Save revalidation: stale same-caller work. There is no op
-                // in this path, so the cleanup id is nil (removal no-ops).
-                Err(SaveAsDocumentError::superseded(Uuid::nil()))
+                // in this path.
+                Err(SaveAsDocumentError::Superseded)
             }
             Err(SaveDocumentError::ReadFailed { message }) => {
                 Err(SaveAsDocumentError::ReadFailed { message })
@@ -333,12 +343,20 @@ fn save_as_existing_target(
 
     // Encode with the inherited/default envelope and replace atomically.
     let encoded = envelope.encode(markdown);
-    atomic_write(&final_canonical, &encoded).map_err(SaveAsDocumentError::write_failed)?;
+    if let Err(err) = atomic_write(&final_canonical, &encoded) {
+        cleanup_own_save_as_op(state, caller, op_id)?;
+        return Err(SaveAsDocumentError::write_failed(err));
+    }
 
     // Baseline from the exact written bytes - never from a second read that
     // could absorb an external race (FILE_SAFETY.md §9, §11.2).
-    let baseline = DiskSnapshot::from_written_bytes(&final_canonical, &encoded)
-        .map_err(SaveAsDocumentError::read_failed)?;
+    let baseline = match DiskSnapshot::from_written_bytes(&final_canonical, &encoded) {
+        Ok(baseline) => baseline,
+        Err(err) => {
+            cleanup_own_save_as_op(state, caller, op_id)?;
+            return Err(SaveAsDocumentError::read_failed(err));
+        }
+    };
 
     advance_to_written(state, caller, op_id, &final_canonical, baseline, envelope)?;
 
@@ -394,14 +412,27 @@ fn save_as_missing_target(
     };
 
     let encoded = envelope.encode(markdown);
-    atomic_write(provisional, &encoded).map_err(SaveAsDocumentError::write_failed)?;
-    let baseline = DiskSnapshot::from_written_bytes(provisional, &encoded)
-        .map_err(SaveAsDocumentError::read_failed)?;
+    if let Err(err) = atomic_write(provisional, &encoded) {
+        cleanup_own_save_as_op(state, caller, op_id)?;
+        return Err(SaveAsDocumentError::write_failed(err));
+    }
+    let baseline = match DiskSnapshot::from_written_bytes(provisional, &encoded) {
+        Ok(baseline) => baseline,
+        Err(err) => {
+            cleanup_own_save_as_op(state, caller, op_id)?;
+            return Err(SaveAsDocumentError::read_failed(err));
+        }
+    };
 
     // Let the filesystem reveal the final identity of the created target
     // (case/spelling aliases collapse here; no string normalization).
-    let final_canonical =
-        canonicalize_existing(provisional).map_err(SaveAsDocumentError::read_failed)?;
+    let final_canonical = match canonicalize_existing(provisional) {
+        Ok(final_canonical) => final_canonical,
+        Err(err) => {
+            cleanup_own_save_as_op(state, caller, op_id)?;
+            return Err(SaveAsDocumentError::read_failed(err));
+        }
+    };
     let display_path = display_path(&final_canonical);
 
     // Final file lane acquired while the parent resolution lane remains held.
@@ -442,7 +473,7 @@ fn resolve_and_mark_written(
         DocumentOpKind::SaveAs,
         DocumentOpPhase::Reserved,
     ) {
-        return Err(stale_save_as_op(&mut documents, err, op_id));
+        return Err(stale_save_as_op(&mut documents, caller, err, op_id));
     }
 
     // Another window won ownership of the final canonical path while we
@@ -501,7 +532,7 @@ fn advance_to_written(
         DocumentOpKind::SaveAs,
         DocumentOpPhase::Reserved,
     ) {
-        return Err(stale_save_as_op(&mut documents, err, op_id));
+        return Err(stale_save_as_op(&mut documents, caller, err, op_id));
     }
 
     let op = documents
@@ -539,7 +570,7 @@ pub fn commit_save_as_core(
         DocumentOpKind::SaveAs,
         DocumentOpPhase::Written,
     ) {
-        return Err(stale_save_as_op(&mut documents, err, op_id));
+        return Err(stale_save_as_op(&mut documents, caller, err, op_id));
     }
 
     let op = documents
@@ -550,7 +581,7 @@ pub fn commit_save_as_core(
         // A Written op always carries the candidate; a missing candidate is
         // invariant corruption - fail closed on the op.
         documents.remove_pending_op(op_id);
-        return Err(SaveAsDocumentError::superseded(op_id));
+        return Err(SaveAsDocumentError::Superseded);
     };
 
     let display_path = display_path(&op.target_path);
@@ -567,8 +598,11 @@ pub fn commit_save_as_core(
         // copy and the old identity stays active.
         documents.remove_pending_op(op_id);
         return match err {
-            DocumentsError::PathAlreadyOwned { .. } => {
-                Err(SaveAsDocumentError::superseded(op_id))
+            DocumentsError::PathAlreadyOwned { window, .. } => {
+                Ok(SaveAsCommitResult::AlreadyOpen {
+                    window,
+                    display_path,
+                })
             }
             other => Err(SaveAsDocumentError::recovery_error(format!(
                 "cannot attach Save As session: {other:?}"
@@ -616,12 +650,12 @@ pub fn abort_save_as_core(
     if op.window != caller {
         // Foreign op: preserved. The internal caller mismatch surfaces as the
         // stable `superseded` outcome.
-        return Err(SaveAsDocumentError::superseded(op_id));
+        return Err(SaveAsDocumentError::Superseded);
     }
     if op.kind != DocumentOpKind::SaveAs {
         // Same-window non-SaveAs op (e.g. Open): abortSaveAs must not delete
         // it; this is not the op this abort targets.
-        return Err(SaveAsDocumentError::superseded(op_id));
+        return Err(SaveAsDocumentError::Superseded);
     }
 
     documents.remove_pending_op(op_id);
@@ -640,20 +674,50 @@ fn lock_documents<'a>(
     })
 }
 
+/// Remove the caller's own Save As op, if any, after a failed pre-Written
+/// write/snapshot/canonicalization step.
+///
+/// Fallible: a poisoned `Documents` lock surfaces as `recovery-error`
+/// instead of being silently swallowed, so an untrustworthy state domain is
+/// never downgraded to a recoverable read/write error. Cleanup is strictly
+/// scoped to the caller's own `DocumentOpKind::SaveAs` op; foreign ops and
+/// same-window non-SaveAs ops are never removed. This helper only removes
+/// the op - it never deletes or restores a file that was already written.
+fn cleanup_own_save_as_op(
+    state: &AppState,
+    caller: &str,
+    op_id: Uuid,
+) -> Result<(), SaveAsDocumentError> {
+    let mut documents = lock_documents(state)?;
+    let Some(op) = documents.pending_op(&op_id) else {
+        return Ok(());
+    };
+    if op.window == caller && op.kind == DocumentOpKind::SaveAs {
+        documents.remove_pending_op(op_id);
+    }
+    Ok(())
+}
+
 /// Map a failed op advance to `superseded`, removing only the caller's own
-/// op. A foreign op (caller mismatch) is never modified or removed.
+/// Save As op. Foreign ops and same-window non-SaveAs ops (e.g. Open) are
+/// never modified or removed.
 fn stale_save_as_op(
     documents: &mut Documents,
+    caller: &str,
     err: DocumentsError,
     op_id: Uuid,
 ) -> SaveAsDocumentError {
     match err {
         DocumentsError::PendingOpCallerMismatch { .. } => {}
         _ => {
-            documents.remove_pending_op(op_id);
+            if let Some(op) = documents.pending_op(&op_id) {
+                if op.window == caller && op.kind == DocumentOpKind::SaveAs {
+                    documents.remove_pending_op(op_id);
+                }
+            }
         }
     }
-    SaveAsDocumentError::superseded(op_id)
+    SaveAsDocumentError::Superseded
 }
 
 /// Validate that the selected target has a usable basename (FILE_SAFETY.md
@@ -813,6 +877,7 @@ mod tests {
             SaveAsCommitResult::Committed { session_id, display_path } => {
                 (session_id, display_path)
             }
+            other => panic!("expected committed, got {other:?}"),
         }
     }
 
@@ -1186,6 +1251,250 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn existing_target_write_failure_leaves_no_reservation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("existing-write-fail");
+        let target = fixture(&dir, "target.md", b"# target\n");
+
+        // A read-only parent makes same-directory temp creation fail while
+        // canonicalization and reads still work, isolating the write step.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = save_as_core(&state, "editor-1", &target, "# overwrite\n");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(matches!(result, Err(SaveAsDocumentError::WriteFailed { .. })));
+        assert_eq!(fs::read(&target).unwrap(), b"# target\n", "no write");
+        assert!(
+            state
+                .lock_documents()
+                .expect("lock Documents")
+                .pending_ops
+                .is_empty(),
+            "a failed existing-target write must not leak a reservation"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_target_write_failure_leaves_no_reservation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("missing-write-fail");
+        let target = dir.join("new.md");
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = save_as_core(&state, "editor-1", &target, "# new\n");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(matches!(result, Err(SaveAsDocumentError::WriteFailed { .. })));
+        assert!(!target.exists(), "no file may be created on a failed write");
+        assert!(
+            state
+                .lock_documents()
+                .expect("lock Documents")
+                .pending_ops
+                .is_empty(),
+            "a failed missing-target write must not leak a reservation"
+        );
+    }
+
+    #[test]
+    fn post_write_cleanup_removes_only_own_save_as_op_and_preserves_file() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        register(&state, "editor-2");
+        let dir = test_dir("post-write-cleanup");
+        let file = fixture(&dir, "written.md", b"# written\n");
+        let own_op_id = Uuid::new_v4();
+        let foreign_op_id = Uuid::new_v4();
+        let open_op_id = Uuid::new_v4();
+        {
+            let mut documents = state.lock_documents().expect("lock Documents");
+            for (id, window, kind, phase) in [
+                (
+                    own_op_id,
+                    "editor-1".to_owned(),
+                    DocumentOpKind::SaveAs,
+                    DocumentOpPhase::Reserved,
+                ),
+                (
+                    foreign_op_id,
+                    "editor-2".to_owned(),
+                    DocumentOpKind::SaveAs,
+                    DocumentOpPhase::Reserved,
+                ),
+                (
+                    open_op_id,
+                    "editor-1".to_owned(),
+                    DocumentOpKind::Open,
+                    DocumentOpPhase::Prepared,
+                ),
+            ] {
+                documents
+                    .insert_pending_op(PendingDocumentOp {
+                        id,
+                        window,
+                        epoch: 0,
+                        target_path: file.clone(),
+                        kind,
+                        phase,
+                        candidate: None,
+                    })
+                    .expect("insert op");
+            }
+        }
+
+        cleanup_own_save_as_op(&state, "editor-1", own_op_id).expect("cleanup succeeds");
+
+        assert_eq!(
+            op_of(&state, own_op_id),
+            None,
+            "the caller's own Save As op is cleaned up"
+        );
+        assert_eq!(
+            op_of(&state, foreign_op_id).unwrap().window,
+            "editor-2",
+            "a foreign op is never removed"
+        );
+        assert_eq!(
+            op_of(&state, open_op_id).unwrap().kind,
+            DocumentOpKind::Open,
+            "a same-window Open op is never removed"
+        );
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            b"# written\n",
+            "cleanup must never delete or restore a written file"
+        );
+    }
+
+    #[test]
+    fn poisoned_cleanup_returns_recovery_error() {
+        let state = Arc::new(AppState::new());
+        register(&state, "editor-1");
+        let dir = test_dir("cleanup-poison");
+        let file = fixture(&dir, "a.md", b"# a\n");
+        let op_id = Uuid::new_v4();
+        {
+            let mut documents = state.lock_documents().expect("lock Documents");
+            documents
+                .insert_pending_op(PendingDocumentOp {
+                    id: op_id,
+                    window: "editor-1".to_owned(),
+                    epoch: 0,
+                    target_path: file,
+                    kind: DocumentOpKind::SaveAs,
+                    phase: DocumentOpPhase::Reserved,
+                    candidate: None,
+                })
+                .expect("insert own Save As op");
+        }
+
+        let state_for_panic = Arc::clone(&state);
+        let handle = thread::spawn(move || {
+            let _guard = state_for_panic
+                .lock_documents()
+                .expect("fresh Documents lock");
+            panic!("holder dies while holding Documents");
+        });
+        assert!(handle.join().is_err(), "holder must panic");
+
+        let result = cleanup_own_save_as_op(&state, "editor-1", op_id);
+        assert!(
+            matches!(result, Err(SaveAsDocumentError::RecoveryError { .. })),
+            "poisoned cleanup must fail closed, got {result:?}"
+        );
+
+        // The failure is stable: later attempts still report recovery-error.
+        assert!(matches!(
+            cleanup_own_save_as_op(&state, "editor-1", op_id),
+            Err(SaveAsDocumentError::RecoveryError { .. })
+        ));
+    }
+
+    #[test]
+    fn commit_save_as_never_removes_a_same_window_open_op() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("commit-open");
+        let file = fixture(&dir, "a.md", b"# a\n");
+        let open_op_id = Uuid::new_v4();
+        {
+            let mut documents = state.lock_documents().expect("lock Documents");
+            documents
+                .insert_pending_op(PendingDocumentOp {
+                    id: open_op_id,
+                    window: "editor-1".to_owned(),
+                    epoch: 0,
+                    target_path: file,
+                    kind: DocumentOpKind::Open,
+                    phase: DocumentOpPhase::Prepared,
+                    candidate: None,
+                })
+                .expect("insert Open op");
+        }
+
+        assert_eq!(
+            commit_save_as_core(&state, "editor-1", open_op_id),
+            Err(SaveAsDocumentError::Superseded)
+        );
+        let op = op_of(&state, open_op_id).expect("Open op preserved");
+        assert_eq!(op.kind, DocumentOpKind::Open);
+        assert_eq!(op.phase, DocumentOpPhase::Prepared);
+    }
+
+    #[test]
+    fn commit_save_as_returns_already_open_when_another_window_wins_after_written() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        register(&state, "editor-2");
+        let dir = test_dir("commit-race");
+        let target = dir.join("new.md");
+        let (op_id, _) = expect_written(
+            save_as_core(&state, "editor-1", &target, "# new\n").expect("written"),
+        );
+        let final_canonical =
+            canonicalize_existing(&target).expect("canonicalize written target");
+
+        // Another window claims the final canonical path after our write but
+        // before commit.
+        let competing = FileSession {
+            id: Uuid::new_v4(),
+            canonical_path: final_canonical.clone(),
+            baseline: DiskSnapshot::from_path(&final_canonical).expect("baseline"),
+            envelope: TextEnvelope::detect(b"# new"),
+        };
+        state
+            .lock_documents()
+            .expect("lock Documents")
+            .attach_session(&"editor-2".to_owned(), competing)
+            .expect("attach competing owner");
+
+        let result =
+            commit_save_as_core(&state, "editor-1", op_id).expect("typed already-open result");
+        assert_eq!(
+            result,
+            SaveAsCommitResult::AlreadyOpen {
+                window: "editor-2".to_owned(),
+                display_path: "new.md".to_owned(),
+            }
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"# new", "written file stays");
+        assert_eq!(active(&state, "editor-1"), None, "old Untitled identity stays");
+        assert_eq!(
+            owner_of(&state, &final_canonical),
+            Some("editor-2".to_owned())
+        );
+        assert_eq!(op_of(&state, op_id), None, "own op removed");
+    }
+
     #[test]
     fn stale_epoch_commit_is_superseded_and_removes_only_own_op() {
         let state = AppState::new();
@@ -1204,12 +1513,7 @@ mod tests {
             .epoch = 1;
 
         let err = commit_save_as_core(&state, "editor-1", op_id).expect_err("stale commit");
-        assert_eq!(
-            err,
-            SaveAsDocumentError::Superseded {
-                op_id: op_id.to_string()
-            }
-        );
+        assert_eq!(err, SaveAsDocumentError::Superseded);
         assert_eq!(op_of(&state, op_id), None, "stale own op is cleaned up");
         assert_eq!(active(&state, "editor-1"), None, "no session attached");
         assert_eq!(epoch_of(&state, "editor-1"), 1, "no additional bump");
@@ -1229,15 +1533,11 @@ mod tests {
 
         assert_eq!(
             commit_save_as_core(&state, "editor-2", op_id),
-            Err(SaveAsDocumentError::Superseded {
-                op_id: op_id.to_string()
-            })
+            Err(SaveAsDocumentError::Superseded)
         );
         assert_eq!(
             abort_save_as_core(&state, "editor-2", op_id),
-            Err(SaveAsDocumentError::Superseded {
-                op_id: op_id.to_string()
-            })
+            Err(SaveAsDocumentError::Superseded)
         );
 
         let op = op_of(&state, op_id).expect("foreign op preserved");
@@ -1277,9 +1577,7 @@ mod tests {
 
         assert_eq!(
             abort_save_as_core(&state, "editor-1", open_op_id),
-            Err(SaveAsDocumentError::Superseded {
-                op_id: open_op_id.to_string()
-            })
+            Err(SaveAsDocumentError::Superseded)
         );
         let op = op_of(&state, open_op_id).expect("Open op preserved");
         assert_eq!(op.kind, DocumentOpKind::Open);
@@ -1634,15 +1932,20 @@ mod tests {
             r#"{"kind":"committed","sessionId":"00000000-0000-0000-0000-000000000000","displayPath":"new.md"}"#
         );
         assert_eq!(
+            serde_json::to_string(&SaveAsCommitResult::AlreadyOpen {
+                window: "editor-1".to_owned(),
+                display_path: "new.md".to_owned(),
+            })
+            .expect("serialize"),
+            r#"{"kind":"already-open","window":"editor-1","displayPath":"new.md"}"#
+        );
+        assert_eq!(
             serde_json::to_string(&AbortSaveAsResult::Aborted).expect("serialize"),
             r#"{"kind":"aborted"}"#
         );
         assert_eq!(
-            serde_json::to_string(&SaveAsDocumentError::Superseded {
-                op_id: "abc".to_owned()
-            })
-            .expect("serialize"),
-            r#"{"kind":"superseded","opId":"abc"}"#
+            serde_json::to_string(&SaveAsDocumentError::Superseded).expect("serialize"),
+            r#"{"kind":"superseded"}"#
         );
         assert_eq!(
             serde_json::to_string(&SaveAsDocumentError::ReadFailed {
