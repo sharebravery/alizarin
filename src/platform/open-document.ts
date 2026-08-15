@@ -35,9 +35,14 @@ export type OpenDocumentResult =
     }
   | { kind: 'canceled' }
 
-/** Stable semantic Open errors, mirroring the Rust `OpenDocumentError`. */
+/**
+ * Stable semantic Open errors, mirroring the Rust `OpenDocumentError`.
+ * `superseded` surfaces when the Reserved → Prepared re-validation finds
+ * stale same-caller work (DOCUMENT_LIFECYCLE.md §7).
+ */
 export type OpenDocumentError =
   | { kind: 'read-failed'; message: string }
+  | { kind: 'superseded'; opId: string }
   | { kind: 'recovery-error'; message: string }
 
 /** Typed outcome of `commitOpen()`. */

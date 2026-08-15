@@ -242,8 +242,11 @@ pub fn open_prepare_core(
         Ok(read) => read,
         Err(err) => {
             // A failed prepare must not leave a stale busy reservation
-            // behind; remove the caller's own op best-effort.
-            remove_own_op(state, caller, op_id);
+            // behind; remove the caller's own Open op. The cleanup is
+            // fallible: if Documents is poisoned the authoritative state
+            // cannot be trusted, and `recovery-error` outranks the original
+            // read failure (fail closed, never downgrade to read-failed).
+            cleanup_own_open_op(state, caller, op_id)?;
             return Err(OpenDocumentError::read_failed(err));
         }
     };
@@ -456,17 +459,26 @@ fn lock_documents<'a>(state: &'a AppState) -> Result<MutexGuard<'a, Documents>, 
     })
 }
 
-/// Remove `op_id` if and only if it is the caller's own op. Best-effort
-/// cleanup for the failed-read path; a poisoned lock is left untouched.
-fn remove_own_op(state: &AppState, caller: &str, op_id: Uuid) {
-    if let Ok(mut documents) = state.lock_documents() {
-        if documents
-            .pending_op(&op_id)
-            .is_some_and(|op| op.window == caller)
-        {
-            documents.remove_pending_op(op_id);
-        }
+/// Remove the caller's own Open op, if any, after a failed read.
+///
+/// Fallible: a poisoned `Documents` lock surfaces as `recovery-error`
+/// instead of being silently swallowed, so an untrustworthy state domain is
+/// never downgraded to a recoverable error. Cleanup is strictly scoped to
+/// the caller's own `DocumentOpKind::Open` op; foreign ops and same-window
+/// non-Open ops (e.g. future Save As reservations) are never removed.
+fn cleanup_own_open_op(
+    state: &AppState,
+    caller: &str,
+    op_id: Uuid,
+) -> Result<(), OpenDocumentError> {
+    let mut documents = lock_documents(state)?;
+    let Some(op) = documents.pending_op(&op_id) else {
+        return Ok(());
+    };
+    if op.window == caller && op.kind == DocumentOpKind::Open {
+        documents.remove_pending_op(op_id);
     }
+    Ok(())
 }
 
 /// The renderer-facing display identity: the file name of the final
@@ -1138,6 +1150,122 @@ mod tests {
             "a failed prepare must not leak a reservation"
         );
         assert_eq!(owner_of(&state, &old_file), Some("editor-1".to_owned()));
+    }
+
+    #[test]
+    fn failed_read_cleanup_removes_only_the_callers_own_open_op() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        register(&state, "editor-2");
+        let dir = test_dir("cleanup-scope");
+        let file = fixture(&dir, "a.md", b"# a\n");
+        let file_b = fixture(&dir, "b.md", b"# b\n");
+
+        let own_open_id = Uuid::new_v4();
+        let foreign_open_id = Uuid::new_v4();
+        let own_save_as_id = Uuid::new_v4();
+        {
+            let mut documents = state.lock_documents().expect("lock Documents");
+            for (id, window, target, kind) in [
+                (
+                    own_open_id,
+                    "editor-1".to_owned(),
+                    file.clone(),
+                    DocumentOpKind::Open,
+                ),
+                (
+                    foreign_open_id,
+                    "editor-2".to_owned(),
+                    file_b.clone(),
+                    DocumentOpKind::Open,
+                ),
+                (
+                    own_save_as_id,
+                    "editor-1".to_owned(),
+                    file.clone(),
+                    DocumentOpKind::SaveAs,
+                ),
+            ] {
+                documents
+                    .insert_pending_op(PendingDocumentOp {
+                        id,
+                        window,
+                        epoch: 0,
+                        target_path: target,
+                        kind,
+                        phase: DocumentOpPhase::Reserved,
+                        candidate: None,
+                    })
+                    .expect("insert op");
+            }
+        }
+
+        cleanup_own_open_op(&state, "editor-1", own_open_id).expect("cleanup succeeds");
+
+        assert_eq!(
+            op_of(&state, own_open_id),
+            None,
+            "the caller's own Open op is cleaned up"
+        );
+        assert_eq!(
+            op_of(&state, foreign_open_id).unwrap().window,
+            "editor-2",
+            "a foreign op is never removed"
+        );
+        assert_eq!(
+            op_of(&state, own_save_as_id).unwrap().kind,
+            DocumentOpKind::SaveAs,
+            "a same-window non-Open op is never removed"
+        );
+
+        // A missing op is a clean no-op.
+        cleanup_own_open_op(&state, "editor-1", Uuid::new_v4()).expect("no-op cleanup");
+    }
+
+    #[test]
+    fn failed_read_cleanup_surfaces_poison_as_recovery_error() {
+        let state = Arc::new(AppState::new());
+        register(&state, "editor-1");
+        let dir = test_dir("cleanup-poison");
+        let file = fixture(&dir, "a.md", b"# a\n");
+        let op_id = Uuid::new_v4();
+        {
+            let mut documents = state.lock_documents().expect("lock Documents");
+            documents
+                .insert_pending_op(PendingDocumentOp {
+                    id: op_id,
+                    window: "editor-1".to_owned(),
+                    epoch: 0,
+                    target_path: file,
+                    kind: DocumentOpKind::Open,
+                    phase: DocumentOpPhase::Reserved,
+                    candidate: None,
+                })
+                .expect("insert Open op");
+        }
+
+        let state_for_panic = Arc::clone(&state);
+        let handle = thread::spawn(move || {
+            let _guard = state_for_panic
+                .lock_documents()
+                .expect("fresh Documents lock");
+            panic!("holder dies while holding Documents");
+        });
+        assert!(handle.join().is_err(), "holder must panic");
+
+        // This is exactly the cleanup a failed read would run; it must never
+        // swallow the poison and downgrade to a recoverable read-failed.
+        let result = cleanup_own_open_op(&state, "editor-1", op_id);
+        assert!(
+            matches!(result, Err(OpenDocumentError::RecoveryError { .. })),
+            "poisoned cleanup must fail closed, got {result:?}"
+        );
+
+        // The failure is stable: later attempts still report recovery-error.
+        assert!(matches!(
+            cleanup_own_open_op(&state, "editor-1", op_id),
+            Err(OpenDocumentError::RecoveryError { .. })
+        ));
     }
 
     #[test]

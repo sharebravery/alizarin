@@ -224,11 +224,20 @@ describe('platform.documents Open identity boundary (R4C)', () => {
     })
   })
 
-  it('openDocument rejects with read-failed / recovery-error', async () => {
+  it('openDocument rejects with read-failed / superseded / recovery-error', async () => {
     mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'boom' })
     await expect(platform.documents.openDocument()).rejects.toEqual({
       kind: 'read-failed',
       message: 'boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({
+      kind: 'superseded',
+      opId: '11111111-1111-4111-8111-111111111111',
+    })
+    await expect(platform.documents.openDocument()).rejects.toEqual({
+      kind: 'superseded',
+      opId: '11111111-1111-4111-8111-111111111111',
     })
 
     mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
