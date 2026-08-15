@@ -97,6 +97,13 @@ Default titlebar contains only continuous application/navigation needs:
 - restrained current document identity;
 - compact application/overflow menu.
 
+The titlebar and editor belong to **one continuous visual plane**. In the default writing state:
+
+- use the same application/editor background through the titlebar and document area;
+- do not separate the titlebar from the editor with a full-width bottom border, horizontal divider, shadow, or contrasting titlebar fill;
+- rely on spacing, restrained document identity and native window geometry rather than a visible strip boundary;
+- the sidebar may retain a restrained vertical boundary because it is a real navigation/content region split.
+
 Do not create an Office/IDE toolbar.
 
 Windows and macOS may use different native chrome geometry. Product behavior should be equivalent; OS chrome need not be pixel-identical.
