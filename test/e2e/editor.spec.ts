@@ -470,8 +470,10 @@ describe('Alizarin R2 editor', () => {
 
     // Open a second window and type distinct content there.
     await browser.tauri.switchWindow('main')
-    const newWindow = await $('[aria-label="New window"]')
-    await newWindow.click()
+    const menuButton = await $('[data-testid="document-menu-button"]')
+    await menuButton.click()
+    const newWindowItem = await $('[data-testid="document-menu-new-window"]')
+    await newWindowItem.click()
     await browser.waitUntil(
       async () => (await browser.tauri.listWindows()).some((w) => w !== 'main'),
       { timeout: 15000, timeoutMsg: 'second editor window never appeared' },

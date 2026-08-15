@@ -1,8 +1,11 @@
 # R5 — Markdown Fidelity Matrix
 
-Status: **R5A characterization complete — production editor behavior NOT
-modified.** This document only records what the current editor/file stack
-does. Proposed R5 actions are proposals; nothing below is implemented yet.
+Status: **R5B complete — both R5A LOSSY items resolved.** This document
+records the production editor/file stack behavior after R5B (branch
+`r5b/fidelity-fixes`). YAML frontmatter is preserved through a dedicated
+read-only block node; inline attribute-less `<br>` normalizes to the standard
+Markdown hard break. Mixed EOL normalization is accepted as documented policy
+(no warning UI).
 
 ## Method
 
@@ -48,9 +51,11 @@ characterization lives in `src-tauri/tests/file_fidelity.rs`.
 | Escaped Markdown punctuation | NORMALIZED | Required escapes (`\*`, `\[`, `` \` ``) survive; unnecessary escapes (`\]`, `\#`) dropped. Re-parsed text is identical. | Accept escape cleanup. |
 | Hard break / soft break | NORMALIZED | Two-space hard break → backslash hard break; soft breaks unchanged. | Accept canonical hard-break syntax. |
 | Whitespace edge cases | NORMALIZED | Inner multiple spaces survive; leading/trailing paragraph whitespace trimmed; blank-line runs collapsed; tab-indented block → fenced code. | Accept; code-block canonicalization is stable. |
-| YAML frontmatter | LOSSY | `---` opener → HR (`***`), keys become setext headings, `[a, b]` re-escaped; frontmatter structure is unrecoverable and re-renders as visible content. | R5B: decide explicit frontmatter policy (e.g. raw-preserved region or dedicated schema node) before any save round-trip. Never auto-strip. |
+| YAML frontmatter | SUPPORTED | Document-head `---`/`---` blocks round-trip byte-identical, including keys, arrays, quoted strings, nested maps and the body after them. WYSIWYG renders the raw YAML as a quiet read-only block (atom node, `selectable: false`, `contenteditable="false"`, read-only `aria-label`); no YAML parsing, no metadata store, no React/Rust/Zustand copy. Editing frontmatter is deferred to R7 Source Mode. | R5B: implemented via `remark-frontmatter` registered with Milkdown `$remark`, plus a `$node` frontmatter block mapping mdast `yaml` <-> PM `frontmatter` through parser/serializer; a first-party filter plugin enforces read-only in WYSIWYG. |
 | Raw HTML block | SUPPORTED | Byte-identical. | None. |
-| Inline HTML | LOSSY | `<span>` survives but `<br/>` is silently deleted (double space remains). | R5B: reproduce and fix void inline-element serialization (upstream Milkdown or editor-layer policy). |
+| Raw inline HTML (`<span>` etc.) | SUPPORTED | Byte-identical. | None; regression coverage. |
+| Inline `<br>` (`<br>`, `<br/>`, `<br />`, case variants) | NORMALIZED | Converted at the remark layer to a standard mdast break, then the existing hardbreak schema; serializes as the canonical backslash hard break (`\\\n`). Text before/after the break survives; a leading space after the break is preserved as the toolchain's stable `&#x20;` encoding. Repeated round-trips are stable. | R5B: implemented as a parse-layer remark transform registered before commonmark's `remarkPreserveEmptyLinePlugin` (which otherwise splices bare `<br>` out of the tree). |
+| Inline `<br>` with attributes | SUPPORTED | Stays raw HTML byte-for-byte (e.g. `<br data-x="1">`); no new LOSSY surfaced by R5B. | None; regression coverage. |
 | HTML comments | SUPPORTED | Byte-identical, including multi-line comments. | None. |
 | Reference-style links | NORMALIZED | Definition resolved and inlined (`[Alizarin][ref]` + def → `[Alizarin](url "title")`); URL + title survive. | Accept inlining; reference defs are not preserved. |
 | Dangling reference links | NORMALIZED | Literal brackets re-escaped (`\[missing]\[nope]`); literal text survives and cannot become a link on re-parse. | Accept re-escaping. |
@@ -58,10 +63,11 @@ characterization lives in `src-tauri/tests/file_fidelity.rs`.
 | CRLF inside editor text | NORMALIZED | Editor canonicalizes to LF; Rust `TextEnvelope` restores CRLF at the file boundary. | Accept; file layer owns EOL. |
 | Final newline absent in editor text | NORMALIZED | Editor always emits a trailing newline; Rust `TextEnvelope` restores the absent-final-newline state at save. | Accept; file layer owns final newline. |
 
-No requested construct is classified UNSUPPORTED: every construct either has a
-working schema representation (SUPPORTED/NORMALIZED) or loses real content
-(LOSSY). `UNSUPPORTED` remains reserved for future constructs the schema
-cannot safely represent at all.
+No requested construct is classified UNSUPPORTED, and after R5B no requested
+construct is LOSSY: every construct either round-trips byte-for-byte
+(SUPPORTED) or has a stable canonical form (NORMALIZED). `UNSUPPORTED`
+remains reserved for future constructs the schema cannot safely represent at
+all.
 
 ## File layer matrix
 
@@ -76,15 +82,20 @@ encoding/EOL logic.
 | CRLF line endings | SUPPORTED | Uniform CRLF preserved byte-for-byte; logical text is LF-normalized and the envelope restores CRLF. | None. |
 | Final newline present | SUPPORTED | Preserved byte-for-byte. | None. |
 | Final newline absent | SUPPORTED | Preserved byte-for-byte; `final_newline=false` is authoritative over editor output (never writes a trailing newline). | None. |
-| Mixed line endings | NORMALIZED (documented gap) | Minority endings normalize to the detected policy (CRLF if any CRLF pair, else LF); byte-identity not claimed for mixed files. | R5B: confirm acceptance as documented policy, or surface a warning before save. |
+| Mixed line endings | NORMALIZED | Minority endings normalize to the detected policy (CRLF if any CRLF pair, else LF); byte-identity not claimed for mixed files. | R5B: accepted as documented policy — saves unify to the `TextEnvelope`-detected line-ending policy. No warning UI; this is normalization, not a blocker. |
 | Empty file | SUPPORTED | Round-trips as zero bytes; detected as no-BOM / LF / no final newline. | None. |
 | Editor output + envelope restore | SUPPORTED | Editor LF/trailing-newline canonical output is restored to the file's BOM/CRLF/final-newline state on encode. | None. |
 
-## Open LOSSY items (block R5 gate)
+## R5B resolution
 
-1. YAML frontmatter — structure destroyed; content re-rendered as HR/headings.
-2. Inline `<br/>` — silently deleted.
+Both R5A LOSSY items are resolved by production behavior changes:
 
-Both are pinned by failing-characterization-style tests (they assert the
-current lossy behavior explicitly) and must be resolved before the R5 gate:
-no supported fixture silently loses semantic content.
+1. YAML frontmatter — now SUPPORTED via `remark-frontmatter` + a dedicated
+   read-only PM block node (byte-identical round-trip).
+2. Inline `<br/>` — now NORMALIZED at the remark layer to the standard
+   Markdown hard break (text preserved, stable round-trip).
+
+The characterization suite (`test/editor-round-trip.test.ts`) pins the new
+behavior through the real production chain (replaceMarkdown -> getMarkdown ->
+replaceMarkdown -> getMarkdown). No remaining fixture silently loses semantic
+content.

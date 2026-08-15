@@ -19,6 +19,12 @@
  * - `tableBlock` — contextual row/column table controls (DESIGN_HANDOFF §13);
  * - `listItemBlockComponent` — interactive task checkboxes without per-item
  *   drag handles (DESIGN_HANDOFF §12).
+ * - `frontmatterRemark` + `frontmatterSchema` + `frontmatterGuard` — R5B
+ *   document-head YAML frontmatter: raw YAML preserved as a read-only block
+ *   node through the official `remark-frontmatter` + node parser/serializer
+ *   path (docs/R5_FIDELITY_MATRIX.md).
+ * - `htmlBreakToHardbreak` — R5B inline attribute-less `<br>` -> standard
+ *   mdast break at the remark layer, reusing the existing hardbreak schema.
  *
  * Explicitly NOT used in the baseline (DESIGN_HANDOFF §16):
  *
@@ -44,14 +50,23 @@ import { trailing } from '@milkdown/kit/plugin/trailing'
 import { linkTooltipPlugin } from '@milkdown/kit/component/link-tooltip'
 import { tableBlock } from '@milkdown/kit/component/table-block'
 import { listItemBlockComponent } from '@milkdown/kit/component/list-item-block'
+import { frontmatterGuard, frontmatterRemark, frontmatterSchema } from './frontmatter'
+import { htmlBreakToHardbreak } from './html-break'
 
 /**
  * The approved R3.5B kit plugin set. The first-party adapter/UI plugins
  * (user-edit observer, placeholder, selection toolbar, destroy wiring) are
  * added next to this set inside `createEditor`, which owns the single
  * construction path.
+ *
+ * `htmlBreakToHardbreak` is intentionally FIRST: Milkdown's commonmark
+ * preset registers `remarkPreserveEmptyLinePlugin`, which otherwise splices
+ * attribute-less `<br>` html nodes out of the mdast tree before they ever
+ * reach a schema. The R5B remark-layer conversion must run before that
+ * plugin so the node survives as a standard mdast `break`.
  */
 export const R35_EDITOR_PLUGINS: MilkdownPlugin[] = [
+  htmlBreakToHardbreak,
   commonmark,
   listener,
   history,
@@ -62,4 +77,7 @@ export const R35_EDITOR_PLUGINS: MilkdownPlugin[] = [
   linkTooltipPlugin,
   tableBlock,
   listItemBlockComponent,
+  frontmatterRemark,
+  frontmatterSchema,
+  frontmatterGuard,
 ].flat()

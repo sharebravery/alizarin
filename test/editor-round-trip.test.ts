@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// Semantic round-trip smoke corpus (IMPLEMENTATION_PLAN.md §4.5) + R5A
+// Semantic round-trip smoke corpus (IMPLEMENTATION_PLAN.md §4.5) + R5A/R5B
 // Markdown fidelity characterization (IMPLEMENTATION_PLAN.md §7).
 //
 // Every fixture exercises the real production path:
@@ -8,10 +8,12 @@
 //   Markdown -> Milkdown Kit replaceMarkdown -> DocumentPort.getMarkdown()
 //            -> replaceMarkdown -> DocumentPort.getMarkdown()
 //
-// No separate parser simulates production behavior. The production editor is
-// NOT modified by R5A: SUPPORTED/NORMALIZED behavior is pinned as-is, and
-// LOSSY behavior is pinned with explicit loss assertions so the gap is
-// visible in CI and recorded in docs/R5_FIDELITY_MATRIX.md.
+// No separate parser simulates production behavior. R5A pinned the original
+// behavior; R5B modified the production editor to resolve both LOSSY items:
+// YAML frontmatter (now a preserved read-only block node via
+// remark-frontmatter) and inline attribute-less `<br>` (normalized to the
+// standard Markdown hard break at the remark layer). The full state is
+// recorded in docs/R5_FIDELITY_MATRIX.md.
 //
 // Classifications (docs/R5_FIDELITY_MATRIX.md):
 //
@@ -21,12 +23,12 @@
 //                cleanup, reference resolution, CRLF/final-newline, ...).
 // - UNSUPPORTED: the editor/schema cannot safely represent the construct.
 // - LOSSY:       real semantic content is silently deleted, changed or made
-//                unrecoverable (frontmatter, inline `<br/>`).
+//                unrecoverable.
 //
 // Assertions are characterization assertions: each fixture pins the exact
-// serialized output the CURRENT production editor produces (or the exact
-// structural tokens for the table, whose padding is a canonicalization
-// detail), plus stability across a second replace/get cycle.
+// serialized output the production editor produces (or the exact structural
+// tokens for the table, whose padding is a canonicalization detail), plus
+// stability across a second replace/get cycle.
 
 import { describe, it, expect } from 'vitest'
 import { createEditor, type DocumentPort, type EditorReadResult } from '../src/editor'
@@ -378,21 +380,32 @@ const FIDELITY_FIXTURES: FidelityFixture[] = [
     },
   },
   {
-    name: 'YAML frontmatter',
-    classification: 'LOSSY',
-    markdown: '---\ntitle: My Doc\ntags: [a, b]\n---\n\n# Body\n\nContent here.\n',
-    expected: '***\n\ntitle: My Doc\ntags: \\[a, b]\n-------------\n\n# Body\n\nContent here.\n',
-    check: (out) => {
-      // LOSSY: the frontmatter block is not representable. The `---` delimiters
-      // parse as an HR / setext underline and the metadata is re-rendered as
-      // visible headings; frontmatter structure cannot be recovered.
-      expect(out).toContain('***')
-      expect(out).toContain('title: My Doc')
-      expect(out).toMatch(/tags: \\\[a, b\]/)
-      expect(out).toContain('-------------')
-      expect(out).not.toContain('---\ntitle: My Doc')
-      expect(out).not.toContain('tags: [a, b]')
-    },
+    name: 'YAML frontmatter simple',
+    classification: 'SUPPORTED',
+    markdown: '---\ntitle: My Doc\n---\n\n# Body\n\nContent here.\n',
+    expected: '---\ntitle: My Doc\n---\n\n# Body\n\nContent here.\n',
+  },
+  {
+    name: 'YAML frontmatter multi-field',
+    classification: 'SUPPORTED',
+    markdown:
+      '---\ntitle: My Doc\ndate: 2026-01-01\nauthor: Share\nnested:\n  key: value\n---\n\n# Body\n\nContent here.\n',
+    expected:
+      '---\ntitle: My Doc\ndate: 2026-01-01\nauthor: Share\nnested:\n  key: value\n---\n\n# Body\n\nContent here.\n',
+  },
+  {
+    name: 'YAML frontmatter arrays + quoted strings',
+    classification: 'SUPPORTED',
+    markdown:
+      '---\ntags: [a, b]\nquote: "hello world"\nlist:\n  - one\n  - two\n---\n\n# Body\n',
+    expected:
+      '---\ntags: [a, b]\nquote: "hello world"\nlist:\n  - one\n  - two\n---\n\n# Body\n',
+  },
+  {
+    name: 'YAML frontmatter + Chinese body',
+    classification: 'SUPPORTED',
+    markdown: '---\ntitle: 文档\n---\n\n# 正文\n\n中文 **加粗** 内容。\n',
+    expected: '---\ntitle: 文档\n---\n\n# 正文\n\n中文 **加粗** 内容。\n',
   },
   {
     name: 'raw HTML block',
@@ -401,16 +414,59 @@ const FIDELITY_FIXTURES: FidelityFixture[] = [
     expected: '<div class="wrapper">\n  <p>Raw HTML paragraph</p>\n</div>\n\nafter\n',
   },
   {
-    name: 'inline HTML',
-    classification: 'LOSSY',
-    markdown: 'Text with <span class="hl">inline html</span> and <br/> break.\n',
-    expected: 'Text with <span class="hl">inline html</span> and  break.\n',
+    name: 'raw inline HTML span regression',
+    classification: 'SUPPORTED',
+    markdown: 'Text with <span class="hl">inline html</span> here.\n',
+    expected: 'Text with <span class="hl">inline html</span> here.\n',
+  },
+  {
+    name: 'inline <br> forms',
+    classification: 'NORMALIZED',
+    markdown: 'line one<br>line two<br/>line three<br />line four\n',
+    expected: 'line one\\\nline two\\\nline three\\\nline four\n',
     check: (out) => {
-      // LOSSY: `<span>` survives but the `<br/>` element is silently deleted.
+      // Every attribute-less break form survives as a standard hard break.
+      expect(out).toContain('line one\\\nline two\\\nline three\\\nline four')
+      expect(out).not.toContain('<br')
+    },
+  },
+  {
+    name: 'inline <br> case variants',
+    classification: 'NORMALIZED',
+    markdown: 'A<BR>B<BR/>C<Br />D\n',
+    expected: 'A\\\nB\\\nC\\\nD\n',
+  },
+  {
+    name: 'inline <br> text before/after preserved',
+    classification: 'NORMALIZED',
+    markdown: 'before <br/> after\n',
+    expected: 'before \\\n&#x20;after\n',
+    check: (out) => {
+      // Text on both sides of the break survives; the leading space after the
+      // break is kept as the toolchain's stable `&#x20;` encoding.
+      expect(out).toContain('before \\\n')
+      expect(out).toContain('after')
+      expect(out).not.toContain('<br')
+    },
+  },
+  {
+    name: 'inline <br> with attributes stays raw HTML',
+    classification: 'SUPPORTED',
+    markdown: 'Text with <br data-x="1"> attr.\n',
+    expected: 'Text with <br data-x="1"> attr.\n',
+  },
+  {
+    name: 'raw HTML span + inline <br>',
+    classification: 'NORMALIZED',
+    markdown: 'Text with <span class="hl">inline html</span> and <br/> break.\n',
+    expected: 'Text with <span class="hl">inline html</span> and \\\n&#x20;break.\n',
+    check: (out) => {
+      // Raw inline HTML still survives byte-for-byte; the `<br/>` next to it
+      // now normalizes to a hard break instead of vanishing.
       expect(out).toContain('<span class="hl">inline html</span>')
-      expect(out).not.toContain('<br/>')
-      expect(out).not.toContain('<br>')
+      expect(out).toContain(' and \\\n')
       expect(out).toContain('break.')
+      expect(out).not.toContain('<br')
     },
   },
   {
@@ -480,9 +536,9 @@ const FIDELITY_FIXTURES: FidelityFixture[] = [
   },
 ]
 
-describe('R5A markdown fidelity characterization', () => {
-  it('keeps at least 20 independent realistic fixtures', () => {
-    expect(FIDELITY_FIXTURES.length).toBeGreaterThanOrEqual(20)
+describe('R5A/R5B markdown fidelity characterization', () => {
+  it('keeps at least 24 independent realistic fixtures', () => {
+    expect(FIDELITY_FIXTURES.length).toBeGreaterThanOrEqual(24)
   })
 
   it('classifies every fixture through the real production chain', async () => {
