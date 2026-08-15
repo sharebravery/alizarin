@@ -1,82 +1,91 @@
-# Alizarin Design Functional Scope — R3.5
+# Alizarin Design Functional Scope
 
 Status: **current design-facing scope; `docs/PRD.md` is authoritative for product scope**
 
-This file describes what the current design should represent. It must not add product functionality beyond the approved PRD.
+R3.5A design and R3.5B production editor implementation are complete. Prototype v6 is the current editor interaction reference.
 
 ## Core product behavior represented
 
-- WYSIWYG / Live Preview Markdown editing.
-- Markdown `.md` / `.markdown` files remain ordinary source files.
-- New / Open / Save / Save As and dirty/conflict-safe local file lifecycle.
-- Open Folder with a lightweight Files / Outline sidebar.
-- Source Mode as a secondary capability.
-- Chinese IME-safe editing as a release requirement.
-- Selection-triggered formatting toolbar only for meaningful text selection.
-- Contextual link editing.
-- Direct task-list checkbox interaction.
-- Contextual table controls only while a table is active.
-- Sidebar collapsed by default; the app may remember intentional user preference later.
-- Save/dirty feedback is transient, not a permanent status-bar element.
-- Pure / Paper / Dark / Pompon first-party themes.
-- Settings opened from app menu / shortcut, never required before writing.
+- WYSIWYG / Live Preview Markdown editing;
+- ordinary `.md` / `.markdown` files;
+- New / Open / Save / Save As with dirty/conflict-safe local lifecycle;
+- Open Folder with lightweight Files / Outline sidebar;
+- Source Mode as a secondary capability;
+- Chinese IME-safe editing as a release requirement;
+- selection-triggered formatting toolbar only for meaningful selection;
+- contextual link editing;
+- direct task-list checkbox interaction;
+- contextual table controls only while a table is active;
+- sidebar collapsed by default;
+- transient save/dirty feedback, not a permanent status bar;
+- Pure production theme plus shared theme-token architecture;
+- Paper / Dark / Pompon runtime themes later in R8;
+- settings from menu/shortcut, never required before writing.
+
+## Supported v1 design targets
+
+- Windows 11;
+- macOS 14+;
+- Linux deferred.
+
+Native window chrome may differ by platform. Writing behavior, lifecycle semantics and contextual editor interaction must remain equivalent.
 
 ## Quiet-writing interaction contract
 
-At rest the editor shows essentially:
+At rest:
 
 ```text
 page + text + caret
 ```
 
-The baseline deliberately excludes:
+Baseline excludes:
 
 - permanent formatting toolbar;
 - default block drag handles;
-- persistent block `+` controls;
-- baseline slash-command palette;
-- current-block boxes or hover chrome around ordinary paragraphs;
-- persistent table/link controls outside their active context;
-- startup workspace chooser or editor-mode chooser.
+- persistent block `+`;
+- baseline slash menu;
+- current-block boxes/hover chrome around ordinary paragraphs;
+- persistent table/link controls outside active context;
+- startup workspace chooser/editor-mode chooser.
 
 Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace.
 
-## Brand / shell represented
+## Brand / shell
 
-- Primary logo: one simplified pompon chrysanthemum symbol.
-- Shared floral signature: one fixed pompon cluster composition reused across themes.
-- Theme-specific color/opacity is allowed; different flowers/compositions are not.
-- Sidebar floral mark is decorative only and must remain very low contrast.
-- Floral decoration never appears behind the writing column.
-- Minimal titlebar and document-dominant layout.
+- primary mark: simplified pompon chrysanthemum;
+- shared floral geometry reused across themes;
+- theme-specific color/opacity allowed;
+- sidebar floral mark decorative and low contrast;
+- floral decoration never enters the writing column;
+- minimal titlebar and document-dominant layout.
 
-## Initial settings represented
+## Planned settings — R8
 
-- Theme selection.
-- Editor font size.
-- Optional word count, off by default.
-- Remember sidebar state.
+- theme;
+- editor font size;
+- optional word count, off by default;
+- remember sidebar state.
 
-Do not add empty settings categories solely because a prototype can display them.
+Do not add empty settings categories merely because a prototype can show them.
 
-## Explicit non-scope for current design
+## Explicit non-scope
 
-Do not design or imply implementation of these without a future approved product decision:
+Do not design or imply implementation without future approval:
 
 - full workspace/project management;
 - general file-manager rename/move/drag-drop workflows;
-- command palette as a baseline requirement;
+- command palette as baseline;
 - focus/typewriter mode;
 - frontmatter editor UI;
 - Mermaid/Math/lint/broken-link systems;
 - plugin/extension marketplace;
 - AI/chat/collaboration/cloud/account features;
-- database/canvas/backlink/graph concepts.
+- database/canvas/backlink/graph concepts;
+- Linux release support in v1.
 
-Some may be reconsidered after the baseline editor is stable, but they are not current planned functionality.
+## Current gates
 
-## Prototype status
-
-`Alizarin Prototype v5.html` remains a shell/layout/theme reference during R3.5A. Its editor interactions are superseded by `docs/DESIGN_HANDOFF.md`.
-
-R3.5A will produce Prototype v6. After v6 is accepted, this file must be reconciled once more before R3.5B implementation is considered design-frozen.
+- R3.5 editor design: ✅ approved/implemented;
+- Pre-R4 platform foundation: ▶ next implementation checkpoint;
+- R4 lifecycle UX: pending small design freeze before R4 business code;
+- R4 lifecycle implementation: paused until both gates pass.

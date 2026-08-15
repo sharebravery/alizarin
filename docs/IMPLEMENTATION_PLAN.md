@@ -1,22 +1,25 @@
 # Alizarin — Implementation Plan
 
-Status: **R3.5B — Milkdown Kit production editor is current**
+Status: **Pre-R4 platform/documentation checkpoint**
 
-Progress:
+## 1. Progress
 
 - ✅ R0 — Clean Tauri foundation
-- ✅ R1 — Window + command boundary
+- ✅ R1 — Window + typed command boundary
 - ✅ R2 — Milkdown/Crepe foundation experiment
 - ✅ R3 — Rust file kernel
 - ✅ R3.5A — Prototype v6 UX/design freeze
-- ▶ R3.5B — Replace Crepe with Milkdown Kit + Alizarin UI
-- ⏸ R4 — Document lifecycle + FileSession (restart only after R3.5B gate passes)
+- ✅ R3.5B — Milkdown Kit production editor + Alizarin v6 UI
+- ▶ P0 — Pre-R4 platform foundation
+- ⏸ R4 — Document lifecycle + FileSession
 - ○ R5 — Markdown fidelity + conflict hardening
 - ○ R6 — Folder/sidebar + multi-window routing
 - ○ R7 — Source Mode + find/replace
 - ○ R8 — Settings/themes/export/OS integration/packaging
 
-## 1. Execution contract
+R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. Do not reopen R3.5B unless a concrete regression is found.
+
+## 2. Execution contract
 
 Before implementation read, in order:
 
@@ -29,254 +32,148 @@ Before implementation read, in order:
 
 Rules:
 
-- one phase at a time;
-- execution AI implements the frozen design and does not redesign editor architecture, state ownership, lifecycle, lock order, APIs, or phase boundaries;
+- one phase/checkpoint at a time;
+- execution AI implements frozen decisions and does not redesign authorities, APIs, lock order, UX policy or phase boundaries;
 - no full Markdown mirror in Zustand/React/Rust application state;
 - no generic renderer filesystem bridge;
-- no second FileSession/reservation/candidate registry;
+- no second FileSession/path-owner/reservation registry;
 - no unnecessary service/coordinator/event-bus layer;
 - Milkdown/ProseMirror/CodeMirror internals stay inside the editor layer;
-- `@milkdown/crepe` must not remain a production dependency after R3.5B;
-- if an official framework constraint conflicts with a binding contract, report the concrete conflict instead of inventing a workaround;
-- every phase ends with tests and a short handoff;
-- any phase that changes visible UI must also run the real application and complete visual self-check before handoff; automated tests do not substitute for visual acceptance.
+- no platform/browser workaround without a real supported-platform reproduction and review;
+- visible UI phases require real-app visual self-check;
+- automation does not substitute for manual native IME/pointer acceptance where WebDriver is not faithful.
 
-Testing stack:
+## 3. Supported v1 platform matrix
 
-- Rust: `cargo test`
-- renderer/editor: Vitest
-- desktop E2E: WebdriverIO + `@wdio/tauri-service`
-- Markdown fidelity: real fixture corpus
-- IME: manual target-platform acceptance
+Release targets:
 
-## 2. Completed foundation
+- Windows 11 + Evergreen WebView2;
+- macOS 14+ + WKWebView;
+- Linux deferred.
 
-### R0 ✅
+CI baseline:
 
-Tauri 2 + React + TypeScript + Vite foundation, typed platform boundary, E2E setup.
+- `windows-latest`;
+- `macos-latest`;
+- dependency install;
+- typecheck;
+- Vitest;
+- `cargo test`.
 
-### R1 ✅
+Desktop E2E uses WebdriverIO + `@wdio/tauri-service`. Editor-sensitive phases additionally use the shared compatibility corpus on both supported engines.
 
-Rust window identity/allocation and typed renderer↔Rust command boundary.
+## 4. P0 — Pre-R4 platform foundation ▶
 
-### R2 ✅ — Milkdown/Crepe foundation experiment
+Goal: make the already-approved Tauri/editor foundation honestly Windows + macOS ready before lifecycle code expands.
 
-Useful results retained:
+Implementation scope:
 
-- Milkdown/ProseMirror works in Tauri/React;
-- one editor authority per window;
-- `DocumentPort` boundary;
-- programmatic replacement/history isolation;
-- synchronous real-edit observation;
-- semantic round-trip smoke corpus;
-- Chinese IME acceptance.
+1. change `new_window` to an async Tauri command;
+2. create dynamic windows from the configured main `WindowConfig` using supported Tauri configuration APIs instead of restating macOS-only builder options;
+3. make `wdio.conf.ts` choose `alizarin.exe` on Windows and `alizarin` on macOS;
+4. remove legacy Electron `-webkit-app-region` CSS; keep `data-tauri-drag-region`;
+5. align Rust MSRV with current required Tauri/plugin baseline;
+6. configure macOS minimum system version to 14.0;
+7. add Windows + macOS CI baseline;
+8. fix clearly stale code comments/section references touched by the implementation.
 
-Superseded by R3.5:
+Do not in P0:
 
-- Crepe as product UI layer;
-- Crepe feature policy;
-- Crepe toolbar/block/link/table UI;
-- Crepe theme bridge.
+- change Milkdown/DocumentPort behavior;
+- add WebKit workarounds;
+- add Electron compatibility;
+- implement R4 lifecycle state;
+- redesign R3 file algorithms;
+- add folder/preferences state.
 
-### R3 ✅
+P0 gate:
 
-Rust file kernel: canonical paths, snapshots, envelopes, atomic replacement, PathLanes and typed file errors.
+> Windows and macOS both compile/test through the normal project pipeline; window creation uses supported cross-platform Tauri configuration; E2E binary selection is platform-correct; production code contains no archived Electron drag-region compatibility.
 
-R4 file-safety handoff remains unchanged.
+## 5. R4 Lifecycle UX Gate — before R4 implementation
 
-## 3. R3.5A — UX/design freeze ✅
+R4 adds user-visible lifecycle states, so execution must not invent their UX.
 
-Approved deliverable:
+Before R4 code starts, design/review must freeze at least:
 
-- `designs/alizarin/Alizarin Prototype v6.html`
+- dirty Save / Discard / Cancel prompt;
+- save conflict presentation and actions;
+- save/read error presentation;
+- `recovery-error` fail-closed presentation;
+- document title + dirty/saving indication;
+- guarded Close flow;
+- focus restoration after native dialogs and blocking lifecycle UI.
 
-Accepted product feeling:
+This gate refines lifecycle UI only; it does not reopen the approved v6 editor surface.
 
-> open → caret ready → write
+## 6. R4 — Document lifecycle + FileSession ⏸
 
-> 安安静静，打开即用。
+R4 begins only after P0 and the R4 Lifecycle UX Gate pass.
 
-Frozen interaction rules:
-
-- quiet Typora-like writing surface;
-- no permanent rich-text toolbar;
-- no block handle;
-- no persistent `+`;
-- no baseline slash menu;
-- controls appear only for relevant context;
-- selection toolbar = Bold / Italic / Link / Inline code;
-- link/table controls are contextual;
-- code blocks remain lightweight;
-- app starts directly in a writable document.
-
-Design Freeze completed:
-
-- Prototype v6 = approved/current;
-- Prototype v5 = superseded historical reference;
-- `DESIGN_HANDOFF.md` = binding v6 implementation contract;
-- design metadata updated;
-- existing tokens/functional scope remain valid; no artificial revision required.
-
-## 4. R3.5B — Replace Crepe with Milkdown Kit ▶
-
-Goal: implement the approved v6 quiet-writing editor using official Milkdown Kit while preserving the editor safety boundary proven in R2.
-
-### 4.1 Package/runtime cleanup
-
-- keep `@milkdown/react`;
-- keep `@milkdown/kit`;
-- remove `@milkdown/crepe` dependency;
-- remove Crepe runtime imports/config/theme bridges/DOM assumptions;
-- remove or rewrite Crepe-specific tests;
-- do not add duplicate low-level Milkdown/ProseMirror packages unless an official API truly requires it and architecture review approves it.
-
-### 4.2 Editor construction
-
-One centralized construction path under `src/editor/`:
-
-```text
-Milkdown Editor
-+ CommonMark
-+ GFM
-+ history
-+ clipboard
-+ synchronous first-party user-edit observer
-+ only approved contextual plugins/components
-```
-
-Mount through official `@milkdown/react` integration.
-
-### 4.3 DocumentPort
-
-Replace `CrepeDocumentPort` with `MilkdownDocumentPort` while preserving the application contract:
-
-- `getMarkdown()` returns explicit success/failure;
-- unavailable/destroyed editor never becomes synthetic empty Markdown;
-- `replaceMarkdown()` performs identity-safe full replacement with history reset semantics;
-- programmatic replacement does not emit user-edit events;
-- `setEditable(false)` is real readonly behavior;
-- synchronous user-edit observation;
-- deterministic cleanup;
-- no Markdown mirror state.
-
-Formatting/query UI uses a separate narrow editor command seam; do not expand `DocumentPort` into a formatting API.
-
-### 4.4 Alizarin editor UI
-
-Implement only the approved v6 interaction:
-
-- custom React selection toolbar using Milkdown tooltip positioning/provider;
-- contextual link editing;
-- task-list mechanics only as needed for reliable checkbox behavior;
-- table mechanics only as needed for contextual row/column operations;
-- Alizarin semantic tokens/CSS for every visible component;
-- simple fenced-code presentation;
-- standard Markdown image rendering;
-- no slash/block providers in baseline merely because they exist.
-
-Do not reproduce prototype DOM literally. Match the interaction intent and visual hierarchy.
-
-For third-party Milkdown components, inspect their actual current DOM/structural CSS before styling them. Do not infer inner structure from class names. Official component mechanics may be reused; stock visual appearance is not the target.
-
-### 4.5 R3.5B tests
-
-Must cover at least:
-
-- typing and paste;
-- Chinese IME;
-- selection and keyboard selection;
-- undo/redo;
-- programmatic replacement/history isolation;
-- real edit vs selection-only update;
-- readonly;
-- independent editor windows;
-- semantic round-trip smoke corpus;
-- destroyed/unavailable editor explicit failure;
-- selection toolbar visibility rules;
-- contextual link UI;
-- contextual table controls;
-- no persistent block/toolbar UI at rest.
-
-Visibility tests must check actual user-visible state (`isDisplayed()` / `waitForDisplayed()` or equivalent), not only element existence or `data-show` attributes.
-
-### 4.6 Pre-PR visual self-check
-
-Before an execution AI reports a UI phase complete or hands off a PR, it must launch the real Tauri application and visually compare the running result with the current approved prototype/design contract.
-
-For R3.5B, capture and inspect at least these five real-app states:
-
-1. **Empty** — placeholder + caret only; no selection toolbar, link UI, block handle, slash menu, persistent `+`, or editor-wide focus outline.
-2. **Writing** — normal Markdown document at rest; content visually dominates and no contextual chrome remains visible.
-3. **Selection** — real text selection shows only the compact Bold / Italic / Link / Inline code toolbar, positioned without covering content unnecessarily.
-4. **Link** — only the compact link context UI is visible; no detached controls, oversized blank surfaces, or stock component layout leaks.
-5. **Table** — table stays document-like; row/column controls appear only in active table context and do not dominate the page.
-
-Also inspect normal and narrow window widths where the phase changes responsive UI.
-
-Rules:
-
-- obvious visual mismatch must be fixed before PR handoff;
-- green unit/E2E tests are necessary but cannot be used as evidence that visual acceptance passed;
-- PR handoff must include the visual self-check result and screenshots (or exact screenshot artifact paths) for the required states;
-- independent ChatGPT review remains required after the execution AI self-check; execution self-check does not replace design review.
-
-R3.5B gate:
-
-> Crepe is absent from production runtime/dependencies; the Milkdown Kit editor matches the approved v6 quiet-writing UX in the real Tauri application; DocumentPort, IME, history, replacement and smoke-fidelity behavior remain safe; no second document store exists.
-
-Only after this gate passes should R3.5 merge into `rewrite/tauri`.
-
-## 5. R4 — Document lifecycle + FileSession ⏸
-
-The interrupted pre-R3.5 R4 implementation is discarded and must not be resumed/cherry-picked wholesale.
-
-R4 itself remains required and restarts from the clean post-R3.5 `rewrite/tauri` baseline.
-
-Scope remains:
+Scope:
 
 - finalized explicit `DocumentPort` failure contract;
-- field-level AppState lock topology;
-- Documents / WindowState / FileSession / PendingDocumentOp;
+- `Documents` / `WindowState` / `FileSession` / `PendingDocumentOp`;
 - renderer write + identity lanes;
 - Normal Save conflict protection;
 - Open two-phase identity;
-- Save As;
+- Save As with cross-platform target-resolution safety;
 - New;
 - dirty guard;
 - guarded Close;
 - fail-closed recovery.
 
+R4 state is minimal:
+
+```rust
+struct AppState {
+    next_editor_index: AtomicU64,
+    documents: Mutex<Documents>,
+    path_lanes: PathLanes,
+}
+
+struct WindowState {
+    epoch: u64,
+    active: Option<FileSession>,
+}
+```
+
+`FolderContext` is R6. `PreferencesState` is R8.
+
 Binding algorithms remain in `DOCUMENT_LIFECYCLE.md` and `FILE_SAFETY.md`.
 
-## 6. R5 — Markdown fidelity + conflict hardening
+## 7. R5 — Markdown fidelity + conflict hardening
 
 - 20+ realistic fixtures;
 - Chinese/mixed text, code, lists/tasks, tables, links/images;
 - unsupported-loss classification;
 - BOM/EOL/final-newline integration;
-- external-change conflict hardening.
+- external-change conflict hardening;
+- both supported webview engines run editor-sensitive compatibility acceptance.
 
-Gate: no supported fixture silently loses semantic content and no realistic external material change is silently overwritten.
+Gate: no supported fixture silently loses semantic content and no detected material conflict is intentionally bypassed.
 
-## 7. R6 — Folder/sidebar + multi-window routing
+## 8. R6 — Folder/sidebar + multi-window routing
 
+- introduce `FolderContext`;
 - explicit/implicit folder context;
 - Markdown file navigation;
 - symlink/containment safety;
 - sidebar switch reuses Open lifecycle;
-- Outline derived from active editor, never a Markdown mirror.
+- Outline derives from active editor, never a Markdown mirror.
 
-## 8. R7 — Source Mode + find/replace
+## 9. R7 — Source Mode + find/replace
 
 - CodeMirror 6 behind the editor boundary;
 - controlled WYSIWYG ↔ Source handoff;
 - same Rust FileSession/path ownership across mode switches;
-- current-document find/replace.
+- current-document find/replace;
+- Windows/macOS editor compatibility gate.
 
-## 9. R8 — Settings/themes/export/OS integration/packaging
+## 10. R8 — Settings/themes/export/OS integration/packaging
 
-- one preferences authority;
-- Pure / Paper / Dark / Pompon;
+- introduce one preferences authority;
+- Paper / Dark / Pompon runtime themes in addition to existing Pure;
 - font size, optional word count, sidebar persistence;
 - HTML/PDF/print export;
 - `.md` / `.markdown` associations;
@@ -285,13 +182,24 @@ Gate: no supported fixture silently loses semantic content and no realistic exte
 - multi-window guarded app quit;
 - packaging/release checks.
 
-## 10. Release gate
+## 11. Test stack
 
-Before release:
+- Rust: `cargo test`
+- renderer/editor: Vitest
+- desktop E2E: WebdriverIO + `@wdio/tauri-service`
+- Markdown fidelity: real fixture corpus
+- IME/native pointer: manual target-platform acceptance when needed
 
-- Rust/Vitest/E2E tests pass;
+Visibility tests must test actual user-visible state, not only DOM presence or data attributes. Synthetic input must not define production editor behavior.
+
+## 12. Release gate
+
+Before v1 release:
+
+- Windows 11 and macOS 14+ pipelines pass;
+- Rust/Vitest/E2E tests pass at the agreed matrix;
 - production Markdown fixture/fidelity tests pass;
-- manual Chinese IME checks pass;
+- manual Chinese IME/editor compatibility acceptance passes on both supported platforms;
 - no `@milkdown/crepe` production dependency;
 - no generic renderer filesystem capability;
 - no known silent data-loss path;

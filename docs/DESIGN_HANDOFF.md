@@ -1,16 +1,14 @@
 # Alizarin — Design Handoff
 
-Status: **Approved Prototype v6 implementation reference**
+Status: **Prototype v6 / R3.5B editor design approved; R4 lifecycle UX gate pending**
 
 ## 1. Product feeling
 
 Alizarin is a quiet Markdown writing tool.
 
-The intended first impression is:
-
 > open → caret ready → write.
 
-The user should not need to understand blocks, workspaces, editor modes, tool palettes, databases, or configuration before writing.
+The user should not need to understand blocks, workspaces, editor modes, tool palettes, databases or configuration before writing.
 
 Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace.
 
@@ -22,11 +20,9 @@ Use these sources in this order:
 2. `designs/alizarin/tokens.md` — visual tokens, themes, shell geometry;
 3. `designs/alizarin/functional-scope.md` — design-facing scope, subordinate to `PRD.md`;
 4. `designs/alizarin/brand/Alizarin Brand v1.html` — brand system;
-5. `designs/alizarin/_d_meta.json` — asset status.
+5. `designs/alizarin/_d_meta.json` — design status.
 
-Prototype v5 is superseded. It must not override v6 editor interaction or component behavior.
-
-Prototype v6 is an interaction/design reference, not production DOM architecture. Its bottom review dock, scene switches, mock traffic lights, sample content, and review labels are prototype-only and must not ship.
+Prototype v5 and older prototypes are historical only. Prototype review docks, scene switches, mock traffic lights, sample content and review labels must not ship.
 
 ## 3. Visual idea
 
@@ -36,24 +32,19 @@ Default language:
 
 The document is visually dominant. UI appears because the user entered a relevant context, then disappears when that context ends.
 
-## 4. Default theme — Pure
+## 4. Pure theme baseline
 
-Binding baseline tokens:
+Binding baseline:
 
-| Token | Value | Purpose |
-|---|---:|---|
-| `paper` | `#FFFFFF` | main editor canvas |
-| `paper-raised` | `#FBFBFC` | restrained contextual surface |
-| `paper-soft` | `#F6F6F7` | hover/code/subtle controls |
-| `ink` | `#1D1D1F` | headings / strongest text |
-| `ink-2` | `#323235` | body text |
-| `muted` | `#727277` | secondary UI |
-| `faint` | `#A6A6AC` | tertiary UI |
-| `accent` | `#E32636` | caret / precise active state |
-| `accent-strong` | `#C9182A` | stronger active state |
-| `accent-soft` | `rgba(227,38,54,.075)` | restrained active tint |
+- paper `#FFFFFF`;
+- strongest ink `#1D1D1F`;
+- body ink `#323235`;
+- accent `#E32636`;
+- accent is a state signal, not a large decorative fill.
 
-Pure remains overwhelmingly white/ink/neutral. Paper, Dark and Pompon remain optional first-party themes under `tokens.md`.
+R3.5B production acceptance covers **Pure + the shared theme-token architecture**.
+
+Paper / Dark / Pompon remain approved first-party theme directions, but their **runtime implementation belongs to R8**. R3.5B is not blocked by those three themes being absent from production code.
 
 ## 5. Geometry and typography
 
@@ -70,8 +61,6 @@ Reference values:
 
 These are responsive references, not fixed layout requirements.
 
-Typography and comfortable long-form Chinese/English writing take priority over decorative treatment.
-
 ## 6. Default window state
 
 First launch/new window:
@@ -80,35 +69,22 @@ First launch/new window:
 - one writable Untitled document;
 - editor focused and ready for typing as soon as practical;
 - sidebar collapsed;
-- no startup dialog;
-- no workspace chooser;
-- no editor-mode chooser;
+- no startup dialog/workspace chooser/editor-mode chooser;
 - no bottom status bar;
-- no permanent formatting toolbar;
-- no permanent Source Mode control;
+- no permanent formatting toolbar or Source Mode control;
 - no block handle;
-- no persistent `+` insertion button;
-- no baseline slash-command palette.
+- no persistent `+`;
+- no baseline slash menu.
 
 ## 7. Editor-at-rest contract
 
-With a normal caret and no special context, the writing surface is effectively:
+At rest:
 
 ```text
-page
-+ text
-+ caret
+page + text + caret
 ```
 
-Do not show:
-
-- floating toolbar;
-- paragraph/block handle;
-- `+` button;
-- current-block box/marker;
-- persistent Markdown palette;
-- table controls outside a table;
-- link controls outside a link.
+Do not show floating toolbar, paragraph/block handle, `+`, current-block marker, persistent Markdown palette, table controls outside a table, or link controls outside a link.
 
 Hovering ordinary paragraphs must not make controls flicker into view.
 
@@ -123,11 +99,11 @@ Default titlebar contains only continuous application/navigation needs:
 
 Do not create an Office/IDE toolbar.
 
-Save, Source Mode, Settings and lower-frequency actions belong in platform menus, shortcuts, or the compact application menu.
+Windows and macOS may use different native chrome geometry. Product behavior should be equivalent; OS chrome need not be pixel-identical.
 
 ## 9. Markdown content styling
 
-Production review must cover:
+Production review covers:
 
 - H1–H6;
 - paragraphs;
@@ -145,13 +121,9 @@ Production review must cover:
 
 Semantics, selection, keyboard behavior and Markdown fidelity outrank decoration.
 
-Milkdown/ProseMirror supplies editor mechanics. Alizarin owns product interaction and visible presentation.
-
 ## 10. Selection toolbar
 
-Show a selection toolbar only for a meaningful text selection.
-
-Baseline actions:
+Only for meaningful text selection:
 
 - Bold;
 - Italic;
@@ -160,48 +132,32 @@ Baseline actions:
 
 Rules:
 
-- no toolbar for a collapsed caret;
-- do not cover the selection unnecessarily;
-- keep one compact horizontal surface;
+- hidden for collapsed caret;
+- do not cover selection unnecessarily;
+- one compact horizontal surface;
 - keyboard selection works equally well;
-- active state remains subtle;
 - Escape or loss of relevant selection hides it;
-- no heading/list/table/AI overflow in baseline.
+- no heading/list/table/AI overflow.
 
-Implementation direction: Milkdown official tooltip positioning/provider + Alizarin React UI. Do not use or imitate Crepe toolbar UI.
+Use official Milkdown tooltip positioning/provider + Alizarin React UI.
 
 ## 11. Links
 
-Links remain ordinary text.
-
-- restrained inline link styling;
-- selecting/clicking a link may reveal one compact contextual popover;
-- popover may provide URL edit/open/remove as needed;
-- URL editing never permanently occupies the document surface;
-- ordinary cursor movement near links must not trigger noisy UI.
-
-Use official Milkdown link/tooltip primitives where useful; Alizarin owns final presentation and behavior.
+Links remain ordinary text. Selecting/clicking a link may reveal one compact contextual popover for URL edit/open/remove. Ordinary cursor movement near links must not produce noisy UI.
 
 ## 12. Lists and tasks
 
-- restrained bullet/number styling;
-- nested indentation without IDE-like guides by default;
+- restrained bullets/numbers;
+- nested indentation without IDE guides by default;
 - task checkboxes directly interactive;
-- no drag handle or block menu beside every item.
-
-The official headless Milkdown list-item component may be used where needed for reliable checkbox interaction.
+- no drag handle/block menu per item.
 
 ## 13. Tables
 
-Tables are document content first, structured controls second.
-
 - inactive table: no row/column action chrome;
-- active table: only necessary contextual row/column controls;
-- leaving table hides those controls;
-- no large permanent handles;
+- active table: only necessary contextual controls;
+- leaving table hides controls;
 - cell editing remains primary.
-
-Use the official headless Milkdown table mechanics if needed. Alizarin decides which actions are exposed and owns all visible styling.
 
 ## 14. Fenced code
 
@@ -212,54 +168,48 @@ Baseline code blocks are calm and lightweight:
 - direct Markdown editing;
 - no line-number gutter by default;
 - no permanent language picker/copy toolbar;
-- no CodeMirror-powered mini editor in R3.5 merely for richer chrome.
-
-Source Mode is a separate R7 CodeMirror editor and is unrelated to code-block presentation.
+- no CodeMirror mini editor merely for richer chrome.
 
 ## 15. Images
 
-Baseline supports standard Markdown image syntax/rendering.
-
-Do not add upload, asset management, resize handles, captions, or drag/drop media workflows until local asset/path behavior is explicitly designed.
+Support standard Markdown image syntax/rendering. Upload, asset management, resize handles, captions and drag/drop media workflows require separate design.
 
 ## 16. Slash menu and block controls
 
-Not part of baseline:
+Not baseline:
 
 - slash palette;
 - block drag handle;
 - persistent block `+`.
 
-Milkdown exposes primitives for these later, but availability is not a product requirement. Add them only if real usability evidence justifies the added cognitive load.
+Add only with later usability evidence and design approval.
 
 ## 17. Sidebar
 
 - collapsed by default on first run;
 - Files and Outline share one sidebar region;
 - no multiple permanent side panels;
-- navigation should feel like document navigation, not an IDE project tree;
-- active file uses text emphasis + a short accent rule;
-- hover remains neutral and restrained.
+- document navigation, not an IDE project tree;
+- active file uses restrained emphasis/accent;
+- hover remains neutral.
+
+Folder behavior itself lands in R6.
 
 ## 18. Accent rule
 
-Accent color is a state signal, not decoration.
+Approved uses:
 
-Approved first-class uses:
+- caret;
+- current file/outline small rule;
+- restrained link state;
+- tiny contextual active/focus marks;
+- light selection tint.
 
-1. caret;
-2. current file/outline small rule;
-3. restrained link state;
-4. tiny contextual active/focus marks;
-5. very light selection tint.
-
-No persistent current-block marker, large accent button/background, or decorative accent line through the writing surface.
+No persistent current-block marker, large accent fill or decorative line through the writing surface.
 
 ## 19. Source Mode
 
-Source Mode is a secondary expert capability, not a prerequisite for writing.
-
-Entry stays in menu/shortcuts rather than permanent chrome. Its visual language should match the same Pure/Paper/Dark family rather than become an IDE-like separate product.
+Source Mode is a secondary expert capability. Entry stays in menu/shortcuts rather than permanent chrome. R7 implements it with the same product language.
 
 ## 20. Save and status feedback
 
@@ -268,43 +218,45 @@ There is no permanent status bar.
 - successful idle state usually shows nothing;
 - `Saving…` may appear transiently;
 - failure/conflict must be unmistakable and actionable;
-- word count is optional/preference-controlled.
+- word count is optional/preference-controlled in R8.
 
-## 21. Prototype v6 acceptance
+## 21. R3.5 acceptance result
 
-Prototype v6 was explicitly accepted as the R3.5A quiet-writing direction.
+Prototype v6 was explicitly accepted and R3.5B production implementation was accepted in the real Tauri application.
 
-The accepted core feeling is:
+Accepted feeling:
 
 > 安安静静，打开即用。
 
-This acceptance freezes the editor interaction direction for R3.5B. Implementation may refine pixel details necessary for real Milkdown behavior, but must not reintroduce persistent editor chrome or block-workspace interaction without design review.
+R3.5B manual acceptance included real pointer/caret behavior and Chinese IME. The production editor contains no blank-area click workaround added merely to satisfy synthetic WebDriver behavior.
 
-## 22. R3.5B implementation review
+Do not reopen this editor interaction direction while implementing lifecycle/platform work.
 
-R3.5B must be reviewed against the running implementation, not against stock Milkdown component appearance.
+## 22. Cross-platform editor design acceptance
 
-Acceptance must cover at least:
+v1 officially supports Windows 11 and macOS 14+.
 
-- empty/new document + immediate focus;
-- plain paragraph typing;
-- headings;
-- meaningful text selection + toolbar;
-- link create/edit;
-- lists/tasks;
-- table contextual controls;
-- fenced code;
-- blockquote;
-- image;
-- Chinese IME;
-- keyboard-only editing;
-- undo/redo;
-- paste;
-- narrow and normal window sizes;
-- Pure/Paper/Dark/Pompon presentation.
+Editor-sensitive design/behavior changes must be checked on both supported engines. Visual layout may adapt to native window chrome, but these must remain product-equivalent:
 
-The implementation question is:
+- caret/selection behavior;
+- contextual toolbar visibility;
+- link/table interactions;
+- readonly state;
+- native IME/composition behavior;
+- document focus restoration.
 
-> can the user forget the editor and keep writing?
+## 23. R4 Lifecycle UX Gate — pending
 
-Do not accept a stock component simply because Milkdown provides it. Do not reintroduce Crepe themes, feature controls, or DOM-specific styling.
+R4 introduces lifecycle UI that Prototype v6 did not fully define. Before R4 business implementation starts, ChatGPT/product review must freeze a minimal design for:
+
+1. **Dirty guard** — Save / Discard / Cancel hierarchy, keyboard behavior and destructive-action treatment;
+2. **Save conflict** — unmistakable explanation and safe next actions; no hidden force-overwrite shortcut;
+3. **Read/write errors** — concise actionable presentation without permanent status chrome;
+4. **Recovery error** — fail-closed/read-only state with close/restart recovery path;
+5. **Document identity** — title + dirty/saving indication without a permanent status bar;
+6. **Guarded close** — same dirty guard semantics, no second unrelated close UI;
+7. **Focus** — blocking lifecycle UI owns focus while open; native dialogs temporarily own OS focus; editor focus is restored only when the document is again the intended active target.
+
+This gate is intentionally small. It must not redesign the approved v6 writing surface or add new product scope.
+
+Until this gate is frozen, the execution agent must not invent modal/toast/conflict/recovery interaction policy.

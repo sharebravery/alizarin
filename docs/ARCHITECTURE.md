@@ -1,26 +1,49 @@
 # Alizarin — Technical Architecture
 
-Status: **Binding for the Tauri rewrite**
+Status: **Binding for the Tauri v1 implementation**
 
-This document defines the high-level application shape, authorities, boundaries, and allowed dependency directions. Detailed document state machines live in `DOCUMENT_LIFECYCLE.md`. Detailed filesystem/concurrency safety lives in `FILE_SAFETY.md`.
+This document defines system authorities, dependency boundaries, platform policy, editor composition and phase ownership. Detailed document state machines live in `DOCUMENT_LIFECYCLE.md`; filesystem/concurrency safety lives in `FILE_SAFETY.md`.
 
-## 1. Product architecture goal
+## 1. Architecture goal
 
-Alizarin is a local-first Markdown desktop editor whose default experience is quiet writing: launch/open, focus the document, write.
+Alizarin is a local-first Markdown desktop editor whose default experience is:
 
-The architecture should remain small enough to reason about directly while preventing silent file loss, duplicate write ownership, stale async identity changes, duplicate document stores, and UI-framework lock-in.
+> launch/open → caret ready → write.
 
-No account, cloud service, database, generic renderer filesystem bridge, service layer, event bus, plugin platform, or block-workspace framework is required for the baseline release.
+The architecture must stay small enough to reason about directly while preventing silent file loss, duplicate write ownership, stale async identity changes, duplicate document stores and UI-framework lock-in.
 
-## 2. Technology stack
+No account, cloud service, database, generic renderer filesystem bridge, service layer, event bus, plugin platform, or block-workspace framework is required for v1.
+
+## 2. Runtime decision and supported platforms
+
+The v1 desktop runtime is **Tauri 2**.
+
+Supported release targets:
+
+- Windows 11 → WebView2 / Chromium;
+- macOS 14+ → WKWebView / WebKit;
+- Linux → deferred, not in the v1 compatibility/release matrix.
+
+The archived Electron implementation remains historical reference only. Do not maintain a dual-runtime compatibility layer.
+
+The reason for retaining Tauri is explicit: the production Milkdown/ProseMirror editor has passed real macOS WKWebView acceptance, the Rust file/session foundation is already established, and the remaining cross-engine risk is manageable with a two-platform compatibility gate. A single WebKit bug is not by itself a reason to reopen the runtime decision.
+
+Reopen Electron/Tauri architecture review only if one of these becomes true:
+
+- repeated production WKWebView editor defects require accumulating runtime-specific workarounds;
+- a core editing behavior cannot be implemented reliably on supported macOS versions using supported ProseMirror/Milkdown/Tauri APIs;
+- macOS editor QA becomes a sustained phase-level delivery blocker;
+- user evidence shows materially worse editor reliability on macOS than Windows.
+
+## 3. Technology stack
 
 ### Desktop core
 
 - Tauri 2
 - Rust
-- Tauri/Wry desktop webview runtime
+- Tauri/Wry system webview runtime
 - named `#[tauri::command]` APIs for privileged application actions
-- official `tauri-plugin-dialog` for native file dialogs
+- official Tauri plugins only when required, e.g. native dialogs
 - minimal Tauri capabilities as defense-in-depth
 
 ### Frontend
@@ -31,32 +54,25 @@ No account, cloud service, database, generic renderer filesystem bridge, service
 - Tailwind CSS
 - Alizarin semantic design tokens
 
-React remains the renderer framework. Milkdown provides first-class React and Vue integrations; changing framework would not improve the editor authority model and would unnecessarily rewrite the existing Tauri/React application and tests.
-
 ### WYSIWYG editor
-
-Use:
 
 - `@milkdown/react`
 - `@milkdown/kit`
 - Milkdown Core
-- CommonMark preset
-- GFM preset
+- CommonMark + GFM
 - selected official Milkdown plugins/components
-- ProseMirror underneath as the actual WYSIWYG document/selection/history/IME authority
+- ProseMirror as the actual document/selection/history/composition authority
 
-Do **not** use `@milkdown/crepe` as the production editor UI layer.
-
-Crepe was useful in R2 to validate Milkdown/ProseMirror integration, IME, replacement/history behavior, and the `DocumentPort` boundary. Its stock product controls and interaction model are superseded by R3.5. No active architecture decision may depend on Crepe feature flags, Crepe DOM structure, Crepe themes, or Crepe-specific APIs.
+Do not use `@milkdown/crepe` as the production editor UI layer.
 
 ### Source editor
 
-- CodeMirror 6 is introduced later in R7 as Source Mode.
+- CodeMirror 6 enters in R7;
 - Source Mode is a second representation of the same logical document, not a second file/session authority.
 
-## 3. Three authorities
+## 4. Three authorities
 
-There are only three important application authorities:
+There are exactly three important application authorities:
 
 ```text
 1. Active editor engine
@@ -83,76 +99,60 @@ Consequences:
 - full Markdown is not mirrored into Zustand/React state;
 - Rust application state does not store full Markdown;
 - renderer does not choose the writable path for Normal Save;
-- Milkdown/ProseMirror/CodeMirror internals are not imported by lifecycle/file code;
+- editor internals are not imported by lifecycle/file code;
 - `path_owners` is the only active canonical-path reverse lookup;
 - active `FileSession` exists only inside the owning `WindowState`;
-- one `PendingDocumentOp` is token + reservation + candidate; no parallel registries.
+- one `PendingDocumentOp` is token + reservation/candidate state; no parallel registries.
 
-## 4. Dependency direction
+## 5. Dependency direction
 
-There are two separate renderer-facing seams over the same active editor engine:
+Two renderer-facing seams sit over the same active editor engine:
 
 ```text
-React app shell / editor UI
-          │
-          ▼
- editor command/query seam
-          │
-          ▼
- Milkdown / ProseMirror
+React shell / editor-local UI
+          ↓
+editor command/query seam
+          ↓
+Milkdown / ProseMirror
 
 DocumentLifecycleController
-          │
-          ▼
-      DocumentPort              application-facing interface
-          │
-          ▼
-  MilkdownDocumentPort          adapter owned by Alizarin
-          │
-          ▼
- Milkdown / ProseMirror
+          ↓
+DocumentPort
+          ↓
+MilkdownDocumentPort
+          ↓
+Milkdown / ProseMirror
 
 DocumentLifecycleController
-          │
-          ▼
- typed platform client (`src/platform/`)
-          │
-          ▼
- named Tauri commands / narrow events
-          │
-          ▼
- Rust core
-   ├─ Documents
-   ├─ PathLanes
-   └─ Preferences
-          │
-          ▼
- filesystem / native dialogs / OS lifecycle
+          ↓
+typed platform client (`src/platform/`)
+          ↓
+named Tauri commands / narrow events
+          ↓
+Rust core
+          ↓
+filesystem / native dialogs / OS lifecycle
 ```
-
-The arrows above are dependency/call direction. Milkdown/ProseMirror does **not** depend on `DocumentPort`; `MilkdownDocumentPort` wraps the editor engine and implements the application interface.
 
 Rules:
 
-- React editor UI issues formatting/query actions only through a narrow editor-facing command seam;
-- file/lifecycle code depends only on `DocumentPort`, never on Milkdown/ProseMirror internals;
-- `DocumentPort` is not a UI command surface and must not grow formatting/table/link actions;
-- components/features never scatter raw `invoke()` strings;
+- formatting/query actions use the editor-facing command seam, not `DocumentPort`;
+- lifecycle code depends only on `DocumentPort`;
+- components/features do not scatter raw `invoke()` strings;
 - renderer filesystem access is task-oriented (`Open`, `Save`, `Save As`), never generic read/write/path APIs;
-- privileged commands derive caller identity from the invoking Tauri `WebviewWindow`;
+- privileged commands derive caller identity from the invoking `WebviewWindow`;
 - renderer-supplied window labels never override caller identity;
-- OS/window lifecycle integration stays behind `src/platform/` or Rust event handling rather than leaking Tauri APIs through feature components.
+- OS/window lifecycle integration stays behind `src/platform/` or Rust event handling.
 
-## 5. Rust managed state and lock domains
+## 6. R4 Rust managed state
 
-Binding logical shape:
+R4 implements only state required by document lifecycle:
 
 ```rust
 struct AppState {
     next_editor_index: AtomicU64,
     documents: Mutex<Documents>,
     path_lanes: PathLanes,
-    preferences: Mutex<PreferencesState>,
 }
 
 struct Documents {
@@ -160,20 +160,30 @@ struct Documents {
     path_owners: HashMap<PathBuf, WindowLabel>,
     pending_ops: HashMap<Uuid, PendingDocumentOp>,
 }
+
+struct WindowState {
+    epoch: u64,
+    active: Option<FileSession>,
+}
 ```
 
-Do **not** replace this with one coarse `Mutex<AppState>`.
+Do **not** pre-build future empty state:
 
-The lock domains are intentionally separate:
+- `FolderContext` enters in R6;
+- `PreferencesState` enters in R8.
 
-- monotonic window-label allocation is atomic;
+Do not replace this with one coarse `Mutex<AppState>`.
+
+Lock domains:
+
+- window-label allocation is atomic;
 - `Documents` is one short-lived identity/session mutation domain;
-- `PathLanes` serialize only same-canonical-path filesystem work;
-- preferences are unrelated application state.
+- `PathLanes` serialize relevant filesystem identity/work;
+- future preferences remain unrelated application state.
 
-Detailed lock order and filesystem rules are binding in `FILE_SAFETY.md`.
+Exact lock order is binding in `FILE_SAFETY.md`.
 
-## 6. Renderer lifecycle boundary
+## 7. Renderer lifecycle boundary
 
 All New/Open/Save/Save As/guarded Close operations route through one `DocumentLifecycleController`.
 
@@ -183,40 +193,21 @@ The controller owns exactly:
 - one identity lane;
 - one `identityActive` Save-admission flag.
 
-It does not own full Markdown. It pulls content from the active `DocumentPort` only when an operation begins.
+It never owns full Markdown. It pulls content from the active `DocumentPort` only when an operation actually begins.
 
-`DocumentPort.getMarkdown()` is explicitly fallible at the adapter boundary; unavailable/destroyed editor state must never be represented as an empty document.
+`DocumentPort.getMarkdown()` is explicitly fallible; unavailable/destroyed editor state must never become synthetic empty Markdown.
 
-The binding lifecycle algorithms are in `DOCUMENT_LIFECYCLE.md`.
+Binding algorithms are in `DOCUMENT_LIFECYCLE.md`.
 
-## 7. Editor composition and extension seam
+## 8. Editor composition and extension seam
 
-### 7.1 One construction path
+### 8.1 One construction path
 
-Milkdown construction, presets, plugins, components, editor-facing commands, user-edit observation, and UI/provider registration are centralized under `src/editor/`.
+Milkdown construction, presets, plugins, components, editor-facing commands, user-edit observation and UI/provider registration are centralized under `src/editor/`.
 
-Conceptual shape:
+Application features do not independently call `Editor.make()`.
 
-```text
-src/editor/
-├─ create-editor.ts          # one Milkdown Editor.make() construction path
-├─ document-port.ts          # MilkdownDocumentPort
-├─ editor-commands.ts        # narrow formatting/query command seam
-├─ plugins/
-│  ├─ user-edit.ts
-│  ├─ selection-toolbar.ts
-│  └─ minimal first-party plugins only when needed
-├─ components/               # editor-local React UI where appropriate
-└─ editor.css                # Alizarin editor styling
-```
-
-Exact filenames may vary; ownership does not.
-
-React mounts the editor through official `@milkdown/react` integration (`MilkdownProvider`, `Milkdown`, `useEditor`). Application features do not independently call `Editor.make()`.
-
-### 7.2 Baseline Milkdown composition
-
-Required baseline foundation:
+### 8.2 Baseline composition
 
 ```text
 Milkdown Core
@@ -225,156 +216,149 @@ Milkdown Core
 + history
 + clipboard
 + synchronous first-party user-edit observer
++ only approved contextual components
 ```
 
-Use official Milkdown Kit imports rather than installing duplicate low-level Milkdown/ProseMirror packages directly.
+Use official Milkdown Kit imports rather than duplicate low-level package dependencies unless architecture review proves a need.
 
-Add a plugin/component only when an approved interaction needs it.
+### 8.3 UI policy
 
-### 7.3 UI policy: headless capability, Alizarin presentation
-
-Milkdown's official components/providers are implementation primitives, not Alizarin's product design.
-
-Preferred pattern:
+Framework capability does not define product UI.
 
 ```text
-Milkdown schema/command/provider/component capability
-→ Alizarin-owned interaction decision
+Milkdown/ProseMirror capability
+→ Alizarin interaction decision
 → Alizarin React/CSS presentation
 ```
 
-Approved baseline directions:
+Baseline:
 
-- **selection toolbar**: custom Alizarin React UI positioned through the official tooltip provider; only Bold / Italic / Link / Inline code;
-- **link editing**: contextual link popover using official Milkdown link/tooltip primitives where they fit, with Alizarin presentation;
-- **task lists**: use the official headless list-item component if needed for reliable checkbox interaction, styled by Alizarin;
-- **tables**: use GFM plus the official headless table component only if required for row/column interaction; controls are visible only while the table is active and are styled by Alizarin;
-- **code blocks**: baseline uses normal fenced-code editing/styling; do not add the CodeMirror-powered code-block component merely for richer chrome;
-- **images**: retain standard Markdown image support; no upload/asset UI until separately designed;
-- **placeholder**: minimal Alizarin behavior; no noisy per-block prompts.
+- selection toolbar: Bold / Italic / Link / Inline code only;
+- contextual link editing;
+- task-list mechanics only as needed for reliable checkbox behavior;
+- contextual table mechanics only while active;
+- calm fenced-code presentation;
+- standard Markdown image rendering;
+- no permanent rich-text toolbar, block handle, persistent `+`, baseline slash menu or AI UI.
 
-Not in R3.5 baseline:
+### 8.4 Styling authority
 
-- Crepe components/features;
-- permanent rich-text toolbar;
-- Notion-style block drag handle;
-- persistent block `+` button;
-- slash-command palette;
-- AI/editor assistant UI;
-- embedded code-block mini-IDE controls.
+Alizarin semantic CSS variables remain the visual theme authority. Stock Crepe themes must not return.
 
-Milkdown's tooltip/slash/block providers remain available future extension points. Their existence is not a requirement to surface those interactions.
+R3.5B production acceptance covers Pure. Paper/Dark/Pompon runtime themes remain R8 scope.
 
-### 7.4 Styling authority
+## 9. Focus ownership
 
-Alizarin semantic CSS variables remain the only visual theme authority.
+Focus is a product/lifecycle concern and must not become scattered imperative behavior.
 
-```text
-Alizarin semantic tokens
-→ editor.css / editor component styles
-→ ProseMirror content + contextual Alizarin controls
-```
+Rules:
 
-Do not import a stock Milkdown/Crepe visual theme as the product theme. Import only framework-required structural CSS such as the ProseMirror base stylesheet when needed.
+- initial editor mount owns the `open → caret ready` focus;
+- `onReady` / `onDocumentPort` only exposes/registers the port and must not focus unrelated UI;
+- contextual editor controls preserve or intentionally transfer editor selection/focus through supported editor APIs;
+- native Open/Save dialogs temporarily own platform focus;
+- after lifecycle completion/cancel, the lifecycle/UI flow may restore editor focus when the document remains the active interaction target;
+- dirty/conflict/recovery UI owns focus while it is the active blocking interaction;
+- do not remount the editor merely to restore focus;
+- do not add wrapper mouse listeners, timers or DOM probing to force caret/focus behavior.
 
-### 7.5 DocumentPort remains stable
+React StrictMode development remounts are not a second production focus authority; each destroyed editor/port must be cleaned up before the replacement instance is used.
 
-The application-facing boundary remains:
+## 10. Platform and webview compatibility policy
 
-```text
-DocumentLifecycleController
-→ DocumentPort
-→ MilkdownDocumentPort
-→ active Milkdown/ProseMirror editor
-```
+The application uses standard Milkdown/ProseMirror/Tauri behavior first. Platform-specific code is allowed only at the narrowest appropriate boundary.
 
-R3.5 replaces the current `CrepeDocumentPort` implementation with `MilkdownDocumentPort`; R4 depends only on `DocumentPort`, not on either implementation.
-
-## 8. Repository shape
+Preferred order:
 
 ```text
-alizarin/
-├─ docs/
-│  ├─ PRD.md
-│  ├─ ARCHITECTURE.md
-│  ├─ DOCUMENT_LIFECYCLE.md
-│  ├─ FILE_SAFETY.md
-│  ├─ DESIGN_HANDOFF.md
-│  ├─ IMPLEMENTATION_PLAN.md
-│  └─ TAURI_REWRITE.md
-├─ src/
-│  ├─ editor/
-│  ├─ features/
-│  ├─ components/
-│  ├─ stores/
-│  ├─ platform/
-│  └─ styles/
-├─ src-tauri/
-│  └─ src/
-│     ├─ commands/
-│     ├─ documents/
-│     ├─ files/
-│     ├─ windows/
-│     └─ preferences/
-└─ test/
+standard Milkdown / ProseMirror / Tauri API
+        ↓
+shared product code
+        ↓
+`src/platform/` or Rust for genuine OS differences
+        ↓
+editor compatibility code only for a reproducible real-engine defect
 ```
 
-One repository, not a monorepo.
+Do not scatter `isMac`, `isWindows`, `isWebKit` conditions through feature/editor code.
 
-## 9. Future-phase boundaries
+A WebKit/Chromium workaround requires:
 
-### R3.5 — Editor UX recomposition
+1. real supported-platform reproduction;
+2. proof the behavior is not only a WebDriver/synthetic-input artifact;
+3. use of supported first-party extension points;
+4. a regression test or documented manual acceptance case;
+5. architecture review if it changes editor semantics.
 
-R3.5 is inserted before file lifecycle work because the final editor surface must be confirmed before R4 wires production document lifecycle/E2E around it.
+Window chrome may differ by platform. Windows should prefer normal native decorated-window behavior; macOS may use overlay titlebar treatment. Cross-platform equivalence means document behavior and product flow, not pixel-identical OS chrome.
 
-R3.5A freezes and accepts Prototype v6 plus the editor UX contract. Acceptance is followed by a Design Freeze documentation update so v6 becomes the sole current editor interaction reference and v5 is demoted to history/reference. Only then does R3.5B replace Crepe with the approved Milkdown Kit composition while preserving the existing `DocumentPort` safety boundary and R2 behavioral learnings.
+## 11. Compatibility and QA gate
 
-### R4 — Document lifecycle
+Testing layers:
 
-R4 remains a required release phase. The interrupted pre-R3.5 implementation attempt is discarded; R4 restarts from the clean post-R3.5 baseline and binds only to the stable `DocumentPort` contract.
+- Rust: `cargo test`;
+- renderer/editor: Vitest;
+- desktop E2E: WebdriverIO + `@wdio/tauri-service`;
+- Markdown fidelity: shared fixture corpus;
+- native editor behavior: targeted real-device acceptance.
 
-### R5 — Markdown fidelity/conflict hardening
+CI baseline from the Pre-R4 platform checkpoint:
 
-R5 proves the real production Milkdown parse/serialize path is safe and hardens the already-working R4 conflict mechanism. It does not introduce a parallel file lifecycle.
+- `macos-latest` and `windows-latest`;
+- install dependencies;
+- typecheck;
+- Vitest;
+- Rust tests.
 
-Unsupported WYSIWYG constructs must be detected before a writable WYSIWYG identity can silently lose them. The exact fidelity classifier contract is designed/frozen before R5 implementation.
+Desktop E2E should run on both supported platforms when stable/practical; editor-sensitive phases must not claim cross-platform acceptance from one engine alone.
 
-### R6 — Folder/sidebar
+Shared editor compatibility corpus covers at least:
 
-Folder context remains directly on `WindowState`; no FolderManager/service authority. Explicit vs implicit root semantics are frozen before R6 implementation. Sidebar switching reuses Open lifecycle.
+- English typing;
+- Chinese IME + composition confirm/cancel;
+- emoji;
+- click, drag, double-click and keyboard selection;
+- clipboard;
+- Enter/Backspace/Delete;
+- undo/redo;
+- headings, lists/tasks, links, tables, code, images;
+- contextual toolbar/link/table UI;
+- readonly;
+- programmatic document replacement/history isolation.
 
-### R7 — Source Mode
+Synthetic WebDriver input does not replace manual IME/physical-pointer acceptance when behavior differs.
 
-Mode switch changes active editor representation, not Rust file identity. It does not increment Rust document epoch or change ownership/session path. Exact handoff/rollback is frozen before R7 implementation.
+## 12. Platform foundation rules before R4
 
-### R8 — OS integration/quit
+Before R4 document lifecycle begins:
 
-OS-open routing reuses canonical ownership + Open lifecycle. Application-wide quit is separate from per-window guarded close and requires a multi-window dirty coordination contract before implementation.
+- dynamic window creation must be an async Tauri command;
+- dynamic editor windows must reuse the configured main `WindowConfig` via supported Tauri configuration APIs rather than restating macOS-only builder options;
+- WDIO binary selection must account for `.exe` on Windows;
+- Electron-only `-webkit-app-region` CSS must be removed in favor of Tauri drag-region behavior;
+- Rust MSRV and Tauri plugin requirements must agree;
+- macOS minimum system version must be configured to the supported v1 baseline;
+- Windows/macOS CI must exist.
 
-## 10. Framework-backed choices
+These are platform-foundation changes, not R4 lifecycle implementation.
 
-The architecture uses first-party/current capabilities:
+## 13. Future phase boundaries
 
-- Tauri named commands, managed state, native dialog and window lifecycle APIs;
-- `@milkdown/react` first-class React integration;
-- `@milkdown/kit` as the supported bundle/re-export surface for Milkdown Core, presets, plugins and components;
-- Milkdown CommonMark/GFM presets;
-- Milkdown headless components;
-- Milkdown tooltip provider for custom framework-rendered contextual UI;
-- Milkdown `getMarkdown` / `replaceAll` utilities;
-- ProseMirror as Milkdown's editing-state foundation.
+- **R4 — Document lifecycle:** FileSession, Save/Open/Save As/New/dirty guard/guarded close. No folder/preferences prebuild.
+- **R5 — Markdown fidelity/conflict hardening:** realistic fixtures, unsupported-loss classification, external-change hardening.
+- **R6 — Folder/sidebar:** adds `FolderContext`; sidebar switching reuses Open lifecycle.
+- **R7 — Source Mode/find-replace:** CodeMirror behind the same editor boundary; same Rust file identity.
+- **R8 — Settings/themes/export/OS integration:** adds preferences authority, Paper/Dark/Pompon, export, file association, OS-open, single-instance and app-wide quit.
 
-Framework APIs provide the primitives. Alizarin's quiet-writing interaction policy, authority split, lane model, pending-op model, field-level lock topology, and fail-closed recovery are application-level design decisions.
-
-## 11. Read order
+## 14. Read order
 
 Before implementation work read:
 
-1. `PRD.md` — product requirements;
-2. `ARCHITECTURE.md` — authorities/boundaries/editor composition;
-3. `DOCUMENT_LIFECYCLE.md` — identity state machines;
-4. `FILE_SAFETY.md` — filesystem/conflict/locking contract;
-5. `DESIGN_HANDOFF.md` — UI/UX contract;
-6. `IMPLEMENTATION_PLAN.md` — current phase scope/gates.
+1. `PRD.md`
+2. `ARCHITECTURE.md`
+3. `DOCUMENT_LIFECYCLE.md`
+4. `FILE_SAFETY.md`
+5. `DESIGN_HANDOFF.md`
+6. `IMPLEMENTATION_PLAN.md`
 
-If documents conflict, stop implementation and resolve the contract rather than inventing a new architecture.
+If binding documents conflict, stop implementation and resolve the contract rather than letting the execution agent invent policy.

@@ -1,8 +1,12 @@
 {
   "project": "Alizarin",
-  "status": "r3.5a-approved",
+  "status": "r3.5b-complete",
   "designSystems": [],
   "recommendedDirection": "Open, caret ready, write. The document remains the application; editor chrome appears only in context.",
+  "supportedPlatforms": {
+    "v1": ["Windows 11", "macOS 14+"],
+    "deferred": ["Linux"]
+  },
   "assets": [
     {
       "name": "Editor Prototype",
@@ -10,42 +14,13 @@
       "type": "interactive-prototype",
       "version": 6,
       "status": "approved-current",
-      "note": "R3.5A approved quiet-writing interaction reference. Prototype-only review controls are not product UI and must not be copied into production."
+      "note": "Approved quiet-writing interaction reference; R3.5B production editor is complete. Prototype review controls are not product UI."
     },
     {
       "name": "Editor Prototype",
       "path": "Alizarin Prototype v5.html",
       "type": "interactive-prototype",
       "version": 5,
-      "status": "superseded",
-      "note": "Historical shell/theme reference only. Editor controls and interactions are superseded by Prototype v6."
-    },
-    {
-      "name": "Editor Prototype",
-      "path": "archive/Alizarin Prototype v4.html",
-      "type": "interactive-prototype",
-      "version": 4,
-      "status": "superseded"
-    },
-    {
-      "name": "Editor Prototype",
-      "path": "archive/Alizarin Prototype v3.html",
-      "type": "interactive-prototype",
-      "version": 3,
-      "status": "superseded"
-    },
-    {
-      "name": "Editor Prototype",
-      "path": "archive/Alizarin Prototype v2.html",
-      "type": "interactive-prototype",
-      "version": 2,
-      "status": "superseded"
-    },
-    {
-      "name": "Editor Prototype",
-      "path": "archive/Editor Prototype v1.html",
-      "type": "interactive-prototype",
-      "version": 1,
       "status": "superseded"
     },
     {
@@ -66,14 +41,18 @@
       "name": "Functional Scope",
       "path": "functional-scope.md",
       "type": "product-design-scope",
-      "version": 4,
+      "version": 5,
       "status": "approved",
       "note": "Subordinate to docs/PRD.md for product-scope decisions."
     }
   ],
+  "themeRuntime": {
+    "implemented": ["Pure"],
+    "plannedR8": ["Paper", "Dark", "Pompon"]
+  },
   "nextDesignGate": {
-    "phase": "R3.5B",
-    "deliverable": "Milkdown Kit production editor matching Prototype v6",
-    "status": "implementation-ready"
+    "phase": "R4 Lifecycle UX Gate",
+    "deliverable": "Dirty guard, conflict/error/recovery, document status, guarded close and focus interaction contract",
+    "status": "pending"
   }
 }
