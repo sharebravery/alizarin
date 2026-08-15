@@ -736,6 +736,35 @@ describe('DocumentLifecycleController identity lane + New', () => {
     expect(mockedClearActive).toHaveBeenCalledTimes(1)
   })
 
+  it('returns recovery-error from a queued New before mutating state or the editor', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const clear = deferred<{ kind: 'cleared' }>()
+    mockedClearActive.mockReturnValueOnce(clear.promise)
+
+    const firstPromise = controller.newDocument()
+    await flush()
+
+    const secondPromise = controller.newDocument()
+    await flush()
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+
+    clear.reject({ kind: 'recovery-error', message: 'poisoned lock' })
+    await expect(firstPromise).resolves.toEqual({ kind: 'recovery-error' })
+    await expect(secondPromise).resolves.toEqual({ kind: 'recovery-error' })
+
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    // The queued New checked recovery before its own state/editor mutations.
+    expect(port.setEditable).toHaveBeenCalledTimes(2)
+    expect(port.setEditable).toHaveBeenNthCalledWith(1, false)
+    expect(port.setEditable).toHaveBeenNthCalledWith(2, false)
+    expect(port.getMarkdown).toHaveBeenCalledTimes(1)
+    expect(port.replaceMarkdown).toHaveBeenCalledTimes(2)
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects public Save as busy while identity owns the window, without touching editor or Rust', async () => {
     const { controller, port, setMarkdown } = makeActiveController('old')
     setMarkdown('current')

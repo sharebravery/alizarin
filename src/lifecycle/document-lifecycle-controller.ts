@@ -212,6 +212,10 @@ export class DocumentLifecycleController {
    * controller state.
    */
   private async runNewIdentity(): Promise<NewDocumentOutcome> {
+    if (this.recoveryError) {
+      return { kind: 'recovery-error' }
+    }
+
     this.identityActive = true
     this.patchState({ transitionState: 'new' })
 
