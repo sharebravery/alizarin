@@ -1,19 +1,22 @@
 // @vitest-environment jsdom
 //
-// R4E4D titlebar status coverage (DESIGN_HANDOFF §23.7):
+// R4E4D + R4F titlebar coverage (DESIGN_HANDOFF §20, §23.7):
 //
 // - no file → `Untitled`;
 // - file → basename only, never the full path;
 // - dirty → one quiet dot;
-// - saving → transient Saving… which takes priority over the dirty dot;
+// - conflict/error → subdued warning indicator with an accessible label;
+// - saving → transient Saving… which takes priority over warning/dirty;
 // - clean/idle → no extra status;
+// - the overflow menu renders all five document commands, routes each to its
+//   handler and closes itself on action/backdrop/Escape;
 // - status is derived only from the DocumentLifecycleState prop.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
-import { Titlebar } from '../src/components/Titlebar'
+import { Titlebar, type TitlebarProps } from '../src/components/Titlebar'
 import type { DocumentLifecycleState } from '../src/lifecycle/document-lifecycle-controller'
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -39,10 +42,29 @@ function state(overrides: Partial<DocumentLifecycleState> = {}): DocumentLifecyc
   }
 }
 
-function renderTitlebar(lifecycleState: DocumentLifecycleState | null) {
+function renderTitlebar(
+  lifecycleState: DocumentLifecycleState | null,
+  handlers: Partial<
+    Pick<
+      TitlebarProps,
+      'onNewDocument' | 'onOpenFile' | 'onSave' | 'onSaveAs' | 'onNewWindow' | 'onOpenError'
+    >
+  > = {},
+): TitlebarProps {
+  const props: TitlebarProps = {
+    state: lifecycleState,
+    onNewDocument: vi.fn(),
+    onOpenFile: vi.fn(),
+    onSave: vi.fn(),
+    onSaveAs: vi.fn(),
+    onNewWindow: vi.fn(),
+    onOpenError: vi.fn(),
+    ...handlers,
+  }
   act(() => {
-    root.render(<Titlebar state={lifecycleState} />)
+    root.render(<Titlebar {...props} />)
   })
+  return props
 }
 
 function docName(): HTMLElement | null {
@@ -55,6 +77,26 @@ function dirtyDot(): HTMLElement | null {
 
 function savingLabel(): HTMLElement | null {
   return container.querySelector('[data-testid="titlebar-saving"]')
+}
+
+function warningIndicator(): HTMLElement | null {
+  return container.querySelector('[data-testid="titlebar-warning"]')
+}
+
+function menuButton(): HTMLButtonElement {
+  return container.querySelector(
+    '[data-testid="document-menu-button"]',
+  ) as HTMLButtonElement
+}
+
+function menuItem(testid: string): HTMLElement | null {
+  return container.querySelector(`[data-testid="${testid}"]`)
+}
+
+function openMenu() {
+  act(() => {
+    menuButton().click()
+  })
 }
 
 beforeEach(() => {
@@ -100,19 +142,66 @@ describe('Titlebar document identity and status', () => {
     expect(dirtyDot()).not.toBeNull()
     expect(dirtyDot()?.getAttribute('aria-label')).toBe('Unsaved changes')
     expect(savingLabel()).toBeNull()
+    expect(warningIndicator()).toBeNull()
   })
 
   it('shows the transient Saving… label while saving', () => {
     renderTitlebar(state({ saveState: 'saving' }))
 
     expect(savingLabel()?.textContent).toBe('Saving…')
+    expect(warningIndicator()).toBeNull()
   })
 
-  it('Saving… takes priority over the dirty dot', () => {
+  it('Saving… takes priority over the dirty dot and the warning indicator', () => {
     renderTitlebar(state({ dirty: true, saveState: 'saving' }))
 
     expect(savingLabel()).not.toBeNull()
     expect(dirtyDot()).toBeNull()
+    expect(warningIndicator()).toBeNull()
+  })
+
+  it('shows a subdued warning indicator for conflict with an accessible label', () => {
+    renderTitlebar(state({ saveState: 'conflict' }))
+
+    const warning = warningIndicator()
+    expect(warning).not.toBeNull()
+    expect(warning?.getAttribute('aria-label')).toBe('Save conflict')
+    expect(warning?.getAttribute('title')).toBe('Show error details')
+    expect(dirtyDot()).toBeNull()
+    expect(savingLabel()).toBeNull()
+  })
+
+  it('shows the warning indicator for a save error', () => {
+    renderTitlebar(state({ saveState: 'error' }))
+
+    expect(warningIndicator()?.getAttribute('aria-label')).toBe('Save error')
+  })
+
+  it('warning outranks the dirty dot; dirty returns once the warning clears', () => {
+    renderTitlebar(state({ dirty: true, saveState: 'error' }))
+    expect(warningIndicator()).not.toBeNull()
+    expect(dirtyDot()).toBeNull()
+
+    renderTitlebar(state({ dirty: true, saveState: 'idle' }))
+    expect(warningIndicator()).toBeNull()
+    expect(dirtyDot()).not.toBeNull()
+  })
+
+  it('hides the warning indicator during recovery-error (the banner is the surface)', () => {
+    renderTitlebar(state({ saveState: 'error', transitionState: 'recovery-error' }))
+
+    expect(warningIndicator()).toBeNull()
+    expect(dirtyDot()).toBeNull()
+  })
+
+  it('warning indicator click reopens the existing error surface through onOpenError', () => {
+    const handlers = renderTitlebar(state({ saveState: 'conflict' }))
+
+    act(() => {
+      ;(warningIndicator() as HTMLButtonElement).click()
+    })
+
+    expect(handlers.onOpenError).toHaveBeenCalledTimes(1)
   })
 
   it('clean idle shows no extra status', () => {
@@ -120,6 +209,7 @@ describe('Titlebar document identity and status', () => {
 
     expect(dirtyDot()).toBeNull()
     expect(savingLabel()).toBeNull()
+    expect(warningIndicator()).toBeNull()
     expect(docName()?.textContent).toBe('Untitled')
   })
 
@@ -127,5 +217,86 @@ describe('Titlebar document identity and status', () => {
     renderTitlebar(state({ displayPath: '/tmp/quiet.md', dirty: true }))
 
     expect(mockedInvoke).not.toHaveBeenCalled()
+  })
+})
+
+describe('Titlebar overflow menu (R4F)', () => {
+  it('is closed by default and opens on the overflow button', () => {
+    renderTitlebar(state())
+
+    expect(menuItem('document-menu')).toBeNull()
+    expect(menuButton().getAttribute('aria-expanded')).toBe('false')
+
+    openMenu()
+
+    expect(menuItem('document-menu')).not.toBeNull()
+    expect(menuButton().getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('renders all five document commands in the compact overflow menu', () => {
+    renderTitlebar(state())
+    openMenu()
+
+    const menu = menuItem('document-menu')
+    expect(menu?.getAttribute('role')).toBe('menu')
+    for (const testid of [
+      'document-menu-new',
+      'document-menu-open',
+      'document-menu-save',
+      'document-menu-save-as',
+      'document-menu-new-window',
+    ]) {
+      expect(menuItem(testid)).not.toBeNull()
+    }
+    expect(menu?.querySelectorAll('button')).toHaveLength(5)
+  })
+
+  it('routes each command to its handler and closes the menu', () => {
+    const handlers = renderTitlebar(state())
+    const cases: Array<[string, () => void]> = [
+      ['document-menu-new', handlers.onNewDocument],
+      ['document-menu-open', handlers.onOpenFile],
+      ['document-menu-save', handlers.onSave],
+      ['document-menu-save-as', handlers.onSaveAs],
+      ['document-menu-new-window', handlers.onNewWindow],
+    ]
+
+    for (const [testid, handler] of cases) {
+      openMenu()
+      act(() => {
+        ;(menuItem(testid) as HTMLButtonElement).click()
+      })
+
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(menuItem('document-menu')).toBeNull()
+    }
+  })
+
+  it('closes on a backdrop click without running a command', () => {
+    const handlers = renderTitlebar(state())
+    openMenu()
+
+    const backdrop = container.querySelector('.menu-backdrop') as HTMLElement
+    act(() => {
+      backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+
+    expect(menuItem('document-menu')).toBeNull()
+    expect(handlers.onNewDocument).not.toHaveBeenCalled()
+  })
+
+  it('closes on Escape without running a command', () => {
+    const handlers = renderTitlebar(state())
+    openMenu()
+
+    const menu = menuItem('document-menu') as HTMLElement
+    act(() => {
+      menu.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+    })
+
+    expect(menuItem('document-menu')).toBeNull()
+    expect(handlers.onNewDocument).not.toHaveBeenCalled()
   })
 })

@@ -13,6 +13,8 @@ import type {
   DocumentLifecycleState,
   LifecycleErrorChoice,
   LifecycleErrorSurface,
+  NormalSaveOutcome,
+  SaveAsDocumentOutcome,
 } from '@/lifecycle/document-lifecycle-controller'
 import { DocumentLifecycleController } from '@/lifecycle/document-lifecycle-controller'
 
@@ -34,7 +36,37 @@ import { DocumentLifecycleController } from '@/lifecycle/document-lifecycle-cont
  * `platform.windows` wrapper) and the recovery banner's Close Window action
  * to the same `DocumentLifecycleController.closeWindow()`, and feeds the
  * lifecycle state into the titlebar - there is no second lifecycle state.
+ * R4F exposes the document commands (New Document / Open File… / Save /
+ * Save As… / New Window) through the titlebar overflow menu and keyboard
+ * shortcuts; every command routes into the existing controller or platform
+ * boundary. The titlebar conflict/error indicator reopens the SAME
+ * `LifecycleErrorDialog` the controller already presents - no second error
+ * system. R4F review fixes: public Save/Save As recoverable failures now
+ * surface the existing dialog immediately from the command wiring (Save As…
+ * in the dialog loops through the public Save As flow on repeated failures),
+ * and document shortcuts are disabled while a blocking lifecycle dialog is
+ * open so they never queue behind the active identity operation.
  */
+
+/**
+ * Map a public Save / Save As outcome onto the existing recoverable error
+ * surface, or null when no dialog applies (R4F command wiring).
+ */
+function recoverableSurfaceFromOutcome(
+  outcome: NormalSaveOutcome | SaveAsDocumentOutcome,
+  displayPath: string | null,
+): LifecycleErrorSurface | null {
+  switch (outcome.kind) {
+    case 'conflict':
+      return { kind: 'conflict', displayPath }
+    case 'read-failed':
+    case 'write-failed':
+      return { kind: 'write-error', displayPath }
+    default:
+      return null
+  }
+}
+
 function App() {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
   const controllerRef = useRef<DocumentLifecycleController | null>(null)
@@ -46,6 +78,11 @@ function App() {
   const lifecycleErrorResolverRef = useRef<((choice: LifecycleErrorChoice) => void) | null>(null)
   const [lifecycleError, setLifecycleError] = useState<LifecycleErrorSurface | null>(null)
   const [lifecycleState, setLifecycleState] = useState<DocumentLifecycleState | null>(null)
+  const blockingDialogOpen = dirtyGuard !== null || lifecycleError !== null
+  // Read live at keydown time so the single registered listener always sees
+  // the current blocking-dialog state without re-subscribing on every toggle.
+  const blockingDialogOpenRef = useRef(blockingDialogOpen)
+  blockingDialogOpenRef.current = blockingDialogOpen
 
   useEffect(() => {
     controllerRef.current?.bindDirtyGuardPresenter((displayPath) => {
@@ -98,6 +135,155 @@ function App() {
     }
   }, [])
 
+  const handleNewDocument = useCallback(() => {
+    void controllerRef.current?.newDocument()
+  }, [])
+
+  const handleOpenFile = useCallback(() => {
+    void controllerRef.current?.openDocument()
+  }, [])
+
+  const presentRecoverableError = useCallback(
+    (controller: DocumentLifecycleController, surface: LifecycleErrorSurface) => {
+      lifecycleErrorResolverRef.current = (choice) => {
+        if (choice !== 'save-as') {
+          return
+        }
+        // Save As… from the dialog runs the existing public Save As flow;
+        // a repeated recoverable failure keeps showing the corresponding
+        // existing dialog.
+        void controller.saveAsDocument().then((outcome) => {
+          const nextSurface = recoverableSurfaceFromOutcome(
+            outcome,
+            controller.getState().displayPath,
+          )
+          if (nextSurface !== null) {
+            presentRecoverableError(controller, nextSurface)
+          }
+        })
+      }
+      setLifecycleError(surface)
+    },
+    [],
+  )
+
+  const runSaveAsWithRecoverableErrors = useCallback(
+    (controller: DocumentLifecycleController) => {
+      void controller.saveAsDocument().then((outcome) => {
+        const surface = recoverableSurfaceFromOutcome(
+          outcome,
+          controller.getState().displayPath,
+        )
+        if (surface !== null) {
+          presentRecoverableError(controller, surface)
+        }
+      })
+    },
+    [presentRecoverableError],
+  )
+
+  const handleSave = useCallback(() => {
+    const controller = controllerRef.current
+    if (controller === null) {
+      return
+    }
+    void controller.save().then((outcome) => {
+      if (outcome.kind === 'needs-save-as') {
+        // Untitled Save routes into the existing native Save As flow.
+        runSaveAsWithRecoverableErrors(controller)
+        return
+      }
+      const surface = recoverableSurfaceFromOutcome(
+        outcome,
+        controller.getState().displayPath,
+      )
+      if (surface !== null) {
+        presentRecoverableError(controller, surface)
+      }
+    })
+  }, [presentRecoverableError, runSaveAsWithRecoverableErrors])
+
+  const handleSaveAs = useCallback(() => {
+    const controller = controllerRef.current
+    if (controller === null) {
+      return
+    }
+    runSaveAsWithRecoverableErrors(controller)
+  }, [runSaveAsWithRecoverableErrors])
+
+  const handleNewWindow = useCallback(() => {
+    void platform.windows.newWindow().catch((error) => {
+      console.error('[alizarin] failed to create a new window', error)
+    })
+  }, [])
+
+  const handleOpenError = useCallback(() => {
+    const controller = controllerRef.current
+    if (controller === null) {
+      return
+    }
+    const current = controller.getState()
+    if (current.transitionState === 'recovery-error') {
+      return
+    }
+    const surface: LifecycleErrorSurface | null =
+      current.saveState === 'conflict'
+        ? { kind: 'conflict', displayPath: current.displayPath }
+        : current.saveState === 'error'
+          ? { kind: 'write-error', displayPath: current.displayPath }
+          : null
+    if (surface === null) {
+      return
+    }
+    // Reopen the existing LifecycleErrorDialog with the same recovery loop
+    // the command wiring uses.
+    presentRecoverableError(controller, surface)
+  }, [presentRecoverableError])
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      // A blocking lifecycle dialog owns the interaction: document
+      // shortcuts are ignored, never queued behind the active identity
+      // operation.
+      if (blockingDialogOpenRef.current) {
+        return
+      }
+      const modifier = event.metaKey || event.ctrlKey
+      if (!modifier) {
+        return
+      }
+      const key = event.key.toLowerCase()
+      if (event.shiftKey) {
+        if (key === 'n') {
+          event.preventDefault()
+          handleNewWindow()
+        } else if (key === 's') {
+          event.preventDefault()
+          handleSaveAs()
+        }
+      } else if (key === 'n') {
+        event.preventDefault()
+        handleNewDocument()
+      } else if (key === 'o') {
+        event.preventDefault()
+        handleOpenFile()
+      } else if (key === 's') {
+        event.preventDefault()
+        handleSave()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [
+    handleNewDocument,
+    handleOpenFile,
+    handleSave,
+    handleSaveAs,
+    handleNewWindow,
+  ])
+
   const bindDocumentPort = useCallback((port: DocumentPort) => {
     controllerRef.current?.bindDocumentPort(port)
   }, [])
@@ -116,7 +302,15 @@ function App() {
 
   return (
     <div className="app" data-testid="alizarin-shell">
-      <Titlebar state={lifecycleState} />
+      <Titlebar
+        state={lifecycleState}
+        onNewDocument={handleNewDocument}
+        onOpenFile={handleOpenFile}
+        onSave={handleSave}
+        onSaveAs={handleSaveAs}
+        onNewWindow={handleNewWindow}
+        onOpenError={handleOpenError}
+      />
       <div className="shell" data-sidebar={sidebarOpen ? 'open' : 'closed'}>
         <Sidebar />
         <div className="editor-frame">

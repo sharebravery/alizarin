@@ -19,11 +19,9 @@ Local-first, Markdown-first desktop editor for quiet daily writing.
 
 ## Current phase
 
-R3.5B production editor, the P0 Windows/macOS platform foundation, the R4 Lifecycle UX Gate, and R4A lifecycle state foundation are complete.
+R4 — Document lifecycle + FileSession is complete: Save/Open/Save As/New, dirty guard, guarded close, fail-closed recovery, the document command menu + keyboard shortcuts, and the minimal titlebar status.
 
-Current work:
-
-1. R4B Normal Save Core — Rust-issued session identity, material external-change conflict detection, envelope-preserving atomic save, and baseline refresh.
+Next phase: R5 — Markdown fidelity + conflict hardening.
 
 Do not start implementation from this README alone. Read, in order:
 

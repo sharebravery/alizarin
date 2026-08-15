@@ -2,6 +2,7 @@ name: PR CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -9,6 +10,7 @@ concurrency:
 
 jobs:
   checks:
+    if: github.event.pull_request.draft == false
     name: ubuntu-latest checks
     runs-on: ubuntu-latest
 

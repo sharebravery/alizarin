@@ -1,6 +1,6 @@
 # Alizarin — Implementation Plan
 
-Status: **R4 ready for implementation**
+Status: **R4 complete — next: R5 Markdown fidelity**
 
 ## 1. Progress
 
@@ -12,8 +12,8 @@ Status: **R4 ready for implementation**
 - ✅ R3.5B — Milkdown Kit production editor + Alizarin v6 UI
 - ✅ P0 — Pre-R4 platform foundation
 - ✅ R4 Lifecycle UX Gate
-- ▶ R4 — Document lifecycle + FileSession
-- ○ R5 — Markdown fidelity + conflict hardening
+- ✅ R4 — Document lifecycle + FileSession
+- ▶ R5 — Markdown fidelity + conflict hardening
 - ○ R6 — Folder/sidebar + multi-window routing
 - ○ R7 — Source Mode + find/replace
 - ○ R8 — Settings/themes/export/OS integration/packaging
@@ -108,9 +108,12 @@ Binding decisions:
 
 This gate does not reopen the v6 editor surface.
 
-## 6. R4 — Document lifecycle + FileSession ▶
+## 6. R4 — Document lifecycle + FileSession ✅
 
-R4 is now unblocked.
+R4 is complete, including the R4F command closeout: the titlebar overflow
+menu + keyboard shortcuts for New Document / Open File… / Save / Save As… /
+New Window, and the full titlebar status (Saving… / warning indicator /
+dirty dot / clean).
 
 Scope:
 
@@ -158,7 +161,7 @@ R4 must not add:
 
 R4 may use native platform facilities only where lifecycle correctness requires them, especially native Open/Save dialogs and guarded window-close behavior. Those entry points still route through one shared lifecycle contract.
 
-## 7. R5 — Markdown fidelity + conflict hardening
+## 7. R5 — Markdown fidelity + conflict hardening ▶
 
 - 20+ realistic fixtures;
 - Chinese/mixed text, code, lists/tasks, tables, links/images;
