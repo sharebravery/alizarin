@@ -48,31 +48,37 @@ pub struct WindowIdentity {
 /// Create a new editor window.
 ///
 /// Rust allocates a unique monotonic label and builds the window; the renderer
-/// passes no label of its own. Each editor window coexists independently and
-/// loads the same shell as `main`.
+/// passes no label of its own. The label is registered in `Documents` BEFORE
+/// the window is built, so a live editor window never exists without its
+/// `WindowState`; a failed build rolls the registration back best-effort.
 #[tauri::command]
 pub async fn new_window(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<NewWindowResult> {
     let label = state.next_editor_label();
-    let window = build_editor_window(&app, &label)?;
-    state
-        .lock_documents()
-        .map_err(|_| {
+    {
+        let mut documents = state.lock_documents().map_err(|_| {
             CommandError::window_create(
                 "Documents lock is poisoned while registering a new editor window",
             )
-        })?
-        .register_window(label.clone())
-        .map_err(|err| {
-            // A window must never live unregistered: without a WindowState no
-            // identity command can validate it. Destroy it best-effort.
-            let _ = window.destroy();
+        })?;
+        documents.register_window(label.clone()).map_err(|err| {
             CommandError::window_create(format!(
                 "failed to register editor window {label}: {err:?}"
             ))
         })?;
+    }
+    // The Documents lock is released before any window work, so no global
+    // state is held across the build.
+    if let Err(err) = build_editor_window(&app, &label) {
+        // Roll back the registration: a registered label without a window is
+        // a ghost WindowState, and a live window must never lack one.
+        if let Ok(mut documents) = state.lock_documents() {
+            documents.remove_window(&label);
+        }
+        return Err(err);
+    }
     Ok(NewWindowResult { label })
 }
 
@@ -102,7 +108,7 @@ pub async fn open_document(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<OpenDocumentResult, OpenDocumentError> {
-    let picked = pick_open_target(&app).await?;
+    let picked = pick_open_target(&window, &app).await?;
     open_flow(&state, window.label(), picked)
 }
 
@@ -161,11 +167,17 @@ pub async fn save_document(
 ///
 /// `None` means the user canceled. Only file paths are accepted; a URL result
 /// (possible on some platforms for scoped/storage flows) is a typed read
-/// failure - Alizarin opens regular files only.
-async fn pick_open_target(app: &AppHandle) -> Result<Option<PathBuf>, OpenDocumentError> {
+/// failure - Alizarin opens regular files only. The dialog is parented to the
+/// invoking `WebviewWindow`, matching the native multi-window product model
+/// (ARCHITECTURE.md §10.1) and how Tauri's own desktop dialog commands do it.
+async fn pick_open_target(
+    window: &WebviewWindow,
+    app: &AppHandle,
+) -> Result<Option<PathBuf>, OpenDocumentError> {
     let picked = app
         .dialog()
         .file()
+        .set_parent(window)
         .set_title("Open Markdown")
         .add_filter("Markdown", &["md", "markdown"])
         .blocking_pick_file();

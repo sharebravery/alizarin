@@ -20,9 +20,10 @@
 // `commit_open_core` validates the full caller/window/epoch/op/kind/phase
 // contract, attaches the new `FileSession`, moves path ownership, increments
 // the window epoch and removes the op. `abort_open_core` removes only the
-// caller's own op and is idempotent. No decoded Markdown is ever stored in
-// Rust state; the prepared Markdown crosses the command boundary once and the
-// editor engine owns it from there (ARCHITECTURE.md §4).
+// caller's own Open op (never a Save As reservation or a foreign op) and is
+// idempotent. No decoded Markdown is ever stored in Rust state; the prepared
+// Markdown crosses the command boundary once and the editor engine owns it
+// from there (ARCHITECTURE.md §4).
 //
 // The renderer never supplies a path: the native dialog runs on the
 // privileged side and only its resolved selection reaches this core
@@ -113,9 +114,6 @@ pub enum OpenDocumentError {
     /// existence - stale same-caller work. The stale op (if any) is removed
     /// by the caller.
     Superseded { op_id: String },
-    /// The caller is not the op's owning window. The op is never mutated or
-    /// removed.
-    ForeignOp { op_id: String, window: WindowLabel },
     /// The final canonical target became actively owned by another window
     /// between prepare and commit. The reservation is removed; the old
     /// identity remains.
@@ -152,13 +150,6 @@ impl OpenDocumentError {
     fn superseded(op_id: Uuid) -> Self {
         OpenDocumentError::Superseded {
             op_id: op_id.to_string(),
-        }
-    }
-
-    fn foreign_op(op_id: Uuid, window: WindowLabel) -> Self {
-        OpenDocumentError::ForeignOp {
-            op_id: op_id.to_string(),
-            window,
         }
     }
 }
@@ -258,22 +249,20 @@ pub fn open_prepare_core(
     };
 
     // Short Documents section: advance the same op Reserved → Prepared with
-    // the candidate captured from that exact read.
+    // the candidate captured from that exact read. The read above is real
+    // work during which another thread may have moved the window's epoch, so
+    // the advance re-validates the full DOCUMENT_LIFECYCLE.md §7 contract.
     {
         let mut documents = lock_documents(state)?;
-        let Some(op) = documents.pending_op_mut(&op_id) else {
-            // The reservation vanished between insert and prepare (abort or
-            // window destruction on another thread) - stale work.
-            return Err(OpenDocumentError::superseded(op_id));
-        };
-        if op.window != caller {
-            return Err(OpenDocumentError::foreign_op(op_id, op.window.clone()));
-        }
-        op.candidate = Some(PendingFileCandidate {
-            baseline: read.snapshot,
-            envelope: read.envelope,
-        });
-        op.phase = DocumentOpPhase::Prepared;
+        mark_open_prepared(
+            &mut documents,
+            caller,
+            op_id,
+            PendingFileCandidate {
+                baseline: read.snapshot,
+                envelope: read.envelope,
+            },
+        )?;
     }
 
     Ok(OpenDocumentResult::Prepared {
@@ -281,6 +270,51 @@ pub fn open_prepare_core(
         markdown: read.markdown,
         display_path,
     })
+}
+
+/// Advance one Open op Reserved → Prepared with the single-read candidate.
+///
+/// Every advance validates the full §7 contract: window exists + current
+/// epoch matches + op id exists + op belongs to caller + expected kind +
+/// expected phase. A foreign op is never modified or removed (its internal
+/// caller mismatch surfaces as the stable `superseded` outcome -
+/// DOCUMENT_LIFECYCLE.md §13 has no foreign-op kind); stale same-caller work
+/// returns `superseded` and removes only its own op.
+fn mark_open_prepared(
+    documents: &mut Documents,
+    caller: &str,
+    op_id: Uuid,
+    candidate: PendingFileCandidate,
+) -> Result<(), OpenDocumentError> {
+    match documents.validate_op_advance(
+        op_id,
+        &caller.to_owned(),
+        DocumentOpKind::Open,
+        DocumentOpPhase::Reserved,
+    ) {
+        Ok(()) => {}
+        Err(DocumentsError::PendingOpCallerMismatch { .. }) => {
+            return Err(OpenDocumentError::superseded(op_id));
+        }
+        Err(DocumentsError::WindowNotFound { .. }) => {
+            return Err(OpenDocumentError::recovery_error(
+                "caller window is not registered",
+            ));
+        }
+        Err(_stale) => {
+            // Missing op, stale epoch, wrong kind or wrong phase: this op can
+            // never become Prepared. Cleanup is limited to the caller's own op.
+            documents.remove_pending_op(op_id);
+            return Err(OpenDocumentError::superseded(op_id));
+        }
+    }
+
+    let op = documents
+        .pending_op_mut(&op_id)
+        .expect("validated op exists");
+    op.candidate = Some(candidate);
+    op.phase = DocumentOpPhase::Prepared;
+    Ok(())
 }
 
 /// Commit a Prepared Open: attach the new `FileSession`, move path
@@ -309,8 +343,10 @@ pub fn commit_open_core(
         DocumentOpPhase::Prepared,
     ) {
         Ok(()) => {}
-        Err(DocumentsError::PendingOpCallerMismatch { window, .. }) => {
-            return Err(OpenDocumentError::foreign_op(op_id, window));
+        Err(DocumentsError::PendingOpCallerMismatch { .. }) => {
+            // The caller does not own this op; it is never modified or
+            // removed. The internal mismatch surfaces as `superseded`.
+            return Err(OpenDocumentError::superseded(op_id));
         }
         Err(DocumentsError::WindowNotFound { .. }) => {
             unreachable!("caller existence was checked above")
@@ -377,7 +413,9 @@ pub fn commit_open_core(
 }
 
 /// Abort the caller's own Open op. Idempotent: aborting an unknown/already
-/// removed op succeeds as a no-op. A foreign op is never mutated or removed.
+/// removed op succeeds as a no-op. Only `Open` ops are aborted - a
+/// same-window op of another kind (e.g. a future Save As reservation) is
+/// never removed, and a foreign op is never mutated or removed either.
 pub fn abort_open_core(
     state: &AppState,
     caller: &str,
@@ -394,7 +432,14 @@ pub fn abort_open_core(
         return Ok(AbortOpenResult::Aborted);
     };
     if op.window != caller {
-        return Err(OpenDocumentError::foreign_op(op_id, op.window.clone()));
+        // Foreign op: preserved. The internal caller mismatch surfaces as the
+        // stable `superseded` outcome.
+        return Err(OpenDocumentError::superseded(op_id));
+    }
+    if op.kind != DocumentOpKind::Open {
+        // Same-window non-Open op (e.g. Save As): abortOpen must not delete
+        // it; this is not the op this abort targets.
+        return Err(OpenDocumentError::superseded(op_id));
     }
 
     documents.remove_pending_op(op_id);
@@ -804,9 +849,15 @@ mod tests {
             panic!("expected Prepared")
         };
 
-        // Foreign commit is rejected and mutates nothing.
+        // Foreign commit is rejected with the stable `superseded` outcome and
+        // mutates nothing.
         let err = commit_open_core(&state, "editor-2", op_id).expect_err("foreign commit");
-        assert!(matches!(err, OpenDocumentError::ForeignOp { .. }));
+        assert_eq!(
+            err,
+            OpenDocumentError::Superseded {
+                op_id: op_id.to_string()
+            }
+        );
         assert_eq!(
             op_of(&state, op_id).unwrap().phase,
             DocumentOpPhase::Prepared,
@@ -815,9 +866,14 @@ mod tests {
         assert!(active(&state, "editor-2").is_none());
         assert_eq!(epoch_of(&state, "editor-1"), 0);
 
-        // Foreign abort is rejected and mutates nothing.
+        // Foreign abort is rejected with `superseded` and mutates nothing.
         let err = abort_open_core(&state, "editor-2", op_id).expect_err("foreign abort");
-        assert!(matches!(err, OpenDocumentError::ForeignOp { .. }));
+        assert_eq!(
+            err,
+            OpenDocumentError::Superseded {
+                op_id: op_id.to_string()
+            }
+        );
         assert_eq!(
             op_of(&state, op_id).unwrap().phase,
             DocumentOpPhase::Prepared
@@ -826,6 +882,124 @@ mod tests {
         // The owner can still commit normally afterwards.
         assert!(commit_open_core(&state, "editor-1", op_id).is_ok());
         assert_eq!(owner_of(&state, &file), Some("editor-1".to_owned()));
+    }
+
+    #[test]
+    fn abort_open_never_removes_a_same_window_non_open_op() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("abort-kind");
+        let file = fixture(&dir, "a.md", b"# a\n");
+
+        // A future Save As reservation lives in the same pending_ops
+        // registry; abortOpen(opId) must never delete it.
+        let save_as_id = Uuid::new_v4();
+        {
+            let mut documents = state.lock_documents().expect("lock Documents");
+            documents
+                .insert_pending_op(PendingDocumentOp {
+                    id: save_as_id,
+                    window: "editor-1".to_owned(),
+                    epoch: 0,
+                    target_path: file.clone(),
+                    kind: DocumentOpKind::SaveAs,
+                    phase: DocumentOpPhase::Reserved,
+                    candidate: None,
+                })
+                .expect("insert SaveAs op");
+        }
+
+        let err = abort_open_core(&state, "editor-1", save_as_id).expect_err("must not abort");
+        assert_eq!(
+            err,
+            OpenDocumentError::Superseded {
+                op_id: save_as_id.to_string()
+            }
+        );
+        let op = op_of(&state, save_as_id).expect("SaveAs op is preserved");
+        assert_eq!(op.kind, DocumentOpKind::SaveAs);
+        assert_eq!(op.phase, DocumentOpPhase::Reserved);
+
+        // Unknown/already-removed ids stay idempotent, and a genuine own Open
+        // op still aborts normally. (The SaveAs reservation must be removed
+        // first: it reserves the same final target, so an Open of that path
+        // would be busy while it exists.)
+        assert_eq!(
+            abort_open_core(&state, "editor-1", Uuid::new_v4()),
+            Ok(AbortOpenResult::Aborted)
+        );
+        state
+            .lock_documents()
+            .expect("lock Documents")
+            .remove_pending_op(save_as_id);
+        let OpenDocumentResult::Prepared { op_id, .. } =
+            open_prepare_core(&state, "editor-1", &file).expect("prepare")
+        else {
+            panic!("expected Prepared")
+        };
+        assert_eq!(
+            abort_open_core(&state, "editor-1", op_id),
+            Ok(AbortOpenResult::Aborted)
+        );
+        assert_eq!(op_of(&state, op_id), None);
+    }
+
+    #[test]
+    fn prepare_advance_rejects_epoch_change_before_prepared() {
+        let mut documents = Documents::new();
+        documents
+            .register_window("editor-1".to_owned())
+            .expect("register window");
+        let target = test_dir("stale-advance").join("a.md");
+        let op_id = Uuid::new_v4();
+
+        // Simulate the prepare after it inserted Open/Reserved (epoch 0):
+        // the read is in flight when a concurrent identity commit (e.g. New)
+        // moves the window's epoch past the op.
+        documents
+            .insert_pending_op(PendingDocumentOp {
+                id: op_id,
+                window: "editor-1".to_owned(),
+                epoch: 0,
+                target_path: target.clone(),
+                kind: DocumentOpKind::Open,
+                phase: DocumentOpPhase::Reserved,
+                candidate: None,
+            })
+            .expect("insert Reserved op");
+        documents.window_mut(&"editor-1".to_owned()).unwrap().epoch = 1;
+
+        let err = mark_open_prepared(
+            &mut documents,
+            "editor-1",
+            op_id,
+            PendingFileCandidate {
+                baseline: DiskSnapshot {
+                    exists: false,
+                    size: None,
+                    modified: None,
+                    raw_fingerprint: None,
+                },
+                envelope: TextEnvelope::new_default(),
+            },
+        )
+        .expect_err("a stale advance must not produce Prepared");
+
+        assert_eq!(
+            err,
+            OpenDocumentError::Superseded {
+                op_id: op_id.to_string()
+            }
+        );
+        assert!(
+            documents.pending_op(&op_id).is_none(),
+            "the stale own reservation is cleaned up"
+        );
+        assert!(documents
+            .window(&"editor-1".to_owned())
+            .unwrap()
+            .active
+            .is_none());
     }
 
     #[test]
@@ -1132,14 +1306,6 @@ mod tests {
             })
             .expect("serialize"),
             r#"{"kind":"superseded","opId":"abc"}"#
-        );
-        assert_eq!(
-            serde_json::to_string(&OpenDocumentError::ForeignOp {
-                op_id: "abc".to_owned(),
-                window: "editor-2".to_owned(),
-            })
-            .expect("serialize"),
-            r#"{"kind":"foreign-op","opId":"abc","window":"editor-2"}"#
         );
         assert_eq!(
             serde_json::to_string(&OpenDocumentError::AlreadyOpen {

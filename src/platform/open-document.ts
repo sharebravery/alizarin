@@ -50,7 +50,6 @@ export type CommitOpenResult = {
 /** Stable semantic commit errors. */
 export type CommitOpenError =
   | { kind: 'superseded'; opId: string }
-  | { kind: 'foreign-op'; opId: string; window: string }
   | { kind: 'already-open'; window: string; displayPath: string }
   | { kind: 'recovery-error'; message: string }
 
@@ -59,7 +58,7 @@ export type AbortOpenResult = { kind: 'aborted' }
 
 /** Stable semantic abort errors. */
 export type AbortOpenError =
-  | { kind: 'foreign-op'; opId: string; window: string }
+  | { kind: 'superseded'; opId: string }
   | { kind: 'recovery-error'; message: string }
 
 /**
@@ -81,7 +80,7 @@ export function commitOpen(opId: string): Promise<CommitOpenResult> {
 
 /**
  * Abort the caller's own pending Open op. Idempotent; a foreign op is
- * rejected and never removed.
+ * never removed - an internal caller mismatch surfaces as `superseded`.
  */
 export function abortOpen(opId: string): Promise<AbortOpenResult> {
   return invoke<AbortOpenResult>('abort_open', { opId })

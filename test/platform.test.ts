@@ -275,18 +275,6 @@ describe('platform.documents Open identity boundary (R4C)', () => {
       opId: '11111111-1111-4111-8111-111111111111',
     })
 
-    mockedInvoke.mockRejectedValueOnce({
-      kind: 'foreign-op',
-      opId: '11111111-1111-4111-8111-111111111111',
-      window: 'editor-2',
-    })
-    await expect(
-      platform.documents.commitOpen('11111111-1111-4111-8111-111111111111'),
-    ).rejects.toEqual({
-      kind: 'foreign-op',
-      opId: '11111111-1111-4111-8111-111111111111',
-      window: 'editor-2',
-    })
   })
 
   it('abortOpen invokes abort_open with exactly opId', async () => {
@@ -305,18 +293,16 @@ describe('platform.documents Open identity boundary (R4C)', () => {
     expect(result).toEqual({ kind: 'aborted' })
   })
 
-  it('abortOpen rejects foreign-op / recovery-error without removing', async () => {
+  it('abortOpen rejects superseded / recovery-error without removing', async () => {
     mockedInvoke.mockRejectedValueOnce({
-      kind: 'foreign-op',
+      kind: 'superseded',
       opId: '11111111-1111-4111-8111-111111111111',
-      window: 'editor-2',
     })
     await expect(
       platform.documents.abortOpen('11111111-1111-4111-8111-111111111111'),
     ).rejects.toEqual({
-      kind: 'foreign-op',
+      kind: 'superseded',
       opId: '11111111-1111-4111-8111-111111111111',
-      window: 'editor-2',
     })
 
     mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
