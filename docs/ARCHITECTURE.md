@@ -53,6 +53,13 @@ Reopen Electron/Tauri architecture review only if one of these becomes true:
 - Vite
 - Tailwind CSS
 - Alizarin semantic design tokens
+- shadcn/ui source components added **on demand** for ordinary application UI primitives
+
+Application UI rule:
+
+> **When a conventional UI component is needed and shadcn/ui has an appropriate primitive, prefer shadcn/ui + Tailwind CSS over hand-rolling the primitive.**
+
+This does not make shadcn/ui a visual-design authority. Added components are project-owned source and must be styled through Alizarin tokens/Tailwind to match the approved design. Add only components required by the current feature; do not pre-install or generate the whole catalog.
 
 ### WYSIWYG editor
 
@@ -226,12 +233,16 @@ Use official Milkdown Kit imports rather than duplicate low-level package depend
 Framework capability does not define product UI.
 
 ```text
-Milkdown/ProseMirror capability
-→ Alizarin interaction decision
-→ Alizarin React/CSS presentation
+product/design decision
+→ appropriate interaction primitive
+→ Alizarin tokens + Tailwind presentation
 ```
 
-Baseline:
+For ordinary application UI such as buttons, dialogs, dropdown menus, popovers, selects and similar conventional controls, use an appropriate shadcn/ui primitive by default when one exists. Business components remain Alizarin components and own product semantics; shadcn/ui supplies the reusable interaction primitive rather than a second product architecture.
+
+Do not duplicate accessibility/focus/menu/dialog mechanics by hand without a concrete reason when the approved shadcn/ui primitive already satisfies the required behavior. Conversely, do not force shadcn/ui into editor-internal interaction where Milkdown/ProseMirror positioning, selection, composition or node-view integration requires an editor-native extension point.
+
+Baseline editor UI:
 
 - selection toolbar: Bold / Italic / Link / Inline code only;
 - contextual link editing;
@@ -243,7 +254,13 @@ Baseline:
 
 ### 8.4 Styling authority
 
-Alizarin semantic CSS variables remain the visual theme authority. Stock Crepe themes must not return.
+Alizarin semantic CSS variables remain the visual theme authority. Tailwind CSS is the primary styling mechanism for application UI, with shared semantic tokens preferred over scattered arbitrary visual values.
+
+shadcn/ui defaults are implementation starting points, not accepted product styling. Restyle component radius, border, shadow, fill, spacing and state treatment wherever required by `DESIGN_HANDOFF.md` and `designs/alizarin/tokens.md`.
+
+Do not introduce another general-purpose component library without explicit review. Do not add speculative UI dependencies for future phases.
+
+Stock Crepe themes must not return.
 
 R3.5B production acceptance covers Pure. Paper/Dark/Pompon runtime themes remain R8 scope.
 
