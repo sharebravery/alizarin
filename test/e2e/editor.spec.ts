@@ -407,6 +407,50 @@ describe('Alizarin R2 editor', () => {
     )
   })
 
+  it('keeps focus when clicking the blank editor area (document surface contract)', async () => {
+    await replaceMarkdown('main', 'short document')
+    await browser.pause(300)
+
+    // Move focus out of the editor entirely.
+    await browser.tauri.execute(
+      (_tauri: unknown) => {
+        const btn = document.querySelector('[aria-label="Toggle sidebar"]') as HTMLElement | null
+        btn?.focus()
+      },
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    await browser.pause(200)
+
+    // Click the blank area below the content: the caret comes back instead of
+    // the editor dropping focus (v6 "document surface" interaction).
+    await browser.tauri.execute(
+      (_tauri: unknown) => {
+        const ed = document.querySelector('.milkdown [contenteditable]') as HTMLElement | null
+        const surface = ed?.parentElement?.parentElement as HTMLElement | null
+        if (!surface) return
+        const rect = surface.getBoundingClientRect()
+        surface.dispatchEvent(
+          new MouseEvent('mousedown', {
+            bubbles: true,
+            cancelable: true,
+            clientX: rect.left + rect.width / 2,
+            clientY: rect.bottom - 8,
+          }),
+        )
+      },
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    await browser.pause(300)
+
+    const focused = await browser.tauri.execute(
+      (_tauri: unknown) =>
+        document.activeElement ===
+        document.querySelector('.milkdown [contenteditable]'),
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    assert.equal(focused, true, 'clicking the blank editor area must refocus the editor')
+  })
+
   it('applies programmatic replacement through DocumentPort', async () => {
     await replaceMarkdown('main', '# Replaced\n\nby the lifecycle port')
     const md = await getMarkdown('main')

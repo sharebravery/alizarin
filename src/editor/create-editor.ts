@@ -20,6 +20,7 @@
 import { Editor, rootCtx, defaultValueCtx, editorViewOptionsCtx, editorViewCtx } from '@milkdown/kit/core'
 import { indentConfig } from '@milkdown/kit/plugin/indent'
 import { listenerCtx } from '@milkdown/kit/plugin/listener'
+import { TextSelection } from '@milkdown/kit/prose/state'
 import {
   configureLinkTooltip,
   linkTooltipConfig,
@@ -91,10 +92,52 @@ export function createEditor(
       const listener = ctx.get(listenerCtx)
       listener.mounted((readyCtx) => {
         options.onReady?.(port)
+        const view = readyCtx.get(editorViewCtx)
         // v6 "open -> caret ready" (DESIGN_HANDOFF §6): the editor takes focus
         // as soon as it mounts so the first keystroke lands in the document
         // without a click.
-        readyCtx.get(editorViewCtx).focus()
+        view.focus()
+        // The document surface is the primary interaction area: clicking the
+        // blank editor space (outside the text, e.g. below the last paragraph)
+        // brings the caret back instead of dropping focus. Floating contextual
+        // UI lives on the same surface and is never hijacked.
+        //
+        // The listener lives on the `[data-milkdown-root]` container, NOT the
+        // `.milkdown` wrapper: `replaceMarkdown(flush)` rebuilds the wrapper
+        // (and all plugin views) with a fresh element, which would silently
+        // drop a wrapper-scoped listener.
+        const attachSurface = (attempt: number) => {
+          const surface = view.dom.parentElement?.parentElement
+          if (!surface) {
+            if (attempt < 20) setTimeout(() => attachSurface(attempt + 1), 50)
+            return
+          }
+          if (surface.dataset.alizarinSurface === 'ready') return
+          surface.dataset.alizarinSurface = 'ready'
+          const onSurfacePointerDown = (event: MouseEvent) => {
+            const target = event.target
+            if (!(target instanceof Node)) return
+            if (view.dom.contains(target)) return
+            if (
+              target instanceof Element &&
+              target.closest(
+                '.milkdown-toolbar, .milkdown-link-edit, .milkdown-link-preview',
+              )
+            ) {
+              return
+            }
+            event.preventDefault()
+            view.focus()
+            const end = view.state.doc.content.size
+            view.dispatch(
+              view.state.tr.setSelection(TextSelection.create(view.state.doc, end, end)),
+            )
+          }
+          // The root is removed with the editor on destroy, taking the
+          // listener with it - no explicit teardown needed.
+          surface.addEventListener('mousedown', onSurfacePointerDown)
+        }
+        attachSurface(0)
       })
     })
     .use(R35_EDITOR_PLUGINS)
