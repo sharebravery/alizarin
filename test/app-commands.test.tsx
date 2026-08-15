@@ -209,8 +209,8 @@ describe('R4F document command keyboard shortcuts', () => {
   })
 })
 
-describe('R4F warning indicator reopens the existing error dialog', () => {
-  it('reopens LifecycleErrorDialog for a still-actionable save conflict', async () => {
+describe('R4F recoverable failures show the existing error dialog immediately', () => {
+  it('Save conflict immediately shows the conflict dialog', async () => {
     renderApp()
     await openActiveFile()
     act(() => {
@@ -219,35 +219,125 @@ describe('R4F warning indicator reopens the existing error dialog', () => {
     mockedSaveDocument.mockResolvedValueOnce({ kind: 'conflict' })
     await pressShortcut('s', { metaKey: true })
 
-    const warning = container.querySelector(
-      '[data-testid="titlebar-warning"]',
-    ) as HTMLButtonElement
-    expect(warning).not.toBeNull()
-
-    act(() => {
-      warning.click()
-    })
     const dialog = container.querySelector('[role="dialog"]')
     expect(dialog).not.toBeNull()
     const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
     expect(document.getElementById(titleId)?.textContent).toBe(
       'This file changed outside Alizarin',
     )
-
-    const keepEditing = container.querySelector(
-      '[data-testid="lifecycle-error-keep-editing"]',
-    ) as HTMLButtonElement
-    act(() => {
-      keepEditing.click()
-    })
-    expect(container.querySelector('[role="dialog"]')).toBeNull()
-    // The document stays dirty and the warning stays actionable.
-    expect(
-      container.querySelector('[data-testid="titlebar-warning"]'),
-    ).not.toBeNull()
   })
 
-  it('Save As… from the reopened dialog routes through the existing Save As flow', async () => {
+  it('Save write failure immediately shows the write-error dialog', async () => {
+    renderApp()
+    await openActiveFile()
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+    await pressShortcut('s', { metaKey: true })
+
+    const dialog = container.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
+    expect(document.getElementById(titleId)?.textContent).toBe(
+      'Couldn\'t save “hello.md”',
+    )
+  })
+
+  it('Save read failure immediately shows the write-error dialog', async () => {
+    renderApp()
+    await openActiveFile()
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'read-failed',
+      message: 'cannot read',
+    })
+    await pressShortcut('s', { metaKey: true })
+
+    const dialog = container.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
+    expect(document.getElementById(titleId)?.textContent).toBe(
+      'Couldn\'t save “hello.md”',
+    )
+  })
+
+  it('Save As conflict immediately shows the conflict dialog', async () => {
+    renderApp()
+    await openActiveFile()
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+    mockedSaveAsDocument.mockResolvedValueOnce({ kind: 'conflict' })
+    await pressShortcut('S', { metaKey: true, shiftKey: true })
+
+    const dialog = container.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
+    expect(document.getElementById(titleId)?.textContent).toBe(
+      'This file changed outside Alizarin',
+    )
+  })
+
+  it('Save As write failure immediately shows the write-error dialog', async () => {
+    renderApp()
+    await openActiveFile()
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+    mockedSaveAsDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+    await pressShortcut('S', { metaKey: true, shiftKey: true })
+
+    const dialog = container.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
+    expect(document.getElementById(titleId)?.textContent).toBe(
+      'Couldn\'t save “hello.md”',
+    )
+  })
+
+  it('Save As… from the failure dialog loops back on a repeated recoverable failure', async () => {
+    renderApp()
+    await openActiveFile()
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+    mockedSaveDocument.mockResolvedValueOnce({ kind: 'conflict' })
+    mockedSaveAsDocument.mockResolvedValueOnce({ kind: 'conflict' })
+    await pressShortcut('s', { metaKey: true })
+
+    let dialog = container.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    await act(async () => {
+      ;(
+        container.querySelector(
+          '[data-testid="lifecycle-error-save-as"]',
+        ) as HTMLButtonElement
+      ).click()
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+
+    expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
+    // The repeated Save As conflict reopens the conflict dialog.
+    dialog = container.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
+    expect(document.getElementById(titleId)?.textContent).toBe(
+      'This file changed outside Alizarin',
+    )
+  })
+
+  it('Save As… from the failure dialog routes through the existing public Save As flow', async () => {
     renderApp()
     await openActiveFile()
     act(() => {
@@ -256,11 +346,9 @@ describe('R4F warning indicator reopens the existing error dialog', () => {
     mockedSaveDocument.mockResolvedValueOnce({ kind: 'conflict' })
     await pressShortcut('s', { metaKey: true })
 
-    act(() => {
-      ;(
-        container.querySelector('[data-testid="titlebar-warning"]') as HTMLButtonElement
-      ).click()
-    })
+    const dialog = container.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+
     act(() => {
       ;(
         container.querySelector(
@@ -274,5 +362,129 @@ describe('R4F warning indicator reopens the existing error dialog', () => {
 
     expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
     expect(container.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('the titlebar warning reopens the dialog after the user closed it', async () => {
+    renderApp()
+    await openActiveFile()
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+    mockedSaveDocument.mockResolvedValueOnce({ kind: 'conflict' })
+    await pressShortcut('s', { metaKey: true })
+
+    // The failure dialog opened immediately from the Save command.
+    let dialog = container.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    act(() => {
+      ;(
+        container.querySelector(
+          '[data-testid="lifecycle-error-keep-editing"]',
+        ) as HTMLButtonElement
+      ).click()
+    })
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+
+    // The titlebar warning remains the entry to reopen it.
+    const warning = container.querySelector(
+      '[data-testid="titlebar-warning"]',
+    ) as HTMLButtonElement
+    expect(warning).not.toBeNull()
+    act(() => {
+      warning.click()
+    })
+    dialog = container.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
+    expect(document.getElementById(titleId)?.textContent).toBe(
+      'This file changed outside Alizarin',
+    )
+  })
+})
+
+describe('R4F blocking dialogs disable document shortcuts', () => {
+  it('does not execute document shortcuts while the Dirty Guard dialog is open', async () => {
+    renderApp()
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+    await pressShortcut('n', { metaKey: true })
+
+    const cancelButton = container.querySelector(
+      '[data-testid="dirty-guard-cancel"]',
+    ) as HTMLButtonElement
+    expect(cancelButton).not.toBeNull()
+    expect(mockedClearActive).not.toHaveBeenCalled()
+
+    await pressShortcut('o', { metaKey: true })
+    await pressShortcut('s', { metaKey: true })
+    await pressShortcut('S', { metaKey: true, shiftKey: true })
+    await pressShortcut('N', { metaKey: true, shiftKey: true })
+
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+    expect(mockedSaveAsDocument).not.toHaveBeenCalled()
+    expect(mockedNewWindow).not.toHaveBeenCalled()
+    expect(mockedClearActive).not.toHaveBeenCalled()
+
+    // Canceling the guard restores the shortcuts.
+    act(() => {
+      cancelButton.click()
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+
+    // Shortcuts are restored: New Window runs directly (no guard involved).
+    await pressShortcut('N', { metaKey: true, shiftKey: true })
+    expect(mockedNewWindow).toHaveBeenCalledTimes(1)
+
+    // Open on the still-dirty document re-enters the Dirty Guard instead of
+    // being swallowed or queued behind the canceled operation.
+    await pressShortcut('o', { metaKey: true })
+    expect(
+      container.querySelector('[data-testid="dirty-guard-cancel"]'),
+    ).not.toBeNull()
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+  })
+
+  it('does not execute document shortcuts while the LifecycleErrorDialog is open', async () => {
+    renderApp()
+    await openActiveFile()
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+    mockedSaveDocument.mockResolvedValueOnce({ kind: 'conflict' })
+    await pressShortcut('s', { metaKey: true })
+
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+
+    await pressShortcut('n', { metaKey: true })
+    await pressShortcut('o', { metaKey: true })
+    await pressShortcut('S', { metaKey: true, shiftKey: true })
+    await pressShortcut('N', { metaKey: true, shiftKey: true })
+
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(mockedSaveAsDocument).not.toHaveBeenCalled()
+    expect(mockedNewWindow).not.toHaveBeenCalled()
+    // openActiveFile already called Open once; the blocked shortcuts must not
+    // grow that count.
+    expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
+
+    // Keep Editing closes the dialog; shortcuts work again.
+    act(() => {
+      ;(
+        container.querySelector(
+          '[data-testid="lifecycle-error-keep-editing"]',
+        ) as HTMLButtonElement
+      ).click()
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+
+    await pressShortcut('N', { metaKey: true, shiftKey: true })
+    expect(mockedNewWindow).toHaveBeenCalledTimes(1)
   })
 })
