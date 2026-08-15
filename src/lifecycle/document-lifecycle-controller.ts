@@ -1,6 +1,13 @@
 import type { DocumentPort, EditorResult, Unsubscribe } from '@/editor'
 import { platform } from '@/platform'
-import type { SaveDocumentError, SaveDocumentResult } from '@/platform'
+import type {
+  AbortOpenError,
+  CommitOpenError,
+  OpenDocumentError,
+  OpenDocumentResult,
+  SaveDocumentError,
+  SaveDocumentResult,
+} from '@/platform'
 
 /**
  * Renderer document lifecycle state.
@@ -59,6 +66,33 @@ export type NewDocumentOutcome =
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
 
+/**
+ * Renderer-owned Open outcome for R4E3B.
+ *
+ * `already-open` / `busy` are operational outcomes, not modal errors. The
+ * renderer maps them to the appropriate UI surface later.
+ */
+export type OpenDocumentOutcome =
+  | { kind: 'completed' }
+  | { kind: 'needs-dirty-guard' }
+  | { kind: 'canceled' }
+  | { kind: 'already-open'; window: string; displayPath: string }
+  | { kind: 'busy'; displayPath: string }
+  | { kind: 'superseded' }
+  | { kind: 'read-failed'; message: string }
+  | { kind: 'editor-unavailable' }
+  | { kind: 'recovery-error' }
+
+type IdentityGateOutcome =
+  | { kind: 'needs-dirty-guard' }
+  | { kind: 'editor-unavailable' }
+  | { kind: 'recovery-error' }
+
+type IdentityOperationContext = {
+  port: DocumentPort
+  previousMarkdown: string
+}
+
 const INITIAL_STATE: DocumentLifecycleState = {
   sessionId: null,
   displayPath: null,
@@ -74,7 +108,7 @@ const INITIAL_STATE: DocumentLifecycleState = {
  * R4E1 established the state shell and `DocumentPort` dirty/revision wiring.
  * R4E2 adds the single Normal Save write lane and state-only identity seam.
  * R4E3A adds the serialized identity lane and the first identity operation:
- * New.
+ * New. R4E3B adds Open orchestration behind the same minimal identity wrapper.
  */
 export class DocumentLifecycleController {
   private state: DocumentLifecycleState = { ...INITIAL_STATE }
@@ -147,6 +181,20 @@ export class DocumentLifecycleController {
   }
 
   /**
+   * Public Open entry.
+   *
+   * Open is an identity transition and therefore uses the same identity lane
+   * as New. It returns the full renderer Open outcome without exposing any
+   * writable path; the native dialog runs behind `platform.documents`.
+   */
+  openDocument(): Promise<OpenDocumentOutcome> {
+    if (this.recoveryError) {
+      return Promise.resolve({ kind: 'recovery-error' })
+    }
+    return this.enqueueIdentity(() => this.runOpenIdentity())
+  }
+
+  /**
    * Bind this controller to the current window's `DocumentPort`.
    *
    * Registration only observes real user edits. It does not focus the editor,
@@ -204,23 +252,25 @@ export class DocumentLifecycleController {
   }
 
   /**
-   * The single R4E3A identity operation: New.
+   * Minimal shared identity wrapper used by both New and Open.
    *
-   * `identityActive` is set only when this queued task actually starts, before
-   * the editor becomes readonly and before the already-enqueued write lane is
-   * drained. `previousMarkdown` is local rollback data and is never copied into
-   * controller state.
+   * It owns only the common admission/cleanup sequence. Each operation's
+   * file/editor core is supplied as a callback. `previousMarkdown` is captured
+   * after the dirty-guard hand-off and is local to this operation; it is never
+   * copied into controller state.
    */
-  private async runNewIdentity(): Promise<NewDocumentOutcome> {
+  private async runIdentityOperation<T extends { kind: string }>(
+    transitionState: 'new' | 'opening',
+    core: (context: IdentityOperationContext) => Promise<T>,
+  ): Promise<T | IdentityGateOutcome> {
     if (this.recoveryError) {
       return { kind: 'recovery-error' }
     }
 
     this.identityActive = true
-    this.patchState({ transitionState: 'new' })
+    this.patchState({ transitionState })
 
     const port = this.port
-    let previousMarkdown: string | null = null
     let readonlyEstablished = false
 
     try {
@@ -247,22 +297,11 @@ export class DocumentLifecycleController {
       if (!read.ok) {
         return { kind: 'editor-unavailable' }
       }
-      previousMarkdown = read.markdown
 
-      const replacement = port.replaceMarkdown('')
-      if (!replacement.ok) {
-        return { kind: 'editor-unavailable' }
-      }
-
-      try {
-        await platform.documents.clearActive()
-      } catch {
-        this.failClosedAfterClearActiveFailure(port, previousMarkdown)
-        return { kind: 'recovery-error' }
-      }
-
-      this.applyCommittedFileIdentity(null, null)
-      return { kind: 'completed' }
+      return await core({
+        port,
+        previousMarkdown: read.markdown,
+      })
     } finally {
       if (this.recoveryError) {
         this.identityActive = false
@@ -289,6 +328,150 @@ export class DocumentLifecycleController {
     }
   }
 
+  private runNewIdentity(): Promise<NewDocumentOutcome> {
+    return this.runIdentityOperation<NewDocumentOutcome>('new', (context) =>
+      this.runNewCore(context.port, context.previousMarkdown),
+    )
+  }
+
+  private async runNewCore(
+    port: DocumentPort,
+    previousMarkdown: string,
+  ): Promise<NewDocumentOutcome> {
+    const replacement = port.replaceMarkdown('')
+    if (!replacement.ok) {
+      return { kind: 'editor-unavailable' }
+    }
+
+    try {
+      await platform.documents.clearActive()
+    } catch {
+      this.failClosedAfterClearActiveFailure(port, previousMarkdown)
+      return { kind: 'recovery-error' }
+    }
+
+    this.applyCommittedFileIdentity(null, null)
+    return { kind: 'completed' }
+  }
+
+  private runOpenIdentity(): Promise<OpenDocumentOutcome> {
+    return this.runIdentityOperation<OpenDocumentOutcome>('opening', (context) =>
+      this.runOpenCore(context.port, context.previousMarkdown),
+    )
+  }
+
+  private async runOpenCore(
+    port: DocumentPort,
+    previousMarkdown: string,
+  ): Promise<OpenDocumentOutcome> {
+    let openResult: OpenDocumentResult
+    try {
+      openResult = await platform.documents.openDocument()
+    } catch (error) {
+      if (isOpenDocumentError(error)) {
+        if (error.kind === 'read-failed') {
+          return { kind: 'read-failed', message: error.message }
+        }
+        if (error.kind === 'superseded') {
+          return { kind: 'superseded' }
+        }
+      }
+
+      this.enterRecoveryError()
+      return { kind: 'recovery-error' }
+    }
+
+    switch (openResult.kind) {
+      case 'canceled':
+        return { kind: 'canceled' }
+      case 'already-open':
+        return {
+          kind: 'already-open',
+          window: openResult.window,
+          displayPath: openResult.displayPath,
+        }
+      case 'busy':
+        return { kind: 'busy', displayPath: openResult.displayPath }
+      case 'prepared':
+        return this.runPreparedOpen(port, previousMarkdown, openResult)
+    }
+  }
+
+  private async runPreparedOpen(
+    port: DocumentPort,
+    previousMarkdown: string,
+    prepared: Extract<OpenDocumentResult, { kind: 'prepared' }>,
+  ): Promise<OpenDocumentOutcome> {
+    const replacement = port.replaceMarkdown(prepared.markdown)
+    if (!replacement.ok) {
+      return this.abortPreparedOpenAfterReplaceFailure(prepared.opId)
+    }
+
+    try {
+      const committed = await platform.documents.commitOpen(prepared.opId)
+      this.applyCommittedFileIdentity(
+        committed.sessionId,
+        committed.displayPath,
+      )
+      return { kind: 'completed' }
+    } catch (error) {
+      if (isCommitOpenError(error)) {
+        if (error.kind === 'already-open') {
+          return this.rollbackAfterOpenCommitFailure(port, previousMarkdown, {
+            kind: 'already-open',
+            window: error.window,
+            displayPath: error.displayPath,
+          })
+        }
+        if (error.kind === 'superseded') {
+          return this.rollbackAfterOpenCommitFailure(port, previousMarkdown, {
+            kind: 'superseded',
+          })
+        }
+      }
+
+      this.enterRecoveryError()
+      this.bestEffortReplace(port, previousMarkdown)
+      return { kind: 'recovery-error' }
+    }
+  }
+
+  private async abortPreparedOpenAfterReplaceFailure(
+    opId: string,
+  ): Promise<OpenDocumentOutcome> {
+    try {
+      await platform.documents.abortOpen(opId)
+      return { kind: 'editor-unavailable' }
+    } catch (error) {
+      if (isAbortOpenError(error) && error.kind === 'superseded') {
+        return { kind: 'editor-unavailable' }
+      }
+
+      this.enterRecoveryError()
+      return { kind: 'recovery-error' }
+    }
+  }
+
+  private rollbackAfterOpenCommitFailure(
+    port: DocumentPort,
+    previousMarkdown: string,
+    outcome: OpenDocumentOutcome,
+  ): OpenDocumentOutcome {
+    let rollbackOk = false
+    try {
+      rollbackOk = port.replaceMarkdown(previousMarkdown).ok
+    } catch {
+      rollbackOk = false
+    }
+
+    if (rollbackOk) {
+      return outcome
+    }
+
+    this.enterRecoveryError()
+    return { kind: 'recovery-error' }
+  }
+
   private safeSetEditable(
     port: DocumentPort,
     editable: boolean,
@@ -308,11 +491,21 @@ export class DocumentLifecycleController {
     previousMarkdown: string,
   ): void {
     this.enterRecoveryError()
+    this.bestEffortReplace(port, previousMarkdown)
+  }
 
-    // Best-effort rollback. If the rollback itself fails, recovery-error is
-    // already latched and the editor stays readonly.
+  /**
+   * Best-effort editor rollback after Rust identity work has failed.
+   *
+   * A rollback failure is not allowed to restore a writable editor. The
+   * fail-closed recovery latch is already set by the caller.
+   */
+  private bestEffortReplace(
+    port: DocumentPort,
+    markdown: string,
+  ): void {
     try {
-      port.replaceMarkdown(previousMarkdown)
+      port.replaceMarkdown(markdown)
     } catch {
       /* recovery-error remains authoritative */
     }
@@ -452,6 +645,38 @@ function isSaveDocumentError(error: unknown): error is SaveDocumentError {
     (error.kind === 'invalid-session' ||
       error.kind === 'read-failed' ||
       error.kind === 'write-failed' ||
+      error.kind === 'recovery-error')
+  )
+}
+
+function isOpenDocumentError(error: unknown): error is OpenDocumentError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    (error.kind === 'read-failed' ||
+      error.kind === 'superseded' ||
+      error.kind === 'recovery-error')
+  )
+}
+
+function isCommitOpenError(error: unknown): error is CommitOpenError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    (error.kind === 'superseded' ||
+      error.kind === 'already-open' ||
+      error.kind === 'recovery-error')
+  )
+}
+
+function isAbortOpenError(error: unknown): error is AbortOpenError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    (error.kind === 'superseded' ||
       error.kind === 'recovery-error')
   )
 }
