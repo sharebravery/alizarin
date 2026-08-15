@@ -1,11 +1,10 @@
 name: Platform CI
 
+# Temporarily manual-only while the private repository's hosted-runner minutes
+# are constrained. Re-enable push/tag triggers when the Tauri product line is
+# promoted to the default main branch or runner budget is restored.
 on:
-  push:
-    branches:
-      - rewrite/tauri
-    tags:
-      - 'v*'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
