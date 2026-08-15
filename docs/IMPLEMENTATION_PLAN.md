@@ -38,7 +38,8 @@ Rules:
 - Milkdown/ProseMirror/CodeMirror internals stay inside the editor layer;
 - `@milkdown/crepe` must not remain a production dependency after R3.5B;
 - if an official framework constraint conflicts with a binding contract, report the concrete conflict instead of inventing a workaround;
-- every phase ends with tests and a short handoff.
+- every phase ends with tests and a short handoff;
+- any phase that changes visible UI must also run the real application and complete visual self-check before handoff; automated tests do not substitute for visual acceptance.
 
 Testing stack:
 
@@ -175,6 +176,8 @@ Implement only the approved v6 interaction:
 
 Do not reproduce prototype DOM literally. Match the interaction intent and visual hierarchy.
 
+For third-party Milkdown components, inspect their actual current DOM/structural CSS before styling them. Do not infer inner structure from class names. Official component mechanics may be reused; stock visual appearance is not the target.
+
 ### 4.5 R3.5B tests
 
 Must cover at least:
@@ -194,19 +197,32 @@ Must cover at least:
 - contextual table controls;
 - no persistent block/toolbar UI at rest.
 
-Manual design review must compare the running Tauri app against Prototype v6 in:
+Visibility tests must check actual user-visible state (`isDisplayed()` / `waitForDisplayed()` or equivalent), not only element existence or `data-show` attributes.
 
-- Writing;
-- Selection;
-- Link;
-- Table;
-- Empty;
-- normal/narrow widths;
-- Pure/Paper/Dark/Pompon themes.
+### 4.6 Pre-PR visual self-check
+
+Before an execution AI reports a UI phase complete or hands off a PR, it must launch the real Tauri application and visually compare the running result with the current approved prototype/design contract.
+
+For R3.5B, capture and inspect at least these five real-app states:
+
+1. **Empty** — placeholder + caret only; no selection toolbar, link UI, block handle, slash menu, persistent `+`, or editor-wide focus outline.
+2. **Writing** — normal Markdown document at rest; content visually dominates and no contextual chrome remains visible.
+3. **Selection** — real text selection shows only the compact Bold / Italic / Link / Inline code toolbar, positioned without covering content unnecessarily.
+4. **Link** — only the compact link context UI is visible; no detached controls, oversized blank surfaces, or stock component layout leaks.
+5. **Table** — table stays document-like; row/column controls appear only in active table context and do not dominate the page.
+
+Also inspect normal and narrow window widths where the phase changes responsive UI.
+
+Rules:
+
+- obvious visual mismatch must be fixed before PR handoff;
+- green unit/E2E tests are necessary but cannot be used as evidence that visual acceptance passed;
+- PR handoff must include the visual self-check result and screenshots (or exact screenshot artifact paths) for the required states;
+- independent ChatGPT review remains required after the execution AI self-check; execution self-check does not replace design review.
 
 R3.5B gate:
 
-> Crepe is absent from production runtime/dependencies; the Milkdown Kit editor matches the approved v6 quiet-writing UX; DocumentPort, IME, history, replacement and smoke-fidelity behavior remain safe; no second document store exists.
+> Crepe is absent from production runtime/dependencies; the Milkdown Kit editor matches the approved v6 quiet-writing UX in the real Tauri application; DocumentPort, IME, history, replacement and smoke-fidelity behavior remain safe; no second document store exists.
 
 Only after this gate passes should R3.5 merge into `rewrite/tauri`.
 
