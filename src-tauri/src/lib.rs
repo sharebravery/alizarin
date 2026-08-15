@@ -13,9 +13,11 @@
 // `PendingDocumentOp` and the minimal registration/query/cleanup/validation
 // helpers. R4B adds the Normal Save core (`save.rs`): material conflict
 // detection, envelope-preserving atomic write and baseline refresh under the
-// binding lock order. Open/Save As/New/dirty guard arrive in later R4
-// checkpoints (ARCHITECTURE.md §6, DOCUMENT_LIFECYCLE.md, FILE_SAFETY.md,
-// IMPLEMENTATION_PLAN.md).
+// binding lock order. R4C adds the Open + New identity cores (`open.rs`,
+// `new.rs`): native-dialog Open prepare/commit/abort and `clear_active`, all
+// on the same `Documents` state. Dirty guard / Save As / guarded close /
+// renderer lifecycle arrive in later R4 checkpoints (ARCHITECTURE.md §6,
+// DOCUMENT_LIFECYCLE.md, FILE_SAFETY.md, IMPLEMENTATION_PLAN.md).
 //
 // Do not add a generic filesystem bridge, a command dispatcher, or
 // coordinator services here.
@@ -24,12 +26,17 @@ mod commands;
 pub mod documents;
 mod error;
 pub mod files;
+mod new;
+mod open;
 mod save;
 pub mod state;
 
 use serde::Serialize;
+use tauri::Manager;
 
-use commands::{identity, new_window, save_document};
+use commands::{
+    abort_open, clear_active, commit_open, identity, new_window, open_document, save_document,
+};
 use state::AppState;
 
 /// Typed result of the R0 `smoke` command. Side-effect free.
@@ -65,11 +72,27 @@ fn smoke() -> SmokeResult {
 pub fn run() {
     let builder = tauri::Builder::default()
         .manage(AppState::new())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // The static `main` window is the first registered document
+            // window (DOCUMENT_LIFECYCLE.md §6): every identity command
+            // derives and validates the caller against `Documents`.
+            app.state::<AppState>()
+                .lock_documents()
+                .expect("fresh Documents lock")
+                .register_window("main".to_owned())
+                .expect("register the main window once");
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             smoke,
             new_window,
             identity,
-            save_document
+            save_document,
+            open_document,
+            commit_open,
+            abort_open,
+            clear_active
         ]);
 
     #[cfg(feature = "e2e")]
