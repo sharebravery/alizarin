@@ -1,6 +1,6 @@
 # Alizarin — Implementation Plan
 
-Status: **R4 complete — next: R5 Markdown fidelity**
+Status: **R5A/R5B Markdown fidelity complete — next: R5 conflict hardening + compatibility acceptance**
 
 ## 1. Progress
 
@@ -13,12 +13,16 @@ Status: **R4 complete — next: R5 Markdown fidelity**
 - ✅ P0 — Pre-R4 platform foundation
 - ✅ R4 Lifecycle UX Gate
 - ✅ R4 — Document lifecycle + FileSession
-- ▶ R5 — Markdown fidelity + conflict hardening
+- ✅ R5A — Markdown fidelity characterization
+- ✅ R5B — Markdown fidelity fixes
+- ▶ R5 — External-change conflict hardening + Windows/macOS compatibility acceptance
 - ○ R6 — Folder/sidebar + multi-window routing
 - ○ R7 — Source Mode + find/replace
 - ○ R8 — Settings/themes/export/OS integration/packaging
 
-R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 is complete with Windows + macOS CI. The R4 lifecycle UX is frozen in `DESIGN_HANDOFF.md §23–24`.
+R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 is complete with Windows + macOS CI. R4 is complete. R5A/R5B have characterized the real production Markdown/file round-trip and resolved the two LOSSY items recorded by R5A; `R5_FIDELITY_MATRIX.md` is the binding record of current fidelity behavior.
+
+The remaining R5 work is conflict hardening plus the agreed supported-platform compatibility acceptance. Do not redo the completed R5A/R5B fidelity work unless a new regression is reproduced.
 
 ## 2. Execution contract
 
@@ -40,6 +44,12 @@ Rules:
 - no second FileSession/path-owner/reservation registry;
 - no unnecessary service/coordinator/event-bus layer;
 - Milkdown/ProseMirror/CodeMirror internals stay inside the editor layer;
+- for ordinary application UI components, when shadcn/ui provides an appropriate primitive, prefer **shadcn/ui + Tailwind CSS** over hand-rolling the primitive;
+- add shadcn/ui components only when the current scope needs them; do not generate/install the whole catalog in advance;
+- shadcn/ui is not the visual authority: preserve Alizarin semantic tokens and the approved design, and restyle library defaults as needed;
+- business components remain Alizarin components and keep product semantics/callback contracts outside generic UI primitives;
+- do not force shadcn/ui into editor-internal UI when Milkdown/ProseMirror selection, positioning, composition or node-view integration requires editor-native APIs;
+- UI primitive migrations must preserve established behavior/tests and stay within the explicitly approved scope; do not perform unrelated component-library refactors;
 - no platform/browser workaround without a real supported-platform reproduction and review;
 - visible UI phases require real-app visual self-check;
 - automation does not substitute for manual native IME/pointer acceptance where WebDriver is not faithful;
@@ -48,6 +58,8 @@ Rules:
 - platform integration follows `ARCHITECTURE.md §10.1`: shared product semantics, native OS presentation/integration behind `src/platform/` or Rust;
 - do not scatter `isMac` / `isWindows` branches through feature/editor code;
 - native OS entry points must reuse the same lifecycle/file-safety algorithms rather than create platform-specific document flows.
+
+For the current visual baseline, `DESIGN_HANDOFF.md §8` and `designs/alizarin/tokens.md` are binding: the titlebar and editor are one continuous visual plane and must not be separated by a full-width bottom border/divider/shadow.
 
 ## 3. Supported v1 platform matrix
 
@@ -163,12 +175,22 @@ R4 may use native platform facilities only where lifecycle correctness requires 
 
 ## 7. R5 — Markdown fidelity + conflict hardening ▶
 
-- 20+ realistic fixtures;
-- Chinese/mixed text, code, lists/tasks, tables, links/images;
-- unsupported-loss classification;
-- BOM/EOL/final-newline integration;
+### Completed: R5A / R5B
+
+- realistic production round-trip fixture corpus established;
+- Markdown constructs classified as SUPPORTED / NORMALIZED / UNSUPPORTED / LOSSY;
+- BOM/EOL/final-newline behavior characterized through the Rust file envelope;
+- YAML frontmatter LOSSY behavior resolved with a read-only WYSIWYG node and preserved source content;
+- attribute-less inline `<br>` LOSSY behavior resolved through stable hard-break normalization;
+- the current requested corpus has no remaining LOSSY construct;
+- exact current behavior is recorded in `R5_FIDELITY_MATRIX.md`.
+
+### Remaining R5 scope
+
 - external-change conflict hardening;
-- both supported webview engines run editor-sensitive compatibility acceptance.
+- confirm no material conflict path is intentionally bypassed;
+- run the agreed editor-sensitive compatibility acceptance on both supported engines;
+- keep any new fidelity regression pinned by the real production round-trip path rather than a parallel parser.
 
 Gate: no supported fixture silently loses semantic content and no detected material conflict is intentionally bypassed.
 
