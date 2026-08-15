@@ -1,0 +1,1669 @@
+// R4D1 Save As core (FILE_SAFETY.md §11, DOCUMENT_LIFECYCLE.md §9, §13).
+//
+// This module implements the Rust side of Save As as a two-phase identity
+// transition on the existing `Documents` / `PendingDocumentOp` state:
+//
+// ```text
+// selected target (native Save dialog seam)
+// → validate basename
+// → canonicalize existing parent directory
+// → acquire canonical-parent Save As resolution lane
+// → re-check the selected target while the parent lane is held
+// → existing target:
+//     canonicalize_existing(target)
+//     final path == current active path? → Normal Save core (no op, no epoch)
+//     acquire final file lane while the parent lane remains held
+//     short Documents owner/pending validation + insert SaveAs/Reserved
+//     envelope = active session envelope, else TextEnvelope::new_default()
+//     atomic_write + exact-written-bytes baseline
+//     full §7 validation → Reserved → Written
+// → missing target:
+//     provisional = canonical parent + selected basename
+//     insert the same SaveAs/Reserved op
+//     atomic_write provisional while the parent lane is held
+//     canonicalize_existing(actual written target) → final canonical path
+//     acquire final file lane while the parent lane remains held
+//     post-write owner/pending validation (own op is never "busy")
+//     update the SAME op to the final target → Written
+// ```
+//
+// `commit_save_as_core` validates the full caller/window/epoch/kind/phase
+// contract, attaches the new `FileSession`, moves path ownership, increments
+// the window epoch and removes the op. `abort_save_as_core` removes only the
+// caller's own Save As op (never an Open op or a foreign op) and is
+// idempotent. A file that was already written is NEVER deleted or rolled back
+// on any later failure - it remains a valid saved copy (FILE_SAFETY.md
+// §11.4).
+//
+// The selected target is a core seam: in production it can only come from a
+// native Save dialog on the privileged side. The renderer must never be able
+// to supply a writable path (DOCUMENT_LIFECYCLE.md §9).
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::MutexGuard;
+
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::documents::{
+    DocumentOpKind, DocumentOpPhase, Documents, DocumentsError, FileSession, PendingDocumentOp,
+    PendingFileCandidate, WindowLabel,
+};
+use crate::files::{atomic_write, canonicalize_existing, DiskSnapshot, FileError, TextEnvelope};
+use crate::save::{save_document_core, SaveDocumentError, SaveDocumentResult};
+use crate::state::AppState;
+
+/// Typed outcome of a Save As write (DOCUMENT_LIFECYCLE.md §13).
+///
+/// `already-open` and `busy` are operational outcomes, not modal errors; the
+/// renderer decides how much surface they need. `written` carries the op the
+/// renderer commits with `commit_save_as`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum SaveAsDocumentResult {
+    /// The selected target resolves to the caller's current active canonical
+    /// path, so Save As ran the Normal Save core: same `FileSession`, same
+    /// baseline refresh, no pending op and no epoch increment.
+    SavedCurrent,
+    /// The current-path Normal Save detected a material external conflict.
+    /// Nothing was written and the renderer stays dirty.
+    Conflict,
+    /// The target was atomically written and the pending op advanced to
+    /// Written. The renderer commits the new identity with `commit_save_as`.
+    Written {
+        op_id: Uuid,
+        display_path: String,
+    },
+    /// The final canonical target is actively owned by another window. No
+    /// second writer is created; `window` names the owner the renderer can
+    /// focus.
+    AlreadyOpen {
+        window: WindowLabel,
+        display_path: String,
+    },
+    /// Another window already holds a pending final-target reservation for
+    /// the same canonical path.
+    Busy { display_path: String },
+}
+
+/// Typed result of a successful Save As commit.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum SaveAsCommitResult {
+    /// The new `FileSession` is active, path ownership moved, the window
+    /// epoch incremented and the pending op removed. `session_id` is the
+    /// Rust-issued id future Normal Saves must use.
+    Committed {
+        session_id: Uuid,
+        display_path: String,
+    },
+}
+
+/// Typed result of an abort; always `aborted`, including repeated calls.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum AbortSaveAsResult {
+    Aborted,
+}
+
+/// Stable semantic errors of the Save As core.
+///
+/// The `kind` values are the renderer's decision inputs (`superseded`,
+/// `read-failed`, `write-failed`, `recovery-error`). `message` fields are
+/// Rust/OS diagnostics for logs only - never renderer user copy
+/// (DOCUMENT_LIFECYCLE.md §13).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum SaveAsDocumentError {
+    /// The op no longer matches the caller's current epoch, phase or
+    /// existence - stale same-caller work. The stale op (if any) is removed
+    /// by the caller; a foreign op is never modified. A written file is
+    /// never deleted.
+    Superseded { op_id: String },
+    /// The target could not be canonicalized or its written state could not
+    /// be snapshotted.
+    ReadFailed { message: String },
+    /// The target is not a usable write target or the encoded bytes could
+    /// not be written atomically.
+    WriteFailed { message: String },
+    /// Authoritative document state cannot be trusted (poisoned `Documents`
+    /// lock or unregistered caller). Fail closed; never silently recover.
+    RecoveryError { message: String },
+}
+
+impl SaveAsDocumentError {
+    fn superseded(op_id: Uuid) -> Self {
+        SaveAsDocumentError::Superseded {
+            op_id: op_id.to_string(),
+        }
+    }
+
+    fn read_failed(err: FileError) -> Self {
+        SaveAsDocumentError::ReadFailed {
+            message: err.to_string(),
+        }
+    }
+
+    fn read_failed_message(message: impl Into<String>) -> Self {
+        SaveAsDocumentError::ReadFailed {
+            message: message.into(),
+        }
+    }
+
+    fn write_failed(err: FileError) -> Self {
+        SaveAsDocumentError::WriteFailed {
+            message: err.to_string(),
+        }
+    }
+
+    fn write_failed_message(message: impl Into<String>) -> Self {
+        SaveAsDocumentError::WriteFailed {
+            message: message.into(),
+        }
+    }
+
+    fn recovery_error(message: impl Into<String>) -> Self {
+        SaveAsDocumentError::RecoveryError {
+            message: message.into(),
+        }
+    }
+}
+
+/// Run the binding Save As algorithm (FILE_SAFETY.md §11).
+///
+/// `caller` is the real label of the invoking `WebviewWindow`, derived by the
+/// command layer - never a renderer-supplied label. `selected` is the
+/// dialog-resolved target (core seam; production supplies it from a native
+/// Save dialog only). `markdown` is the logical editor text (LF-normalized,
+/// BOM stripped).
+pub fn save_as_core(
+    state: &AppState,
+    caller: &str,
+    selected: &Path,
+    markdown: &str,
+) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
+    // §11.1: validate basename, then canonicalize the existing parent.
+    let basename = validate_basename(selected)?;
+    let parent = selected.parent().ok_or_else(|| {
+        SaveAsDocumentError::write_failed_message("Save As target has no parent directory")
+    })?;
+    let parent_canonical = canonicalize_existing(parent).map_err(SaveAsDocumentError::read_failed)?;
+
+    // Canonical-parent Save As resolution lane (FILE_SAFETY.md §3, §8):
+    // unresolved Save As targets within one canonical parent serialize here,
+    // so case/spelling aliases can never race inside Alizarin.
+    let parent_lane_guard = state.path_lanes().acquire(&parent_canonical);
+    let _parent_lane = parent_lane_guard.lock();
+
+    // Re-check the selected target while the parent lane is held: the parent
+    // must still canonicalize to the lane we are holding, and the basename is
+    // re-validated under the lane.
+    let basename = validate_basename(selected)?;
+    let parent_recheck = canonicalize_existing(parent).map_err(SaveAsDocumentError::read_failed)?;
+    if parent_recheck != parent_canonical {
+        return Err(SaveAsDocumentError::read_failed_message(
+            "Save As parent identity changed while holding the resolution lane",
+        ));
+    }
+    let target = parent_canonical.join(&basename);
+
+    if target.exists() {
+        save_as_existing_target(state, caller, &target, markdown)
+    } else {
+        save_as_missing_target(state, caller, &target, markdown)
+    }
+}
+
+/// Save As to a target that already exists (FILE_SAFETY.md §11.2).
+fn save_as_existing_target(
+    state: &AppState,
+    caller: &str,
+    target: &Path,
+    markdown: &str,
+) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
+    let final_canonical = canonicalize_existing(target).map_err(SaveAsDocumentError::read_failed)?;
+    let display_path = display_path(&final_canonical);
+
+    // If the final canonical target is the caller's active path, Save As
+    // degenerates to Normal Save (FILE_SAFETY.md §2): no new FileSession, no
+    // pending op and no epoch increment. `save_document_core` is reused
+    // unchanged (its own lanes/short Documents sections revalidate identity).
+    let current_session = {
+        let documents = lock_documents(state)?;
+        documents
+            .window(&caller.to_owned())
+            .and_then(|window| window.active.as_ref())
+            .filter(|session| session.canonical_path == final_canonical)
+            .map(|session| session.id)
+    };
+    if let Some(session_id) = current_session {
+        return match save_document_core(state, caller, session_id, markdown) {
+            Ok(SaveDocumentResult::Saved) => Ok(SaveAsDocumentResult::SavedCurrent),
+            Ok(SaveDocumentResult::Conflict) => Ok(SaveAsDocumentResult::Conflict),
+            Err(SaveDocumentError::InvalidSession { .. }) => {
+                // The active identity moved between our check and the Normal
+                // Save revalidation: stale same-caller work. There is no op
+                // in this path, so the cleanup id is nil (removal no-ops).
+                Err(SaveAsDocumentError::superseded(Uuid::nil()))
+            }
+            Err(SaveDocumentError::ReadFailed { message }) => {
+                Err(SaveAsDocumentError::ReadFailed { message })
+            }
+            Err(SaveDocumentError::WriteFailed { message }) => {
+                Err(SaveAsDocumentError::WriteFailed { message })
+            }
+            Err(SaveDocumentError::RecoveryError { message }) => {
+                Err(SaveAsDocumentError::RecoveryError { message })
+            }
+        };
+    }
+
+    // Final file lane acquired while the parent resolution lane remains held
+    // (FILE_SAFETY.md §8: parent lane → final file lane → Documents).
+    let file_lane_guard = state.path_lanes().acquire(&final_canonical);
+    let _file_lane = file_lane_guard.lock();
+
+    // Short Documents section while the lanes are held: owner/pending
+    // validation, insert SaveAs/Reserved and capture the envelope. The
+    // envelope comes from the active FileSession, or the default for
+    // Untitled (FILE_SAFETY.md §6).
+    let (op_id, envelope) = {
+        let mut documents = lock_documents(state)?;
+        let epoch = {
+            let window = documents
+                .window(&caller.to_owned())
+                .ok_or_else(|| {
+                    SaveAsDocumentError::recovery_error(
+                        "caller window is not registered",
+                    )
+                })?;
+
+            if let Some(owner) = documents.owner_of(&final_canonical) {
+                if owner != caller {
+                    return Ok(SaveAsDocumentResult::AlreadyOpen {
+                        window: owner.clone(),
+                        display_path,
+                    });
+                }
+            }
+
+            if documents.pending_op_targeting(&final_canonical).is_some() {
+                return Ok(SaveAsDocumentResult::Busy { display_path });
+            }
+
+            window.epoch
+        };
+        let envelope = documents
+            .window(&caller.to_owned())
+            .and_then(|window| window.active.as_ref())
+            .map(|session| session.envelope)
+            .unwrap_or_else(TextEnvelope::new_default);
+
+        let op_id = Uuid::new_v4();
+        documents
+            .insert_pending_op(PendingDocumentOp {
+                id: op_id,
+                window: caller.to_owned(),
+                epoch,
+                target_path: final_canonical.clone(),
+                kind: DocumentOpKind::SaveAs,
+                phase: DocumentOpPhase::Reserved,
+                candidate: None,
+            })
+            .map_err(|err| {
+                SaveAsDocumentError::recovery_error(format!(
+                    "cannot insert Save As reservation: {err:?}"
+                ))
+            })?;
+        (op_id, envelope)
+    };
+
+    // Encode with the inherited/default envelope and replace atomically.
+    let encoded = envelope.encode(markdown);
+    atomic_write(&final_canonical, &encoded).map_err(SaveAsDocumentError::write_failed)?;
+
+    // Baseline from the exact written bytes - never from a second read that
+    // could absorb an external race (FILE_SAFETY.md §9, §11.2).
+    let baseline = DiskSnapshot::from_written_bytes(&final_canonical, &encoded)
+        .map_err(SaveAsDocumentError::read_failed)?;
+
+    advance_to_written(state, caller, op_id, &final_canonical, baseline, envelope)?;
+
+    Ok(SaveAsDocumentResult::Written {
+        op_id,
+        display_path,
+    })
+}
+
+/// Save As to a target that does not exist yet (FILE_SAFETY.md §11.3).
+fn save_as_missing_target(
+    state: &AppState,
+    caller: &str,
+    provisional: &Path,
+    markdown: &str,
+) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
+    // Insert the SAME SaveAs/Reserved op before writing: the reservation
+    // exists while the file is created, and the op is later updated to the
+    // final canonical identity. The canonical-parent lane serializes
+    // unresolved Save As in this parent, so this is the one Save As attempt
+    // for the window in this directory (FILE_SAFETY.md §11.3).
+    let (op_id, envelope) = {
+        let mut documents = lock_documents(state)?;
+        let epoch = documents
+            .window(&caller.to_owned())
+            .ok_or_else(|| {
+                SaveAsDocumentError::recovery_error("caller window is not registered")
+            })?
+            .epoch;
+        let envelope = documents
+            .window(&caller.to_owned())
+            .and_then(|window| window.active.as_ref())
+            .map(|session| session.envelope)
+            .unwrap_or_else(TextEnvelope::new_default);
+
+        let op_id = Uuid::new_v4();
+        documents
+            .insert_pending_op(PendingDocumentOp {
+                id: op_id,
+                window: caller.to_owned(),
+                epoch,
+                target_path: provisional.to_path_buf(),
+                kind: DocumentOpKind::SaveAs,
+                phase: DocumentOpPhase::Reserved,
+                candidate: None,
+            })
+            .map_err(|err| {
+                SaveAsDocumentError::recovery_error(format!(
+                    "cannot insert Save As reservation: {err:?}"
+                ))
+            })?;
+        (op_id, envelope)
+    };
+
+    let encoded = envelope.encode(markdown);
+    atomic_write(provisional, &encoded).map_err(SaveAsDocumentError::write_failed)?;
+    let baseline = DiskSnapshot::from_written_bytes(provisional, &encoded)
+        .map_err(SaveAsDocumentError::read_failed)?;
+
+    // Let the filesystem reveal the final identity of the created target
+    // (case/spelling aliases collapse here; no string normalization).
+    let final_canonical =
+        canonicalize_existing(provisional).map_err(SaveAsDocumentError::read_failed)?;
+    let display_path = display_path(&final_canonical);
+
+    // Final file lane acquired while the parent resolution lane remains held.
+    let file_lane_guard = state.path_lanes().acquire(&final_canonical);
+    let _file_lane = file_lane_guard.lock();
+
+    resolve_and_mark_written(
+        state,
+        caller,
+        op_id,
+        &final_canonical,
+        baseline,
+        envelope,
+        display_path,
+    )
+}
+
+/// Post-write resolution for a created target: re-validate the full §7
+/// contract, then reject competing owners/reservations - keeping the written
+/// file as a valid saved copy and the old active session untouched - or
+/// update the same op to the final canonical path and Written phase.
+fn resolve_and_mark_written(
+    state: &AppState,
+    caller: &str,
+    op_id: Uuid,
+    final_canonical: &Path,
+    baseline: DiskSnapshot,
+    envelope: TextEnvelope,
+    display_path: String,
+) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
+    let mut documents = lock_documents(state)?;
+
+    // Full §7 gate first: window exists + current epoch matches + op belongs
+    // to caller + expected kind + expected phase.
+    if let Err(err) = documents.validate_op_advance(
+        op_id,
+        &caller.to_owned(),
+        DocumentOpKind::SaveAs,
+        DocumentOpPhase::Reserved,
+    ) {
+        return Err(stale_save_as_op(&mut documents, err, op_id));
+    }
+
+    // Another window won ownership of the final canonical path while we
+    // wrote: no identity switch, the old session stays active, and the
+    // written file remains a valid saved copy - never deleted or rolled back
+    // (FILE_SAFETY.md §11.3-11.4).
+    let owner = documents.owner_of(final_canonical).cloned();
+    if let Some(owner) = owner {
+        if owner != caller {
+            documents.remove_pending_op(op_id);
+            return Ok(SaveAsDocumentResult::AlreadyOpen {
+                window: owner,
+                display_path,
+            });
+        }
+    }
+
+    // A competing final-target reservation is busy - but our own pending op
+    // is never treated as busy (FILE_SAFETY.md §11.3).
+    let conflicting = documents
+        .pending_ops
+        .values()
+        .any(|op| op.target_path == final_canonical && op.id != op_id);
+    if conflicting {
+        documents.remove_pending_op(op_id);
+        return Ok(SaveAsDocumentResult::Busy { display_path });
+    }
+
+    let op = documents
+        .pending_op_mut(&op_id)
+        .expect("validated op exists");
+    op.target_path = final_canonical.to_path_buf();
+    op.candidate = Some(PendingFileCandidate { baseline, envelope });
+    op.phase = DocumentOpPhase::Written;
+
+    Ok(SaveAsDocumentResult::Written {
+        op_id,
+        display_path,
+    })
+}
+
+/// Advance one Save As op Reserved → Written with the exact-written-bytes
+/// candidate, re-validating the full §7 contract.
+fn advance_to_written(
+    state: &AppState,
+    caller: &str,
+    op_id: Uuid,
+    final_canonical: &Path,
+    baseline: DiskSnapshot,
+    envelope: TextEnvelope,
+) -> Result<(), SaveAsDocumentError> {
+    let mut documents = lock_documents(state)?;
+    if let Err(err) = documents.validate_op_advance(
+        op_id,
+        &caller.to_owned(),
+        DocumentOpKind::SaveAs,
+        DocumentOpPhase::Reserved,
+    ) {
+        return Err(stale_save_as_op(&mut documents, err, op_id));
+    }
+
+    let op = documents
+        .pending_op_mut(&op_id)
+        .expect("validated op exists");
+    op.target_path = final_canonical.to_path_buf();
+    op.candidate = Some(PendingFileCandidate { baseline, envelope });
+    op.phase = DocumentOpPhase::Written;
+    Ok(())
+}
+
+/// Commit a Written Save As: attach the new `FileSession`, move path
+/// ownership, increment the window epoch and remove the op.
+///
+/// Validation follows DOCUMENT_LIFECYCLE.md §7 exactly: window exists +
+/// current epoch matches + op belongs to caller + kind = SaveAs + phase =
+/// Written. Wrong callers never mutate or remove a foreign op; stale
+/// same-caller work returns `superseded` and removes only its own op. A
+/// written file is never deleted on failure.
+pub fn commit_save_as_core(
+    state: &AppState,
+    caller: &str,
+    op_id: Uuid,
+) -> Result<SaveAsCommitResult, SaveAsDocumentError> {
+    let mut documents = lock_documents(state)?;
+    if !documents.contains_window(&caller.to_owned()) {
+        return Err(SaveAsDocumentError::recovery_error(
+            "caller window is not registered",
+        ));
+    }
+
+    if let Err(err) = documents.validate_op_advance(
+        op_id,
+        &caller.to_owned(),
+        DocumentOpKind::SaveAs,
+        DocumentOpPhase::Written,
+    ) {
+        return Err(stale_save_as_op(&mut documents, err, op_id));
+    }
+
+    let op = documents
+        .pending_op(&op_id)
+        .expect("validated op exists")
+        .clone();
+    let Some(candidate) = op.candidate.clone() else {
+        // A Written op always carries the candidate; a missing candidate is
+        // invariant corruption - fail closed on the op.
+        documents.remove_pending_op(op_id);
+        return Err(SaveAsDocumentError::superseded(op_id));
+    };
+
+    let display_path = display_path(&op.target_path);
+    let session = FileSession {
+        id: Uuid::new_v4(),
+        canonical_path: op.target_path.clone(),
+        baseline: candidate.baseline,
+        envelope: candidate.envelope,
+    };
+
+    if let Err(err) = documents.attach_session(&caller.to_owned(), session) {
+        // The lanes were released after Written, so another window may have
+        // claimed the path in between. The written file remains a saved
+        // copy and the old identity stays active.
+        documents.remove_pending_op(op_id);
+        return match err {
+            DocumentsError::PathAlreadyOwned { .. } => {
+                Err(SaveAsDocumentError::superseded(op_id))
+            }
+            other => Err(SaveAsDocumentError::recovery_error(format!(
+                "cannot attach Save As session: {other:?}"
+            ))),
+        };
+    }
+
+    documents
+        .window_mut(&caller.to_owned())
+        .expect("caller is registered")
+        .epoch += 1;
+    documents.remove_pending_op(op_id);
+
+    let session_id = documents
+        .window(&caller.to_owned())
+        .and_then(|window| window.active.as_ref())
+        .map(|session| session.id)
+        .expect("session attached above");
+    Ok(SaveAsCommitResult::Committed {
+        session_id,
+        display_path,
+    })
+}
+
+/// Abort the caller's own Save As op. Idempotent: aborting an unknown/already
+/// removed op succeeds as a no-op. Only `SaveAs` ops are aborted - a
+/// same-window op of another kind (e.g. Open) is never removed, and a foreign
+/// op is never mutated or removed either. A file that was already written is
+/// never deleted.
+pub fn abort_save_as_core(
+    state: &AppState,
+    caller: &str,
+    op_id: Uuid,
+) -> Result<AbortSaveAsResult, SaveAsDocumentError> {
+    let mut documents = lock_documents(state)?;
+    if !documents.contains_window(&caller.to_owned()) {
+        return Err(SaveAsDocumentError::recovery_error(
+            "caller window is not registered",
+        ));
+    }
+
+    let Some(op) = documents.pending_op(&op_id) else {
+        return Ok(AbortSaveAsResult::Aborted);
+    };
+    if op.window != caller {
+        // Foreign op: preserved. The internal caller mismatch surfaces as the
+        // stable `superseded` outcome.
+        return Err(SaveAsDocumentError::superseded(op_id));
+    }
+    if op.kind != DocumentOpKind::SaveAs {
+        // Same-window non-SaveAs op (e.g. Open): abortSaveAs must not delete
+        // it; this is not the op this abort targets.
+        return Err(SaveAsDocumentError::superseded(op_id));
+    }
+
+    documents.remove_pending_op(op_id);
+    Ok(AbortSaveAsResult::Aborted)
+}
+
+/// Lock `Documents`, surfacing poisoning as `recovery-error` instead of
+/// silently recovering the authoritative state domain.
+fn lock_documents<'a>(
+    state: &'a AppState,
+) -> Result<MutexGuard<'a, Documents>, SaveAsDocumentError> {
+    state.lock_documents().map_err(|_| {
+        SaveAsDocumentError::recovery_error(
+            "Documents lock is poisoned; authoritative state cannot be trusted",
+        )
+    })
+}
+
+/// Map a failed op advance to `superseded`, removing only the caller's own
+/// op. A foreign op (caller mismatch) is never modified or removed.
+fn stale_save_as_op(
+    documents: &mut Documents,
+    err: DocumentsError,
+    op_id: Uuid,
+) -> SaveAsDocumentError {
+    match err {
+        DocumentsError::PendingOpCallerMismatch { .. } => {}
+        _ => {
+            documents.remove_pending_op(op_id);
+        }
+    }
+    SaveAsDocumentError::superseded(op_id)
+}
+
+/// Validate that the selected target has a usable basename (FILE_SAFETY.md
+/// §11.1). Missing/empty parent resolution is handled by the canonicalize
+/// step; this rejects shapes that can never name a file.
+fn validate_basename(selected: &Path) -> Result<std::ffi::OsString, SaveAsDocumentError> {
+    let name = selected.file_name().ok_or_else(|| {
+        SaveAsDocumentError::write_failed_message("Save As target has no file name")
+    })?;
+    if name.is_empty()
+        || name == OsStr::new(".")
+        || name == OsStr::new("..")
+    {
+        return Err(SaveAsDocumentError::write_failed_message(
+            "Save As target basename is not a usable file name",
+        ));
+    }
+    Ok(name.to_os_string())
+}
+
+/// The renderer-facing display identity: the file name of the final
+/// canonical path. The full writable path is never exposed to the renderer.
+fn display_path(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
+    use std::sync::{Arc, OnceLock};
+    use std::thread;
+    use std::time::Duration;
+
+    static SCRATCH: OnceLock<PathBuf> = OnceLock::new();
+
+    fn scratch_dir() -> &'static Path {
+        SCRATCH.get_or_init(|| {
+            let pid = std::process::id();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock before epoch")
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("alizarin-r4d-save-as-{pid}-{nanos}"));
+            fs::create_dir_all(&dir).expect("create scratch dir");
+            dir
+        })
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = scratch_dir().join(format!(
+            "{name}-{}",
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).expect("create test dir");
+        dir
+    }
+
+    fn register(state: &AppState, label: &str) {
+        state
+            .lock_documents()
+            .expect("fresh Documents lock")
+            .register_window(label.to_owned())
+            .expect("register window");
+    }
+
+    /// Create a fixture file and return its canonical path.
+    fn fixture(dir: &Path, name: &str, raw: &[u8]) -> PathBuf {
+        let file = dir.join(name);
+        fs::write(&file, raw).expect("write fixture file");
+        canonicalize_existing(&file).expect("canonicalize fixture")
+    }
+
+    /// Attach a session mirroring an Open baseline (FILE_SAFETY.md §5) and
+    /// return its session id.
+    fn attach(state: &AppState, label: &str, canonical: &Path) -> Uuid {
+        let raw = fs::read(canonical).expect("read fixture");
+        let session = FileSession {
+            id: Uuid::new_v4(),
+            canonical_path: canonical.to_path_buf(),
+            baseline: DiskSnapshot::from_path(canonical).expect("baseline"),
+            envelope: TextEnvelope::detect(&raw),
+        };
+        let id = session.id;
+        state
+            .lock_documents()
+            .expect("fresh Documents lock")
+            .attach_session(&label.to_owned(), session)
+            .expect("attach session");
+        id
+    }
+
+    fn active(state: &AppState, label: &str) -> Option<FileSession> {
+        state
+            .lock_documents()
+            .expect("lock Documents")
+            .window(&label.to_owned())
+            .expect("window")
+            .active
+            .clone()
+    }
+
+    fn epoch_of(state: &AppState, label: &str) -> u64 {
+        state
+            .lock_documents()
+            .expect("lock Documents")
+            .window(&label.to_owned())
+            .expect("window")
+            .epoch
+    }
+
+    fn owner_of(state: &AppState, canonical: &Path) -> Option<String> {
+        state
+            .lock_documents()
+            .expect("lock Documents")
+            .owner_of(canonical)
+            .cloned()
+    }
+
+    fn op_of(state: &AppState, op_id: Uuid) -> Option<PendingDocumentOp> {
+        state
+            .lock_documents()
+            .expect("lock Documents")
+            .pending_op(&op_id)
+            .cloned()
+    }
+
+    fn active_baseline_fingerprint(state: &AppState, label: &str) -> Option<String> {
+        state
+            .lock_documents()
+            .expect("lock Documents")
+            .window(&label.to_owned())
+            .expect("window")
+            .active
+            .as_ref()
+            .expect("active session")
+            .baseline
+            .raw_fingerprint
+            .clone()
+    }
+
+    fn expect_written(result: SaveAsDocumentResult) -> (Uuid, String) {
+        match result {
+            SaveAsDocumentResult::Written { op_id, display_path } => (op_id, display_path),
+            other => panic!("expected written, got {other:?}"),
+        }
+    }
+
+    fn expect_committed(result: SaveAsCommitResult) -> (Uuid, String) {
+        match result {
+            SaveAsCommitResult::Committed { session_id, display_path } => {
+                (session_id, display_path)
+            }
+        }
+    }
+
+    #[test]
+    fn save_as_to_existing_different_target_writes_and_commits() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("existing-different");
+        let source = fixture(&dir, "source.md", b"# source\n");
+        let target = fixture(&dir, "target.md", b"# old target\n");
+        let old_sid = attach(&state, "editor-1", &source);
+        let old_epoch = epoch_of(&state, "editor-1");
+
+        let result = save_as_core(&state, "editor-1", &target, "# new body\n");
+        let (op_id, display_path) = expect_written(result.expect("written"));
+        assert_eq!(display_path, "target.md");
+        assert_eq!(fs::read(&target).unwrap(), b"# new body\n");
+
+        let op = op_of(&state, op_id).expect("pending op exists");
+        assert_eq!(op.kind, DocumentOpKind::SaveAs);
+        assert_eq!(op.phase, DocumentOpPhase::Written);
+        assert_eq!(op.target_path, target);
+        assert_eq!(op.epoch, old_epoch);
+        assert!(op.candidate.is_some(), "Written op carries the candidate");
+
+        // While pending, the old identity is still fully active.
+        assert_eq!(active(&state, "editor-1").unwrap().id, old_sid);
+        assert_eq!(epoch_of(&state, "editor-1"), old_epoch);
+        assert_eq!(owner_of(&state, &source), Some("editor-1".to_owned()));
+        assert_eq!(owner_of(&state, &target), None);
+
+        // Commit attaches the new session, moves ownership and bumps epoch.
+        let (session_id, display_path) =
+            expect_committed(commit_save_as_core(&state, "editor-1", op_id).expect("commit"));
+        assert_eq!(display_path, "target.md");
+        assert_eq!(active(&state, "editor-1").unwrap().id, session_id);
+        assert_eq!(active(&state, "editor-1").unwrap().canonical_path, target);
+        assert_eq!(epoch_of(&state, "editor-1"), old_epoch + 1);
+        assert_eq!(owner_of(&state, &target), Some("editor-1".to_owned()));
+        assert_eq!(owner_of(&state, &source), None, "old ownership released");
+        assert_eq!(op_of(&state, op_id), None, "pending op removed");
+        assert!(active(&state, "editor-1").unwrap().baseline.exists);
+    }
+
+    #[test]
+    fn save_as_missing_target_writes_then_recanonicalizes() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("missing-target");
+        let parent_canonical = canonicalize_existing(&dir).expect("canonicalize parent");
+        let selected = dir.join("brand-new.md");
+        assert!(!selected.exists());
+
+        let result = save_as_core(&state, "editor-1", &selected, "# new\n");
+        let (op_id, display_path) = expect_written(result.expect("written"));
+        assert_eq!(display_path, "brand-new.md");
+
+        // The final identity is re-canonicalized after creation and the op
+        // is updated to that final canonical path (FILE_SAFETY.md §11.3).
+        let final_canonical =
+            canonicalize_existing(&selected).expect("canonicalize written target");
+        assert_eq!(final_canonical, parent_canonical.join("brand-new.md"));
+        let op = op_of(&state, op_id).expect("pending op exists");
+        assert_eq!(op.target_path, final_canonical, "op carries the final canonical target");
+        assert_eq!(op.phase, DocumentOpPhase::Written);
+        assert_eq!(
+            fs::read(&final_canonical).unwrap(),
+            b"# new",
+            "Untitled Save As uses the default envelope, which has no final newline"
+        );
+
+        let (session_id, _) =
+            expect_committed(commit_save_as_core(&state, "editor-1", op_id).expect("commit"));
+        assert_eq!(active(&state, "editor-1").unwrap().id, session_id);
+        assert_eq!(active(&state, "editor-1").unwrap().canonical_path, final_canonical);
+        assert_eq!(owner_of(&state, &final_canonical), Some("editor-1".to_owned()));
+    }
+
+    #[test]
+    fn active_save_as_inherits_bom_crlf_and_final_newline() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("envelope-inherit");
+        let source = fixture(&dir, "source.md", b"\xEF\xBB\xBFline one\r\nline two\r\n");
+        let target = fixture(&dir, "target.md", b"old\n");
+        attach(&state, "editor-1", &source);
+
+        let result = save_as_core(&state, "editor-1", &target, "line one\nline two\nline three");
+        assert!(matches!(result, Ok(SaveAsDocumentResult::Written { .. })));
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"\xEF\xBB\xBFline one\r\nline two\r\nline three\r\n",
+            "BOM, CRLF and the final newline of the active envelope must be inherited"
+        );
+    }
+
+    #[test]
+    fn active_save_as_without_final_newline_stays_without_final_newline() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("envelope-no-final-newline");
+        let source = fixture(&dir, "source.md", b"# no trailing newline");
+        let target = fixture(&dir, "target.md", b"old\n");
+        attach(&state, "editor-1", &source);
+
+        let result = save_as_core(&state, "editor-1", &target, "# body\n");
+        assert!(matches!(result, Ok(SaveAsDocumentResult::Written { .. })));
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"# body",
+            "a final-newline-less active envelope must stay final-newline-less"
+        );
+    }
+
+    #[test]
+    fn untitled_save_as_uses_default_envelope() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("untitled-default");
+        let target = dir.join("new.md");
+
+        let result = save_as_core(&state, "editor-1", &target, "hello\nworld");
+        assert!(matches!(result, Ok(SaveAsDocumentResult::Written { .. })));
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"hello\nworld",
+            "Untitled Save As must use the default envelope: no BOM, LF, no forced newline"
+        );
+    }
+
+    #[test]
+    fn save_as_to_current_active_path_reuses_normal_save() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("current-path");
+        let file = fixture(&dir, "active.md", b"# old\n");
+        let sid = attach(&state, "editor-1", &file);
+        let epoch_before = epoch_of(&state, "editor-1");
+
+        let result = save_as_core(&state, "editor-1", &file, "# updated\n");
+
+        assert_eq!(result, Ok(SaveAsDocumentResult::SavedCurrent));
+        assert_eq!(fs::read(&file).unwrap(), b"# updated\n");
+        assert_eq!(epoch_of(&state, "editor-1"), epoch_before, "no epoch bump");
+        assert_eq!(active(&state, "editor-1").unwrap().id, sid, "same session");
+        assert_eq!(active(&state, "editor-1").unwrap().canonical_path, file);
+        assert!(
+            state
+                .lock_documents()
+                .expect("lock Documents")
+                .pending_ops
+                .is_empty(),
+            "current-path Save As must not create a pending op"
+        );
+    }
+
+    #[test]
+    fn current_path_save_as_external_conflict_does_not_overwrite() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("current-conflict");
+        let file = fixture(&dir, "active.md", b"# original\n");
+        attach(&state, "editor-1", &file);
+        let baseline_before = active_baseline_fingerprint(&state, "editor-1");
+
+        fs::write(&file, b"# external change\n").unwrap();
+        let result = save_as_core(&state, "editor-1", &file, "# my edit\n");
+
+        assert_eq!(result, Ok(SaveAsDocumentResult::Conflict));
+        assert_eq!(fs::read(&file).unwrap(), b"# external change\n", "no overwrite");
+        assert_eq!(epoch_of(&state, "editor-1"), 0);
+        assert_eq!(
+            active_baseline_fingerprint(&state, "editor-1"),
+            baseline_before,
+            "conflict must leave the Rust baseline untouched"
+        );
+    }
+
+    #[test]
+    fn existing_target_owned_by_another_window_is_already_open_without_write() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        register(&state, "editor-2");
+        let dir = test_dir("already-open");
+        let w1_file = fixture(&dir, "w1.md", b"# w1\n");
+        let target = fixture(&dir, "target.md", b"# target\n");
+        attach(&state, "editor-1", &w1_file);
+        attach(&state, "editor-2", &target);
+
+        let result = save_as_core(&state, "editor-1", &target, "# overwrite\n");
+
+        assert_eq!(
+            result,
+            Ok(SaveAsDocumentResult::AlreadyOpen {
+                window: "editor-2".to_owned(),
+                display_path: "target.md".to_owned(),
+            })
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"# target\n", "no write");
+        assert_eq!(active(&state, "editor-1").unwrap().canonical_path, w1_file);
+        assert_eq!(epoch_of(&state, "editor-1"), 0);
+        assert!(
+            state
+                .lock_documents()
+                .expect("lock Documents")
+                .pending_ops
+                .is_empty(),
+            "a rejected Save As must not create a reservation"
+        );
+    }
+
+    #[test]
+    fn existing_target_with_foreign_pending_reservation_is_busy_without_write() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        register(&state, "editor-2");
+        let dir = test_dir("busy");
+        let w1_file = fixture(&dir, "w1.md", b"# w1\n");
+        let target = fixture(&dir, "target.md", b"# target\n");
+        attach(&state, "editor-1", &w1_file);
+        let foreign_op_id = Uuid::new_v4();
+        {
+            let mut documents = state.lock_documents().expect("lock Documents");
+            documents
+                .insert_pending_op(PendingDocumentOp {
+                    id: foreign_op_id,
+                    window: "editor-2".to_owned(),
+                    epoch: 0,
+                    target_path: target.clone(),
+                    kind: DocumentOpKind::Open,
+                    phase: DocumentOpPhase::Prepared,
+                    candidate: None,
+                })
+                .expect("insert foreign op");
+        }
+
+        let result = save_as_core(&state, "editor-1", &target, "# overwrite\n");
+
+        assert_eq!(
+            result,
+            Ok(SaveAsDocumentResult::Busy {
+                display_path: "target.md".to_owned()
+            })
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"# target\n", "no write");
+        assert_eq!(op_of(&state, foreign_op_id).unwrap().id, foreign_op_id);
+        assert_eq!(
+            state
+                .lock_documents()
+                .expect("lock Documents")
+                .pending_ops
+                .len(),
+            1,
+            "the foreign reservation is preserved and no own op is created"
+        );
+    }
+
+    #[test]
+    fn missing_target_owner_race_keeps_written_file_and_old_session() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        register(&state, "editor-2");
+        let dir = test_dir("owner-race");
+        let old_file = fixture(&dir, "old.md", b"# old\n");
+        let old_sid = attach(&state, "editor-1", &old_file);
+        let old_epoch = epoch_of(&state, "editor-1");
+
+        let parent_canonical = canonicalize_existing(&dir).expect("canonicalize dir");
+        let provisional = parent_canonical.join("new.md");
+        assert!(!provisional.exists());
+
+        // editor-2 already claims the final canonical identity (it won the
+        // race before editor-1's write landed). attach_session does not touch
+        // disk, so the file can still be created below.
+        let competing = FileSession {
+            id: Uuid::new_v4(),
+            canonical_path: provisional.clone(),
+            baseline: DiskSnapshot {
+                exists: false,
+                size: None,
+                modified: None,
+                raw_fingerprint: None,
+            },
+            envelope: TextEnvelope::new_default(),
+        };
+        state
+            .lock_documents()
+            .expect("lock Documents")
+            .attach_session(&"editor-2".to_owned(), competing)
+            .expect("attach competing owner");
+
+        let result = save_as_core(&state, "editor-1", &provisional, "# new content\n");
+
+        assert_eq!(
+            result,
+            Ok(SaveAsDocumentResult::AlreadyOpen {
+                window: "editor-2".to_owned(),
+                display_path: "new.md".to_owned(),
+            })
+        );
+        assert_eq!(
+            fs::read(&provisional).unwrap(),
+            b"# new content\n",
+            "the written file stays as a valid saved copy"
+        );
+        assert_eq!(active(&state, "editor-1").unwrap().id, old_sid);
+        assert_eq!(epoch_of(&state, "editor-1"), old_epoch);
+        assert_eq!(owner_of(&state, &old_file), Some("editor-1".to_owned()));
+        assert_eq!(owner_of(&state, &provisional), Some("editor-2".to_owned()));
+        assert!(
+            state
+                .lock_documents()
+                .expect("lock Documents")
+                .pending_ops
+                .is_empty(),
+            "the caller's own reservation is removed after the race"
+        );
+    }
+
+    #[test]
+    fn missing_target_pending_race_keeps_written_file_and_returns_busy() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        register(&state, "editor-2");
+        let dir = test_dir("pending-race");
+        let old_file = fixture(&dir, "old.md", b"# old\n");
+        let old_sid = attach(&state, "editor-1", &old_file);
+
+        let parent_canonical = canonicalize_existing(&dir).expect("canonicalize dir");
+        let provisional = parent_canonical.join("new.md");
+        let foreign_op_id = Uuid::new_v4();
+        {
+            let mut documents = state.lock_documents().expect("lock Documents");
+            documents
+                .insert_pending_op(PendingDocumentOp {
+                    id: foreign_op_id,
+                    window: "editor-2".to_owned(),
+                    epoch: 0,
+                    target_path: provisional.clone(),
+                    kind: DocumentOpKind::SaveAs,
+                    phase: DocumentOpPhase::Reserved,
+                    candidate: None,
+                })
+                .expect("insert foreign op");
+        }
+
+        let result = save_as_core(&state, "editor-1", &provisional, "# new content\n");
+
+        assert_eq!(
+            result,
+            Ok(SaveAsDocumentResult::Busy {
+                display_path: "new.md".to_owned()
+            })
+        );
+        assert_eq!(
+            fs::read(&provisional).unwrap(),
+            b"# new content\n",
+            "the written file stays as a valid saved copy"
+        );
+        assert_eq!(active(&state, "editor-1").unwrap().id, old_sid);
+        assert_eq!(epoch_of(&state, "editor-1"), 0);
+        assert_eq!(op_of(&state, foreign_op_id).unwrap().id, foreign_op_id);
+        assert_eq!(
+            state
+                .lock_documents()
+                .expect("lock Documents")
+                .pending_ops
+                .len(),
+            1,
+            "only the foreign reservation remains; the caller's own op is removed"
+        );
+    }
+
+    #[test]
+    fn stale_epoch_commit_is_superseded_and_removes_only_own_op() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("stale-commit");
+        let target = dir.join("new.md");
+        let (op_id, _) =
+            expect_written(save_as_core(&state, "editor-1", &target, "# new\n").expect("written"));
+
+        // Move the window's epoch past the op (e.g. a New committed first).
+        state
+            .lock_documents()
+            .expect("lock Documents")
+            .window_mut(&"editor-1".to_owned())
+            .unwrap()
+            .epoch = 1;
+
+        let err = commit_save_as_core(&state, "editor-1", op_id).expect_err("stale commit");
+        assert_eq!(
+            err,
+            SaveAsDocumentError::Superseded {
+                op_id: op_id.to_string()
+            }
+        );
+        assert_eq!(op_of(&state, op_id), None, "stale own op is cleaned up");
+        assert_eq!(active(&state, "editor-1"), None, "no session attached");
+        assert_eq!(epoch_of(&state, "editor-1"), 1, "no additional bump");
+        assert_eq!(owner_of(&state, &target), None);
+        assert!(target.exists(), "the written file is never deleted");
+    }
+
+    #[test]
+    fn foreign_commit_and_abort_do_not_modify_a_foreign_op() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        register(&state, "editor-2");
+        let dir = test_dir("foreign");
+        let target = dir.join("new.md");
+        let (op_id, _) =
+            expect_written(save_as_core(&state, "editor-1", &target, "# new\n").expect("written"));
+
+        assert_eq!(
+            commit_save_as_core(&state, "editor-2", op_id),
+            Err(SaveAsDocumentError::Superseded {
+                op_id: op_id.to_string()
+            })
+        );
+        assert_eq!(
+            abort_save_as_core(&state, "editor-2", op_id),
+            Err(SaveAsDocumentError::Superseded {
+                op_id: op_id.to_string()
+            })
+        );
+
+        let op = op_of(&state, op_id).expect("foreign op preserved");
+        assert_eq!(op.window, "editor-1");
+        assert_eq!(op.phase, DocumentOpPhase::Written);
+        assert_eq!(epoch_of(&state, "editor-1"), 0, "no epoch bump");
+        assert_eq!(epoch_of(&state, "editor-2"), 0);
+
+        // The rightful caller can still commit.
+        assert!(commit_save_as_core(&state, "editor-1", op_id).is_ok());
+        let final_canonical =
+            canonicalize_existing(&target).expect("canonicalize committed target");
+        assert_eq!(active(&state, "editor-1").unwrap().canonical_path, final_canonical);
+    }
+
+    #[test]
+    fn abort_save_as_never_removes_an_open_op_and_is_idempotent() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("abort-open");
+        let file = fixture(&dir, "a.md", b"# a\n");
+        let open_op_id = Uuid::new_v4();
+        {
+            let mut documents = state.lock_documents().expect("lock Documents");
+            documents
+                .insert_pending_op(PendingDocumentOp {
+                    id: open_op_id,
+                    window: "editor-1".to_owned(),
+                    epoch: 0,
+                    target_path: file.clone(),
+                    kind: DocumentOpKind::Open,
+                    phase: DocumentOpPhase::Prepared,
+                    candidate: None,
+                })
+                .expect("insert Open op");
+        }
+
+        assert_eq!(
+            abort_save_as_core(&state, "editor-1", open_op_id),
+            Err(SaveAsDocumentError::Superseded {
+                op_id: open_op_id.to_string()
+            })
+        );
+        let op = op_of(&state, open_op_id).expect("Open op preserved");
+        assert_eq!(op.kind, DocumentOpKind::Open);
+        assert_eq!(op.phase, DocumentOpPhase::Prepared);
+
+        // Unknown/already-removed ids stay idempotent.
+        assert_eq!(
+            abort_save_as_core(&state, "editor-1", Uuid::new_v4()),
+            Ok(AbortSaveAsResult::Aborted)
+        );
+
+        // A genuine own Save As op still aborts normally.
+        let dir2 = test_dir("abort-own");
+        let target = dir2.join("new.md");
+        let (op_id, _) =
+            expect_written(save_as_core(&state, "editor-1", &target, "# new\n").expect("written"));
+        assert_eq!(
+            abort_save_as_core(&state, "editor-1", op_id),
+            Ok(AbortSaveAsResult::Aborted)
+        );
+        assert_eq!(op_of(&state, op_id), None);
+    }
+
+    #[test]
+    fn abort_written_op_keeps_the_written_file() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("abort-written");
+        let target = dir.join("kept.md");
+        let (op_id, _) =
+            expect_written(save_as_core(&state, "editor-1", &target, "# kept\n").expect("written"));
+        assert!(target.exists());
+
+        assert_eq!(
+            abort_save_as_core(&state, "editor-1", op_id),
+            Ok(AbortSaveAsResult::Aborted)
+        );
+        assert_eq!(op_of(&state, op_id), None);
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"# kept",
+            "abort must never delete a written file"
+        );
+        assert_eq!(active(&state, "editor-1"), None);
+        assert_eq!(epoch_of(&state, "editor-1"), 0);
+    }
+
+    #[test]
+    fn same_canonical_parent_uses_same_resolution_lane() {
+        let state = Arc::new(AppState::new());
+        register(&state, "editor-1");
+        let dir = test_dir("parent-lane");
+        let parent_canonical = canonicalize_existing(&dir).expect("canonicalize parent");
+        let target = dir.join("future.md");
+
+        // Hold the resolution lane keyed by the canonical parent, exactly as
+        // the core resolves it.
+        let (lane_locked_tx, lane_locked_rx) = mpsc::channel();
+        let (release_lane_tx, release_lane_rx) = mpsc::channel();
+        let state_for_lane = Arc::clone(&state);
+        let lane_thread = thread::spawn(move || {
+            let guard = state_for_lane.path_lanes().acquire(&parent_canonical);
+            let _lock = guard.lock();
+            lane_locked_tx.send(()).unwrap();
+            release_lane_rx.recv().unwrap();
+        });
+        lane_locked_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("resolution lane is held");
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let state_for_save = Arc::clone(&state);
+        let save_thread = thread::spawn(move || {
+            let result = save_as_core(&state_for_save, "editor-1", &target, "# new\n");
+            done_tx.send(result).unwrap();
+        });
+
+        assert!(
+            done_rx
+                .recv_timeout(Duration::from_millis(200))
+                .is_err(),
+            "Save As must serialize on the canonical-parent resolution lane"
+        );
+
+        release_lane_tx.send(()).unwrap();
+        lane_thread.join().unwrap();
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("Save As completes after the lane is released");
+        assert!(matches!(result, Ok(SaveAsDocumentResult::Written { .. })));
+        save_thread.join().unwrap();
+    }
+
+    #[test]
+    fn existing_target_serializes_on_the_final_file_lane() {
+        let state = Arc::new(AppState::new());
+        register(&state, "editor-1");
+        let dir = test_dir("file-lane");
+        let file = fixture(&dir, "a.md", b"# original\n");
+        let file_for_lane = file.clone();
+        let file_for_save = file.clone();
+
+        // Hold the final file lane (as a concurrent Normal Save would).
+        let (lane_locked_tx, lane_locked_rx) = mpsc::channel();
+        let (release_lane_tx, release_lane_rx) = mpsc::channel();
+        let state_for_lane = Arc::clone(&state);
+        let lane_thread = thread::spawn(move || {
+            let guard = state_for_lane.path_lanes().acquire(&file_for_lane);
+            let _lock = guard.lock();
+            lane_locked_tx.send(()).unwrap();
+            release_lane_rx.recv().unwrap();
+        });
+        lane_locked_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("file lane is held");
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let state_for_save = Arc::clone(&state);
+        let save_thread = thread::spawn(move || {
+            let result = save_as_core(&state_for_save, "editor-1", &file_for_save, "# new\n");
+            done_tx.send(result).unwrap();
+        });
+
+        assert!(
+            done_rx
+                .recv_timeout(Duration::from_millis(200))
+                .is_err(),
+            "Save As must wait for the final file lane"
+        );
+
+        release_lane_tx.send(()).unwrap();
+        lane_thread.join().unwrap();
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("Save As completes after the lane is released");
+        assert!(matches!(result, Ok(SaveAsDocumentResult::Written { .. })));
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            b"# new",
+            "Untitled Save As uses the default envelope, which has no final newline"
+        );
+        save_thread.join().unwrap();
+    }
+
+    #[test]
+    fn lane_acquisition_is_not_gated_behind_documents_and_no_io_under_documents() {
+        let state = Arc::new(AppState::new());
+        register(&state, "editor-1");
+        let dir = test_dir("no-io-under-documents");
+        let target = dir.join("doc.md");
+
+        // Direction 1: while Documents is held, the core's parent-lane
+        // acquisition must proceed independently (lane → Documents order).
+        let _documents_guard = state.lock_documents().expect("fresh Documents lock");
+        let (lane_locked_tx, lane_locked_rx) = mpsc::channel();
+        let state_for_lane = Arc::clone(&state);
+        let lane_thread = thread::spawn(move || {
+            let parent = canonicalize_existing(&dir).expect("canonicalize parent");
+            let guard = state_for_lane.path_lanes().acquire(&parent);
+            let _lock = guard.lock();
+            lane_locked_tx.send(()).unwrap();
+        });
+        lane_locked_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the resolution lane must be acquirable while Documents is held");
+        lane_thread.join().unwrap();
+
+        // Direction 2: a Save As in another thread needs Documents before any
+        // write; while Documents is held it must block with no file written,
+        // and complete as soon as the lock is released.
+        let (done_tx, done_rx) = mpsc::channel();
+        let state_for_save = Arc::clone(&state);
+        let target_for_save = target.clone();
+        let save_thread = thread::spawn(move || {
+            let result = save_as_core(&state_for_save, "editor-1", &target_for_save, "content\n");
+            done_tx.send(result).unwrap();
+        });
+
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !target.exists(),
+            "no file I/O may happen while Documents is held"
+        );
+
+        drop(_documents_guard);
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("Save As completes after Documents is released");
+        assert!(matches!(result, Ok(SaveAsDocumentResult::Written { .. })));
+        save_thread.join().unwrap();
+    }
+
+    #[test]
+    fn case_spelling_identity_uses_real_filesystem_canonicalization() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("case-spelling");
+        let file = fixture(&dir, "Case.md", b"# Case\n");
+        let canonical_upper = canonicalize_existing(&file).expect("canonicalize Case.md");
+        let lower_spelling = dir.join("case.md");
+
+        // Do NOT decide identity by lowercasing strings: ask the filesystem.
+        // On a case-insensitive filesystem the two spellings collapse into
+        // one canonical path (Save As = Normal Save); on a case-sensitive
+        // one they are distinct files (Save As = new identity).
+        let collapses = canonicalize_existing(&lower_spelling)
+            .map(|canonical| canonical == canonical_upper)
+            .unwrap_or(false);
+
+        let sid = attach(&state, "editor-1", &canonical_upper);
+        let epoch_before = epoch_of(&state, "editor-1");
+        let result = save_as_core(&state, "editor-1", &lower_spelling, "# updated\n");
+
+        if collapses {
+            assert_eq!(result, Ok(SaveAsDocumentResult::SavedCurrent));
+            assert_eq!(epoch_of(&state, "editor-1"), epoch_before);
+            assert_eq!(active(&state, "editor-1").unwrap().id, sid);
+            assert!(
+                state
+                    .lock_documents()
+                    .expect("lock Documents")
+                    .pending_ops
+                    .is_empty()
+            );
+        } else {
+            let (op_id, display_path) = expect_written(result.expect("written"));
+            assert_eq!(display_path, "case.md");
+            let written = canonicalize_existing(&lower_spelling).expect("canonicalize written");
+            assert_ne!(written, canonical_upper, "distinct file keeps its own identity");
+            assert!(commit_save_as_core(&state, "editor-1", op_id).is_ok());
+            assert_ne!(active(&state, "editor-1").unwrap().id, sid);
+            assert_eq!(active(&state, "editor-1").unwrap().canonical_path, written);
+        }
+    }
+
+    #[test]
+    fn invalid_or_missing_parent_targets_are_typed_errors() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("invalid-target");
+
+        // No file name: a typed write-failed, not a generic error.
+        let err = save_as_core(&state, "editor-1", Path::new(""), "# x\n")
+            .expect_err("empty path must fail");
+        assert!(matches!(err, SaveAsDocumentError::WriteFailed { .. }));
+
+        // Missing parent directory: typed read-failed from canonicalization.
+        let missing_parent = dir.join("no-such-dir").join("a.md");
+        let err = save_as_core(&state, "editor-1", &missing_parent, "# x\n")
+            .expect_err("missing parent must fail");
+        assert!(matches!(err, SaveAsDocumentError::ReadFailed { .. }));
+        assert!(!missing_parent.exists());
+    }
+
+    #[test]
+    fn unregistered_caller_fails_closed() {
+        let state = AppState::new();
+        let dir = test_dir("unregistered");
+        let target = dir.join("a.md");
+
+        assert!(matches!(
+            save_as_core(&state, "editor-99", &target, "# x\n"),
+            Err(SaveAsDocumentError::RecoveryError { .. })
+        ));
+        assert!(matches!(
+            commit_save_as_core(&state, "editor-99", Uuid::new_v4()),
+            Err(SaveAsDocumentError::RecoveryError { .. })
+        ));
+        assert!(matches!(
+            abort_save_as_core(&state, "editor-99", Uuid::new_v4()),
+            Err(SaveAsDocumentError::RecoveryError { .. })
+        ));
+    }
+
+    #[test]
+    fn poisoned_documents_fails_closed_for_every_save_as_operation() {
+        let state = Arc::new(AppState::new());
+        register(&state, "editor-1");
+        let dir = test_dir("poison");
+        let target = dir.join("a.md");
+
+        let state_for_panic = Arc::clone(&state);
+        let handle = thread::spawn(move || {
+            let _guard = state_for_panic
+                .lock_documents()
+                .expect("fresh Documents lock");
+            panic!("holder dies while holding Documents");
+        });
+        assert!(handle.join().is_err(), "holder must panic");
+
+        assert!(matches!(
+            save_as_core(&state, "editor-1", &target, "# x\n"),
+            Err(SaveAsDocumentError::RecoveryError { .. })
+        ));
+        assert!(matches!(
+            commit_save_as_core(&state, "editor-1", Uuid::new_v4()),
+            Err(SaveAsDocumentError::RecoveryError { .. })
+        ));
+        assert!(matches!(
+            abort_save_as_core(&state, "editor-1", Uuid::new_v4()),
+            Err(SaveAsDocumentError::RecoveryError { .. })
+        ));
+        assert!(!target.exists(), "no file work under poisoned state");
+
+        // The failure is stable: later attempts still report recovery-error.
+        assert!(matches!(
+            save_as_core(&state, "editor-1", &target, "# x\n"),
+            Err(SaveAsDocumentError::RecoveryError { .. })
+        ));
+    }
+
+    #[test]
+    fn results_and_errors_serialize_with_stable_kinds() {
+        let nil = Uuid::nil();
+        assert_eq!(
+            serde_json::to_string(&SaveAsDocumentResult::SavedCurrent).expect("serialize"),
+            r#"{"kind":"saved-current"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveAsDocumentResult::Conflict).expect("serialize"),
+            r#"{"kind":"conflict"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveAsDocumentResult::Written {
+                op_id: nil,
+                display_path: "new.md".to_owned(),
+            })
+            .expect("serialize"),
+            r#"{"kind":"written","opId":"00000000-0000-0000-0000-000000000000","displayPath":"new.md"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveAsDocumentResult::AlreadyOpen {
+                window: "editor-1".to_owned(),
+                display_path: "new.md".to_owned(),
+            })
+            .expect("serialize"),
+            r#"{"kind":"already-open","window":"editor-1","displayPath":"new.md"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveAsDocumentResult::Busy {
+                display_path: "new.md".to_owned()
+            })
+            .expect("serialize"),
+            r#"{"kind":"busy","displayPath":"new.md"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveAsCommitResult::Committed {
+                session_id: nil,
+                display_path: "new.md".to_owned(),
+            })
+            .expect("serialize"),
+            r#"{"kind":"committed","sessionId":"00000000-0000-0000-0000-000000000000","displayPath":"new.md"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&AbortSaveAsResult::Aborted).expect("serialize"),
+            r#"{"kind":"aborted"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveAsDocumentError::Superseded {
+                op_id: "abc".to_owned()
+            })
+            .expect("serialize"),
+            r#"{"kind":"superseded","opId":"abc"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveAsDocumentError::ReadFailed {
+                message: "read boom".to_owned()
+            })
+            .expect("serialize"),
+            r#"{"kind":"read-failed","message":"read boom"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveAsDocumentError::WriteFailed {
+                message: "write boom".to_owned()
+            })
+            .expect("serialize"),
+            r#"{"kind":"write-failed","message":"write boom"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveAsDocumentError::RecoveryError {
+                message: "recovery boom".to_owned()
+            })
+            .expect("serialize"),
+            r#"{"kind":"recovery-error","message":"recovery boom"}"#
+        );
+    }
+}

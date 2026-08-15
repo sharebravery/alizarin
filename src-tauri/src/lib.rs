@@ -15,9 +15,12 @@
 // detection, envelope-preserving atomic write and baseline refresh under the
 // binding lock order. R4C adds the Open + New identity cores (`open.rs`,
 // `new.rs`): native-dialog Open prepare/commit/abort and `clear_active`, all
-// on the same `Documents` state. Dirty guard / Save As / guarded close /
-// renderer lifecycle arrive in later R4 checkpoints (ARCHITECTURE.md §6,
-// DOCUMENT_LIFECYCLE.md, FILE_SAFETY.md, IMPLEMENTATION_PLAN.md).
+// on the same `Documents` state. R4D adds the pure Rust Save As core
+// (`save_as.rs`): canonical-parent target resolution, atomic write and
+// commit/abort, with no native dialog or renderer wiring yet. Dirty guard /
+// guarded close / renderer lifecycle arrive in later R4 checkpoints
+// (ARCHITECTURE.md §6, DOCUMENT_LIFECYCLE.md, FILE_SAFETY.md,
+// IMPLEMENTATION_PLAN.md).
 //
 // Do not add a generic filesystem bridge, a command dispatcher, or
 // coordinator services here.
@@ -29,6 +32,7 @@ pub mod files;
 mod new;
 mod open;
 mod save;
+mod save_as;
 pub mod state;
 
 use serde::Serialize;
