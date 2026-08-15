@@ -2,7 +2,7 @@
 
 Status: **current design-facing scope; `docs/PRD.md` is authoritative for product scope**
 
-R3.5A design and R3.5B production editor implementation are complete. Prototype v6 is the current editor interaction reference.
+R3.5A design and R3.5B production editor implementation are complete. Prototype v6 is the current editor interaction reference. R4 lifecycle UX and implementation are complete; R5A/R5B Markdown fidelity work is complete.
 
 ## Core product behavior represented
 
@@ -57,7 +57,8 @@ Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace
 - theme-specific color/opacity allowed;
 - sidebar floral mark decorative and low contrast;
 - floral decoration never enters the writing column;
-- minimal titlebar and document-dominant layout.
+- minimal titlebar and document-dominant layout;
+- titlebar and editor form one continuous visual plane with no full-width horizontal divider/shadow between them.
 
 ## Planned settings — R8
 
@@ -85,7 +86,11 @@ Do not design or imply implementation without future approval:
 
 ## Current gates
 
-- R3.5 editor design: ✅ approved/implemented;
-- Pre-R4 platform foundation: ▶ next implementation checkpoint;
-- R4 lifecycle UX: pending small design freeze before R4 business code;
-- R4 lifecycle implementation: paused until both gates pass.
+- R3.5 editor design / production editor: ✅ approved and implemented;
+- Pre-R4 platform foundation: ✅ complete;
+- R4 lifecycle UX: ✅ approved;
+- R4 lifecycle implementation: ✅ complete;
+- R5A Markdown fidelity characterization: ✅ complete;
+- R5B Markdown fidelity fixes: ✅ complete;
+- Remaining R5 conflict hardening + supported-platform compatibility acceptance: ▶ current;
+- R6 folder/sidebar: ○ after the remaining R5 gate.
