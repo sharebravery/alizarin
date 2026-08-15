@@ -369,6 +369,48 @@ describe('R5B frontmatter read-only block', () => {
     expect(md(handle.port)).toBe(before)
   })
 
+  it('rejects inserting a paragraph before the frontmatter', () => {
+    const before = md(handle.port)
+    // Build a document whose first block is a regular paragraph followed by
+    // the frontmatter. ProseMirror cannot reach a position before the atom
+    // frontmatter through plain `insert(1, ...)` (it maps the insertion after
+    // the block), so this is the transaction-level construction that violates
+    // the "frontmatter is always doc.firstChild" invariant.
+    const displaced = view.state.schema.node('doc', null, [
+      view.state.schema.node('paragraph', null, view.state.schema.text('inserted before')),
+      view.state.schema.node('frontmatter', { value: 'title: My Doc' }),
+      view.state.schema.node('paragraph', null, view.state.schema.text('Body text.')),
+    ]).content
+    view.dispatch(
+      view.state.tr.replaceWith(0, view.state.doc.content.size, displaced),
+    )
+    expect(md(handle.port)).toBe(before)
+  })
+
+  it('rejects modifying the frontmatter value', () => {
+    const before = md(handle.port)
+    let fmPos = 0
+    view.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'frontmatter') fmPos = pos
+    })
+    view.dispatch(
+      view.state.tr.setNodeMarkup(fmPos, undefined, { value: 'title: Changed' }),
+    )
+    expect(md(handle.port)).toBe(before)
+  })
+
+  it('rejects creating a frontmatter block when the document has none', async () => {
+    await handle.editor.destroy()
+    handle = await boot('Only body text.\n')
+    view = viewOf(handle)
+    const before = md(handle.port)
+    const fm = view.state.schema.nodes.frontmatter.create({
+      value: 'title: Sneaky',
+    })
+    view.dispatch(view.state.tr.insert(1, fm))
+    expect(md(handle.port)).toBe(before)
+  })
+
   it('still allows editing the body', () => {
     view.dispatch(
       view.state.tr.insertText(' edited', view.state.doc.content.size - 1),

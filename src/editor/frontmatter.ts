@@ -93,27 +93,52 @@ export const frontmatterRemark = $remark(
 
 const frontmatterGuardKey = new PluginKey('alizarin-frontmatter-guard')
 
-/** Ordered raw values of every `frontmatter` node in a document. */
-function frontmatterFingerprint(doc: Node): string[] {
-  const values: string[] = []
+/** Structural fingerprint of the frontmatter block(s) in a document. */
+function frontmatterFingerprint(doc: Node): {
+  count: number
+  firstValue: string
+  isFirstChild: boolean
+} {
+  let count = 0
+  let firstValue = ''
   doc.descendants((node) => {
     if (node.type.name === 'frontmatter') {
-      values.push(node.attrs.value as string)
+      if (count === 0) firstValue = node.attrs.value as string
+      count += 1
     }
   })
-  return values
+  return {
+    count,
+    firstValue,
+    isFirstChild: doc.firstChild?.type.name === 'frontmatter',
+  }
 }
 
-function sameFrontmatter(before: string[], after: string[]): boolean {
-  return (
-    before.length === after.length &&
-    before.every((value, index) => value === after[index])
-  )
+/**
+ * The frontmatter invariants enforced for user transactions:
+ *
+ * - When the current document has frontmatter, the next document must keep
+ *   exactly one frontmatter node, it must remain `doc.firstChild`, and its
+ *   raw value must be unchanged. This rejects inserting a block before it,
+ *   deleting it, modifying it, and duplicating it.
+ * - When the current document has no frontmatter, no user transaction may
+ *   create one (frontmatter only enters the document through the
+ *   programmatic `replaceMarkdown` parse path).
+ */
+function frontmatterInvariantsHold(
+  before: ReturnType<typeof frontmatterFingerprint>,
+  after: ReturnType<typeof frontmatterFingerprint>,
+): boolean {
+  if (before.count === 0) return after.count === 0
+  return after.count === 1 && after.isFirstChild && after.firstValue === before.firstValue
 }
 
 /**
  * Enforce the read-only policy for the WYSIWYG surface: user transactions
- * that delete or alter the frontmatter block are rejected by ProseMirror.
+ * that delete, alter, duplicate or displace the frontmatter block are
+ * rejected by ProseMirror, and no user transaction may create a frontmatter
+ * block. The invariants are the R5B document-head policy:
+ * exactly one frontmatter, always `doc.firstChild`, raw value unchanged.
  * Programmatic document replacement (`replaceMarkdown`, flush=true) rebuilds
  * the EditorState and never passes through `filterTransaction`, so New/Open/
  * rollback identity transitions are unaffected.
@@ -123,7 +148,7 @@ export const frontmatterGuard = $prose(
     new Plugin({
       key: frontmatterGuardKey,
       filterTransaction: (tr, state) =>
-        sameFrontmatter(
+        frontmatterInvariantsHold(
           frontmatterFingerprint(state.doc),
           frontmatterFingerprint(tr.doc),
         ),
