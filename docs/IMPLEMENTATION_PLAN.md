@@ -44,7 +44,10 @@ Rules:
 - visible UI phases require real-app visual self-check;
 - automation does not substitute for manual native IME/pointer acceptance where WebDriver is not faithful;
 - user-facing lifecycle copy is derived from semantic outcomes, never from raw Rust/OS error strings;
-- do not add an i18n dependency in R4; keep app-owned lifecycle copy behind one renderer-owned message boundary for later localization.
+- do not add an i18n dependency in R4; keep app-owned lifecycle copy behind one renderer-owned message boundary for later localization;
+- platform integration follows `ARCHITECTURE.md §10.1`: shared product semantics, native OS presentation/integration behind `src/platform/` or Rust;
+- do not scatter `isMac` / `isWindows` branches through feature/editor code;
+- native OS entry points must reuse the same lifecycle/file-safety algorithms rather than create platform-specific document flows.
 
 ## 3. Supported v1 platform matrix
 
@@ -64,6 +67,12 @@ CI baseline:
 - `cargo test`.
 
 Desktop E2E uses WebdriverIO + `@wdio/tauri-service`. Editor-sensitive phases additionally use the shared compatibility corpus on both supported engines.
+
+Platform product rule:
+
+> **Core behavior consistent; system experience native.**
+
+Windows and macOS share Markdown semantics, lifecycle/file-safety rules and command meanings. Native window chrome, menus, accelerators, dialogs and Finder/Explorer integration may differ deliberately behind the platform boundary.
 
 ## 4. P0 — Pre-R4 platform foundation ✅
 
@@ -144,7 +153,10 @@ R4 must not add:
 - force-overwrite conflict UI;
 - Reload-from-disk conflict resolution;
 - WebKit-specific workarounds without a reproduced platform defect;
-- an i18n framework or language selector.
+- an i18n framework or language selector;
+- native-menu/file-association/window-state polish that belongs to R8.
+
+R4 may use native platform facilities only where lifecycle correctness requires them, especially native Open/Save dialogs and guarded window-close behavior. Those entry points still route through one shared lifecycle contract.
 
 ## 7. R5 — Markdown fidelity + conflict hardening
 
@@ -164,7 +176,10 @@ Gate: no supported fixture silently loses semantic content and no detected mater
 - Markdown file navigation;
 - symlink/containment safety;
 - sidebar switch reuses Open lifecycle;
-- Outline derives from active editor, never a Markdown mirror.
+- Outline derives from active editor, never a Markdown mirror;
+- an approved `.md` / `.markdown` native file-drop entry may land here only by routing through the existing Open lifecycle; do not create a second open path.
+
+R6 is still document-navigation scope. Native menus, file associations, application lifecycle and broad OS polish remain R8.
 
 ## 9. R7 — Source Mode + find/replace
 
@@ -180,12 +195,19 @@ Gate: no supported fixture silently loses semantic content and no detected mater
 - Paper / Dark / Pompon runtime themes in addition to existing Pure;
 - font size, optional word count, sidebar persistence;
 - HTML/PDF/print export;
+- native application/menu-bar integration using platform-appropriate presentation;
+- platform accelerator labels/conventions without changing shared command semantics;
 - `.md` / `.markdown` associations;
-- OS-open routing;
+- OS-open routing through the existing document lifecycle;
 - single-instance behavior;
+- window size/position persistence where supported;
+- Reveal in Finder / Show in Explorer through stable platform/Tauri APIs;
 - multi-window guarded app quit;
 - packaging/release checks;
+- final Windows/macOS native-platform polish;
 - localization infrastructure/language settings may land here if separately scoped; exact supported language list is not frozen by R4.
+
+Do not achieve visual parity by replacing native Windows controls with macOS-like controls or vice versa. Platform chrome may differ while Alizarin behavior remains equivalent.
 
 ## 11. Test stack
 
@@ -196,6 +218,13 @@ Gate: no supported fixture silently loses semantic content and no detected mater
 - IME/native pointer: manual target-platform acceptance when needed
 
 Visibility tests must test actual user-visible state, not only DOM presence or data attributes. Synthetic input must not define production editor behavior.
+
+Platform-integration review must additionally verify that:
+
+- feature code calls semantic platform actions rather than raw OS-specific branches;
+- native entry points reuse the same lifecycle/file-safety core;
+- Windows/macOS differences are intentional and localized;
+- no shell-string hack or platform-specific workaround replaces a stable public Tauri/OS API without review.
 
 ## 12. Release gate
 
@@ -209,4 +238,5 @@ Before v1 release:
 - no generic renderer filesystem capability;
 - no known silent data-loss path;
 - no redundant document/session/path authority;
-- no binding contract remains ambiguous for implemented functionality.
+- no binding contract remains ambiguous for implemented functionality;
+- native Windows/macOS integration routes through the approved platform boundary and does not fork product semantics.
