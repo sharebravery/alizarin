@@ -11,7 +11,7 @@ The previous combined state/lifecycle document became too broad and duplicated r
 
 Existing code comments may still reference `STATE_AND_LIFECYCLE.md` from R1/R2/R3 history. Treat those references as pointing through this index to the relevant new binding contract. New code and new documentation should cite the specific authority directly.
 
-Before R4 implementation, read:
+For implementation work, read:
 
 1. `PRD.md`
 2. `ARCHITECTURE.md`
