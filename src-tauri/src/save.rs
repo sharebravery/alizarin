@@ -435,9 +435,14 @@ mod tests {
         let baseline = active_baseline(&state, "editor-1");
 
         // External process rewrites identical bytes and forces a different
-        // mtime.
+        // mtime. Open with read + write: a read-only handle denies
+        // set_times on Windows ("Access is denied").
         fs::write(&path, b"same bytes").unwrap();
-        let handle = fs::File::open(&path).expect("open target");
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("open target for read + write");
         handle
             .set_times(
                 fs::FileTimes::new()

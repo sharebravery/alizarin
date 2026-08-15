@@ -356,36 +356,31 @@ mod tests {
         let dir = test_dir("material-mtime");
         let file = dir.join("b.md");
         fs::write(&file, b"same bytes").unwrap();
-        let before = DiskSnapshot::from_path(&file).expect("before");
+        let original = DiskSnapshot::from_path(&file).expect("snapshot");
 
-        // Rewrite identical bytes and force a different mtime.
-        fs::write(&file, b"same bytes").unwrap();
-        let handle = open_file(&file).expect("open");
-        handle
-            .set_times(
-                std::fs::FileTimes::new()
-                    .set_modified(SystemTime::now() + std::time::Duration::from_secs(60)),
-            )
-            .expect("set mtime");
-        drop(handle);
-        let after = DiskSnapshot::from_path(&file).expect("after");
+        // A purely diagnostic mtime difference: clone the snapshot and only
+        // change `modified`, leaving size + fingerprint byte-identical. No
+        // real filesystem mtime mutation is needed (and would be
+        // platform-fragile); the material comparison must ignore it.
+        let mut after = original.clone();
+        after.modified = Some(SystemTime::now() + std::time::Duration::from_secs(60));
 
         assert_ne!(
-            before.modified, after.modified,
-            "test setup must actually change the mtime"
+            original.modified, after.modified,
+            "test setup must actually differ on mtime"
         );
-        assert_eq!(before.size, after.size);
-        assert_eq!(before.raw_fingerprint, after.raw_fingerprint);
+        assert_eq!(original.size, after.size);
+        assert_eq!(original.raw_fingerprint, after.raw_fingerprint);
         assert!(
-            before.materially_matches(&after),
+            original.materially_matches(&after),
             "an mtime-only change is not a material conflict"
         );
         assert!(
-            after.materially_matches(&before),
+            after.materially_matches(&original),
             "material comparison is symmetric"
         );
         assert_ne!(
-            before, after,
+            original, after,
             "whole-struct equality still sees the mtime; save must not use it"
         );
     }
