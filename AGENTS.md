@@ -86,6 +86,11 @@ Run Rust tests when Rust/file/platform code is changed.
 
 Visible UI work requires real Tauri visual/interaction verification. Accessibility AI/WebDriver may assist acceptance but must not define production behavior.
 
+Before marking an acceptance item "manual", probe host capabilities first: real-input
+verification is possible on a desktop host (macOS: Accessibility/AX via AppleScript +
+CGEvent; Windows: UIAutomation). A tool limitation (e.g. WKWebView ignores WebDriver
+keys) is not an acceptance boundary.
+
 ## PR handoff
 
 - Do not merge your own implementation PR unless explicitly instructed.
