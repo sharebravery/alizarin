@@ -530,6 +530,91 @@ describe('DocumentLifecycleController Normal Save write lane', () => {
     expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
   })
 
+  it('stops an already-queued Save after an earlier Save enters recovery-error', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController()
+    setMarkdown('first queued save')
+    emitUserEdit()
+
+    const firstSave = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(firstSave.promise)
+
+    const firstPromise = controller.save()
+    await flush()
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(port.getMarkdown).toHaveBeenCalledTimes(1)
+
+    const secondPromise = controller.save()
+    await flush()
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(port.getMarkdown).toHaveBeenCalledTimes(1)
+
+    firstSave.reject({
+      kind: 'recovery-error',
+      message: 'cannot reconcile',
+    })
+    await expect(firstPromise).resolves.toEqual({ kind: 'recovery-error' })
+    await expect(secondPromise).resolves.toEqual({ kind: 'recovery-error' })
+
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(port.getMarkdown).toHaveBeenCalledTimes(1)
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('always fail-closes when a stale-session Save returns recovery-error', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController()
+    setMarkdown('old session content')
+    emitUserEdit()
+
+    const oldSave = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(oldSave.promise)
+
+    const oldSavePromise = controller.save()
+    await flush()
+
+    controller.applyCommittedFileIdentity('session-2', '/tmp/new.md')
+    setMarkdown('new session content')
+    emitUserEdit()
+
+    oldSave.reject({
+      kind: 'recovery-error',
+      message: 'cannot reconcile',
+    })
+    await expect(oldSavePromise).resolves.toEqual({ kind: 'recovery-error' })
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-2',
+      displayPath: '/tmp/new.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+  })
+
+  it('fails closed on unknown non-semantic platform rejection', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController()
+    setMarkdown('edits')
+    emitUserEdit()
+    mockedSaveDocument.mockRejectedValueOnce(new Error('transport failed'))
+
+    await expect(controller.save()).resolves.toEqual({ kind: 'recovery-error' })
+
+    expect(controller.getState()).toMatchObject({
+      dirty: true,
+      editRevision: 1,
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+  })
+
   it('still does not store Markdown in lifecycle state after Save', async () => {
     const { controller, setMarkdown, emitUserEdit } = makeActiveController()
     setMarkdown('content stays in the editor')

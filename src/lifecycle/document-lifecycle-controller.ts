@@ -167,6 +167,13 @@ export class DocumentLifecycleController {
    * time and never stored in controller state.
    */
   private async runSaveCore(): Promise<NormalSaveOutcome> {
+    // A Save already enqueued behind an earlier Save that entered
+    // recovery-error must not touch the editor or Rust. Recovery admission is
+    // re-checked here at actual task start, before getMarkdown().
+    if (this.recoveryError) {
+      return { kind: 'recovery-error' }
+    }
+
     const port = this.port
     const read = port?.getMarkdown()
     const sessionId = this.state.sessionId
@@ -222,9 +229,7 @@ export class DocumentLifecycleController {
   ): NormalSaveOutcome {
     if (isSaveDocumentError(error)) {
       if (error.kind === 'recovery-error') {
-        if (this.state.sessionId === capture.sessionId) {
-          this.enterRecoveryError()
-        }
+        this.enterRecoveryError()
         return { kind: 'recovery-error' }
       }
 
@@ -241,13 +246,8 @@ export class DocumentLifecycleController {
       return { kind: 'write-failed', message: error.message }
     }
 
-    if (this.state.sessionId === capture.sessionId) {
-      this.patchState({ saveState: 'error' })
-    }
-    return {
-      kind: 'write-failed',
-      message: error instanceof Error ? error.message : String(error),
-    }
+    this.enterRecoveryError()
+    return { kind: 'recovery-error' }
   }
 
   private enterRecoveryError(): void {
