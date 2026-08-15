@@ -21,6 +21,7 @@
     "@tauri-apps/api": "^2",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
+    "remark-frontmatter": "5.0.0",
     "zustand": "5.0.15"
   },
   "devDependencies": {

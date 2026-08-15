@@ -328,3 +328,51 @@ describe('DocumentPort adapter', () => {
     expect(calls).toBe(0)
   })
 })
+
+// ---------------------------------------------------------------------------
+// R5B — YAML frontmatter read-only block (docs/R5_FIDELITY_MATRIX.md)
+// ---------------------------------------------------------------------------
+
+describe('R5B frontmatter read-only block', () => {
+  let handle: EditorHandle & { port: DocumentPort }
+  let view: ReturnType<typeof viewOf>
+
+  beforeEach(async () => {
+    handle = await boot('---\ntitle: My Doc\n---\n\nBody text.\n')
+    view = viewOf(handle)
+  })
+
+  afterEach(async () => {
+    try {
+      await handle.editor.destroy()
+    } catch {
+      /* already destroyed in some tests */
+    }
+  })
+
+  it('renders the raw YAML as a visible read-only block with an accessibility label', () => {
+    const node = view.dom.querySelector('[data-type="frontmatter"]')
+    expect(node).not.toBeNull()
+    expect(node?.getAttribute('aria-label')).toBe('Read-only YAML frontmatter')
+    expect(node?.getAttribute('contenteditable')).toBe('false')
+    expect(node?.textContent).toContain('title: My Doc')
+  })
+
+  it('rejects transactions that delete or alter the frontmatter', () => {
+    const before = md(handle.port)
+    let fmPos = 0
+    view.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'frontmatter') fmPos = pos
+    })
+    // User-style deletion of the whole frontmatter block must be rejected.
+    view.dispatch(view.state.tr.delete(fmPos, fmPos + 2))
+    expect(md(handle.port)).toBe(before)
+  })
+
+  it('still allows editing the body', () => {
+    view.dispatch(
+      view.state.tr.insertText(' edited', view.state.doc.content.size - 1),
+    )
+    expect(md(handle.port)).toContain('Body text. edited')
+  })
+})

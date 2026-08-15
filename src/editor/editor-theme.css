@@ -253,6 +253,32 @@
   margin: 34px 0;
 }
 
+/* ---- YAML frontmatter (R5B: quiet read-only metadata block) ----
+   The raw YAML stays visible above the body as a subdued, non-interactive
+   surface: no toolbar, no button, no collapse affordance, no editor. The
+   block is rendered `contenteditable="false"` by the frontmatter node schema
+   and carries a read-only accessibility label. */
+.alizarin-editor .milkdown .alizarin-frontmatter {
+  margin: 0 0 30px;
+  padding: 13px 16px;
+  background: color-mix(in srgb, var(--paper-soft) 55%, transparent);
+  border: 1px solid var(--hairline);
+  border-radius: 7px;
+  cursor: default;
+}
+.alizarin-editor .milkdown .alizarin-frontmatter pre {
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--muted);
+  font-family: var(--mono-font);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* ---- Table block component (official headless mechanics, Alizarin styling).
    Controls render only inside a table (contextual by construction) and stay
    quiet otherwise (DESIGN_HANDOFF §13). ---- */
