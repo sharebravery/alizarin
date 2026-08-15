@@ -5,12 +5,10 @@ import { cn } from '@/lib/utils'
 /**
  * Alizarin button primitive (shadcn/ui source on Base UI, project-owned).
  *
- * R6 UI Foundation: the canonical shadcn button is restyled through Alizarin
+ * UI Foundation: the canonical shadcn button is restyled through Alizarin
  * semantic tokens - ink primary, paper surface, accent-only destructive,
- * 7px radius / 28px height / 10px type per DESIGN_HANDOFF §23.1. Default
- * shadcn visuals are not used. Lifecycle surfaces may still pass their own
- * Alizarin classes (e.g. `.lifecycle-action`), which override these utilities
- * because they are unlayered CSS.
+ * control radius / 28px height / 10px type per DESIGN_HANDOFF §23.1. Default
+ * shadcn visuals are not used.
  */
 const buttonVariants = cva(
   'inline-flex items-center justify-center whitespace-nowrap rounded-sm text-[10px] transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',

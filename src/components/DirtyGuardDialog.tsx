@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
 import { lifecycleCopy } from '@/lifecycle/copy'
 import { Button } from '@/components/ui/button'
 import {
@@ -17,28 +17,28 @@ export type DirtyGuardDialogProps = {
 }
 
 /**
- * Alizarin-owned dirty guard dialog (R4E4A UI foundation, R6 UI Foundation).
+ * Alizarin-owned dirty guard dialog (DESIGN_HANDOFF §23.1-23.2).
  *
- * R6: the interaction layer is the shadcn/ui Dialog primitive on Base UI,
- * restyled with the existing Alizarin `.lifecycle-*` classes - no default
- * shadcn visuals. This remains a pure presentation surface: it reports
- * Save / Discard / Cancel through explicit callbacks, owns no lifecycle state
- * and never calls a platform/Rust API.
+ * UI Foundation: the interaction layer is the shadcn/ui Dialog primitive on
+ * Base UI. This remains a pure presentation surface: it reports Save /
+ * Discard / Cancel through explicit callbacks, owns no lifecycle state and
+ * never calls a platform/Rust API.
  *
- * Keyboard/focus contract (DESIGN_HANDOFF §23.1-23.2):
- * - initial focus is Save; Enter activates only the currently focused button
- *   (so Discard is never implicit);
+ * Keyboard/focus contract:
+ * - initial focus is Save (official `initialFocus` API); Enter activates only
+ *   the currently focused button through native Button semantics, so Discard
+ *   is never implicit;
  * - Escape is Cancel;
- * - Tab / Shift+Tab stay contained within the three-button ring.
+ * - Tab / Shift+Tab stay contained by the primitive's modal focus trap.
  *
  * The backdrop is intentionally inert: `disablePointerDismissal` is set on
  * the official Base UI Dialog API, so pointer presses outside the dialog never
  * dismiss it or map to an action - only the explicit buttons or Escape act.
  * Escape reaches this surface through the primitive's `onOpenChange` close
- * reason (`escape-key`) and is mapped to Cancel. Initial focus uses the
- * official `initialFocus` API (Save); `finalFocus={false}` keeps close-focus
- * restoration owned by the lifecycle flow (which may open a native Open/Save
- * dialog next), so the primitive never restores focus on its own.
+ * reason (`escape-key`) and is mapped to Cancel. `finalFocus={false}` keeps
+ * close-focus restoration owned by the lifecycle flow (which may open a
+ * native Open/Save dialog next), so the primitive never restores focus on its
+ * own. No custom focus/key handling is layered on top of the primitive.
  */
 export function DirtyGuardDialog({
   open,
@@ -48,14 +48,6 @@ export function DirtyGuardDialog({
   onCancel,
 }: DirtyGuardDialogProps) {
   const saveRef = useRef<HTMLButtonElement>(null)
-  const discardRef = useRef<HTMLButtonElement>(null)
-  const cancelRef = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    if (open) {
-      saveRef.current?.focus()
-    }
-  }, [open])
 
   if (!open) {
     return null
@@ -64,46 +56,6 @@ export function DirtyGuardDialog({
   const fileName = displayPath?.trim()
     ? (displayPath.split(/[\\/]/).pop() ?? null)
     : null
-
-  function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'Enter') {
-      // Enter activates only the button that currently has focus. With the
-      // initial Save focus this is the default safe action; Discard is never
-      // reachable by Enter while Save or Cancel is focused. preventDefault
-      // stops the native button activation so it never fires twice.
-      const button = (event.target as HTMLElement).closest('button')
-      if (button !== null) {
-        event.preventDefault()
-        button.click()
-      }
-      return
-    }
-
-    if (event.key !== 'Tab') {
-      return
-    }
-
-    const buttons = [saveRef.current, discardRef.current, cancelRef.current].filter(
-      (button): button is HTMLButtonElement => button != null,
-    )
-    const first = buttons[0]
-    const last = buttons[buttons.length - 1]
-    const active = document.activeElement
-    const activeIndex =
-      active instanceof HTMLElement ? buttons.indexOf(active as HTMLButtonElement) : -1
-    event.preventDefault()
-    if (activeIndex === -1) {
-      // Defensive containment: focus should always live on one of the three
-      // buttons; if it somehow does not, Tab/Shift+Tab re-enter the ring.
-      ;(event.shiftKey ? last : first)?.focus()
-      return
-    }
-    if (event.shiftKey) {
-      buttons[(activeIndex - 1 + buttons.length) % buttons.length]?.focus()
-    } else {
-      buttons[(activeIndex + 1) % buttons.length]?.focus()
-    }
-  }
 
   return (
     <Dialog
@@ -120,7 +72,6 @@ export function DirtyGuardDialog({
         overlayClassName="lifecycle-backdrop fixed inset-0 z-[60] grid place-items-center bg-scrim"
         initialFocus={saveRef}
         finalFocus={false}
-        onKeyDown={handleKeyDown}
       >
         <DialogTitle className="lifecycle-title mb-1 text-[12px] font-[620] tracking-[0.002em] text-foreground">
           {lifecycleCopy.dirtyGuard.title}
@@ -144,7 +95,6 @@ export function DirtyGuardDialog({
             {lifecycleCopy.dirtyGuard.save}
           </Button>
           <Button
-            ref={discardRef}
             type="button"
             variant="destructive"
             data-testid="dirty-guard-discard"
@@ -153,7 +103,6 @@ export function DirtyGuardDialog({
             {lifecycleCopy.dirtyGuard.discard}
           </Button>
           <Button
-            ref={cancelRef}
             type="button"
             data-testid="dirty-guard-cancel"
             onClick={onCancel}

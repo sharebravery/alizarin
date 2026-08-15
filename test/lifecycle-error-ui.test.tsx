@@ -146,20 +146,25 @@ describe('LifecycleErrorDialog', () => {
     expect(props.onOk).not.toHaveBeenCalled()
   })
 
-  it('conflict Tab/Shift+Tab stays within the two buttons', () => {
+  it('delegates Tab containment to the Base UI modal focus trap', () => {
     const props = surfaceProps({ kind: 'conflict', displayPath: null })
     render(<LifecycleErrorDialog {...props} />)
 
     const saveAs = button('lifecycle-error-save-as')
     const keepEditing = button('lifecycle-error-keep-editing')
 
+    // No custom Tab interception: a synthetic keydown is inert because the
+    // primitive's modal focus trap (which jsdom cannot simulate) owns Tab
+    // containment. Buttons stay native <button> elements.
     keepEditing.focus()
     keydown(keepEditing, 'Tab')
-    expect(document.activeElement).toBe(saveAs)
-
-    saveAs.focus()
     keydown(saveAs, 'Tab', { shiftKey: true })
-    expect(document.activeElement).toBe(keepEditing)
+
+    expect(props.onSaveAs).not.toHaveBeenCalled()
+    expect(props.onKeepEditing).not.toHaveBeenCalled()
+    expect(props.onOk).not.toHaveBeenCalled()
+    expect(saveAs.tagName).toBe('BUTTON')
+    expect(keepEditing.tagName).toBe('BUTTON')
   })
 
   it('read error shows a single OK and Escape dismisses via onOk', async () => {

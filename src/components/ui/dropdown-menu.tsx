@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
 /**
  * Alizarin dropdown menu primitive (shadcn/ui source on Base UI, project-owned).
  *
- * R6 UI Foundation adaptations:
+ * UI Foundation adaptations:
  * - the canonical Portal/Positioner/Popup structure is kept (Base UI requires
  *   the Portal context); the menu renders into `document.body` and is
  *   positioned by the primitive's anchor logic;

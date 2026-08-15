@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 /**
  * Alizarin dialog primitive (shadcn/ui source on Base UI, project-owned).
  *
- * R6 UI Foundation adaptations:
+ * UI Foundation adaptations:
  * - the canonical Portal/Backdrop/Popup structure is kept (Base UI requires
  *   the Portal context); dialogs render into `document.body` like the rest of
  *   the Base UI stack;

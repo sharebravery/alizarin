@@ -14,7 +14,7 @@ const TABS: { id: SidebarView; label: string }[] = [
 function BrandMark() {
   return (
     <span
-      className="brand-mark grid size-[18px] shrink-0 place-items-center text-accent"
+      className="brand-mark grid size-[18px] shrink-0 place-items-center text-signal"
       aria-hidden="true"
     >
       <svg className="size-[18px] overflow-visible" viewBox="0 0 24 24">
@@ -95,7 +95,11 @@ export function Sidebar() {
       }`}
       aria-label="Sidebar"
     >
-      <div className="relative flex h-full w-[var(--sidebar-width)] max-lg:w-[var(--sidebar-width-compact)] flex-col overflow-hidden px-2.5 pb-2.5 pt-[var(--titlebar-height)]">
+      <div className="relative flex h-full w-[var(--sidebar-width)] max-lg:w-[var(--sidebar-width-compact)] flex-col overflow-hidden px-2.5 pb-2.5">
+        {/* Native/titlebar chrome spacer: keeps brand/tabs clear of the macOS
+            traffic lights and stays draggable when the Sidebar is open. Only
+            this strip is a drag region - the rest of the Sidebar is not. */}
+        <div className="h-[var(--titlebar-height)] shrink-0" data-tauri-drag-region />
         <div className="relative z-[1] mb-[9px] flex h-[29px] items-center gap-2 px-[7px] text-foreground">
           <BrandMark />
           <span className="text-[10px] font-[640] tracking-[0.015em]">Alizarin</span>

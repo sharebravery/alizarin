@@ -31,17 +31,21 @@ import {
  * presentation surface: every command is a prop wired by the App to the
  * existing DocumentLifecycleController / platform boundary - no command bus,
  * service, store or queue. The menu also owns no lifecycle state.
- * R6 replaces the hand-rolled menu with the shadcn/ui DropdownMenu primitive
- * on Base UI, restyled with the existing Alizarin `.menu` classes; commands,
- * shortcut display and callbacks are unchanged. The menu is non-modal (the
- * `.menu-backdrop` keeps consuming outside clicks exactly like before),
- * outside press/Escape close through the primitive's own dismissal flow, and
- * `finalFocus={false}` preserves the previous no-focus-restore behavior. The
- * titlebar itself keeps no bottom border so it and the editor form one
- * continuous visual plane (DESIGN_HANDOFF §8).
- * UI Foundation convergence: all ordinary styling moved to Tailwind classes,
- * icon actions use the shadcn Button primitive, generic icons use Lucide, and
- * the titlebar now spans only the main column beside the full-height Sidebar.
+ * UI Foundation: the overflow menu is the shadcn/ui DropdownMenu primitive on
+ * Base UI using its default modal interaction (the primitive owns the inert
+ * backdrop and outside-press/Escape dismissal); commands, shortcut display
+ * and callbacks are unchanged. `finalFocus={false}` preserves the previous
+ * no-focus-restore behavior so a following native Open/Save As dialog never
+ * receives a competing focus restoration. All ordinary styling lives in
+ * Tailwind classes, icon actions use the shadcn Button primitive, generic
+ * icons use Lucide, and the titlebar spans only the main column beside the
+ * full-height Sidebar. The titlebar keeps no bottom border so it and the
+ * editor remain one continuous visual plane (DESIGN_HANDOFF §8).
+ *
+ * On macOS the sidebar is collapsed by default, so the titlebar must clear
+ * the native traffic lights on its left; while the Sidebar is open the lights
+ * sit over the Sidebar's full-height background instead, and no clearance is
+ * needed.
  *
  * `data-tauri-drag-region` makes the strip draggable in Tauri's webview,
  * replacing the Electron-only `-webkit-app-region` hint (which WKWebView
@@ -104,7 +108,9 @@ export function Titlebar({
 
   return (
     <header
-      className="titlebar relative z-[8] grid h-[var(--titlebar-height)] grid-cols-[1fr_auto_1fr] items-center bg-background px-[11px]"
+      className={`titlebar relative z-[8] grid h-[var(--titlebar-height)] grid-cols-[1fr_auto_1fr] items-center bg-background px-[11px] ${
+        isMac && !sidebarOpen ? 'pl-[78px]' : ''
+      }`}
       data-tauri-drag-region
     >
       <div className="flex min-w-0 items-center gap-3">
@@ -158,7 +164,7 @@ export function Titlebar({
         )}
       </div>
 
-      <DropdownMenu open={menuOpen} modal={false} onOpenChange={setMenuOpen}>
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <div className="flex items-center justify-self-end">
           <DropdownMenuTrigger
             render={
@@ -177,9 +183,6 @@ export function Titlebar({
             <Ellipsis aria-hidden="true" className="size-3.5" />
           </DropdownMenuTrigger>
         </div>
-        {menuOpen && (
-          <div className="menu-backdrop fixed inset-0 z-[39]" onClick={closeMenu} />
-        )}
         <DropdownMenuContent
           className="z-[40] w-[182px] rounded-md border border-border bg-[color-mix(in_srgb,var(--paper)_96%,transparent)] p-[5px] shadow-menu backdrop-blur-[16px]"
           data-testid="document-menu"

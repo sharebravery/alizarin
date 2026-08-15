@@ -51,6 +51,7 @@
   --color-muted-foreground: var(--muted);
   --color-accent: var(--accent-soft);
   --color-accent-foreground: var(--accent-strong);
+  --color-signal: var(--accent);
   --color-destructive: var(--paper);
   --color-destructive-foreground: var(--accent-strong);
   --color-border: var(--hairline-strong);
