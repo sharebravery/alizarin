@@ -1,11 +1,10 @@
 # R5 — Markdown Fidelity Matrix
 
 Status: **R5B complete — both R5A LOSSY items resolved.** This document
-records the production editor/file stack behavior after R5B (branch
-`r5b/fidelity-fixes`). YAML frontmatter is preserved through a dedicated
-read-only block node; inline attribute-less `<br>` normalizes to the standard
-Markdown hard break. Mixed EOL normalization is accepted as documented policy
-(no warning UI).
+records the production editor/file stack behavior on current `main` after
+R5B. YAML frontmatter is preserved through a dedicated read-only block node;
+inline attribute-less `<br>` normalizes to the standard Markdown hard break.
+Mixed EOL normalization is accepted as documented policy (no warning UI).
 
 ## Method
 
@@ -31,7 +30,7 @@ characterization lives in `src-tauri/tests/file_fidelity.rs`.
 
 ## Editor construct matrix
 
-| Construct | Classification | Observed normalization / loss | Proposed R5 action |
+| Construct | Classification | Observed normalization / loss | Current policy / resolution |
 | --- | --- | --- | --- |
 | Paragraphs + ATX headings (H1–H3) | SUPPORTED | Byte-identical. | None; keep regression coverage. |
 | Mixed Chinese + English + emoji | SUPPORTED | Byte-identical, including CJK + emoji inside headings and inline marks. | None. |
@@ -75,7 +74,7 @@ Characterized through the existing Rust kernel only (`TextEnvelope`
 detect/decode/encode, `read_markdown`, `atomic_write`). No new
 encoding/EOL logic.
 
-| Characteristic | Classification | Observed normalization / loss | Proposed R5 action |
+| Characteristic | Classification | Observed normalization / loss | Current policy / resolution |
 | --- | --- | --- | --- |
 | UTF-8 BOM | SUPPORTED | Preserved byte-for-byte through detect → decode → encode, `read_markdown` (raw bytes keep BOM; logical text strips it) and `atomic_write`. | None. |
 | LF line endings | SUPPORTED | Preserved byte-for-byte. | None. |
