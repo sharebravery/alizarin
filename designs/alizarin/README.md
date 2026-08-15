@@ -1,6 +1,6 @@
 # Alizarin design assets
 
-Status: **R3.5B complete — Prototype v6 remains the current editor interaction reference**
+Status: **R3.5B editor + R4 Lifecycle UX approved**
 
 ## Current authority
 
@@ -8,7 +8,7 @@ Read `docs/DESIGN_HANDOFF.md` first.
 
 Current design authority:
 
-- `docs/DESIGN_HANDOFF.md` — binding UX/review contract;
+- `docs/DESIGN_HANDOFF.md` — binding UX/review contract, including approved R4 lifecycle UX;
 - `Alizarin Prototype v6.html` — approved current editor interaction reference;
 - `tokens.md` — approved visual tokens / brand / shell geometry;
 - `brand/Alizarin Brand v1.html` — approved brand system;
@@ -49,8 +49,19 @@ v1 targets:
 
 Native OS chrome may differ. Editor behavior and lifecycle interaction must remain product-equivalent.
 
-## Current gate
+## R4 lifecycle design
 
-R3.5A and R3.5B are complete.
+The Lifecycle UX Gate is approved in `docs/DESIGN_HANDOFF.md §23–24`.
 
-Next design work is the small **R4 Lifecycle UX Gate** covering dirty guard, conflict/error/recovery presentation, document dirty/saving identity, guarded close and focus restoration. It must not reopen the approved v6 editor surface.
+Frozen behavior includes:
+
+- Dirty Save / Discard / Cancel dialog;
+- Save conflict → Save As… / Keep Editing, no force overwrite;
+- concise read/write error presentation;
+- fail-closed readonly recovery state;
+- minimal titlebar dirty/saving/conflict signals;
+- guarded Close reusing the same dirty guard;
+- explicit lifecycle/native-dialog focus restoration;
+- localization-ready semantic outcome → renderer copy boundary, without adding an i18n dependency in R4.
+
+R4 implementation may now proceed without redesigning the approved v6 editor surface.
