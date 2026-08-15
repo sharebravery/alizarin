@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from 'react'
+import { lifecycleCopy } from '@/lifecycle/copy'
 
 export type DirtyGuardDialogProps = {
   open: boolean
@@ -6,16 +7,6 @@ export type DirtyGuardDialogProps = {
   onSave: () => void
   onDiscard: () => void
   onCancel: () => void
-}
-
-// R4 renderer-owned copy for this lifecycle surface (DESIGN_HANDOFF §24).
-// Kept in one place per surface until a shared copy boundary lands.
-const COPY = {
-  title: 'Save changes?',
-  body: "Your changes will be lost if you don't save them.",
-  save: 'Save',
-  discard: "Don't Save",
-  cancel: 'Cancel',
 }
 
 /**
@@ -114,49 +105,49 @@ export function DirtyGuardDialog({
   }
 
   return (
-    <div className="dirty-guard-backdrop">
+    <div className="lifecycle-backdrop">
       <div
-        className="dirty-guard-dialog"
+        className="lifecycle-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={bodyId}
         onKeyDown={handleKeyDown}
       >
-        <h2 className="dirty-guard-title" id={titleId}>
-          {COPY.title}
+        <h2 className="lifecycle-title" id={titleId}>
+          {lifecycleCopy.dirtyGuard.title}
         </h2>
-        {fileName != null && <p className="dirty-guard-doc-name">{fileName}</p>}
-        <p className="dirty-guard-body" id={bodyId}>
-          {COPY.body}
+        {fileName != null && <p className="lifecycle-doc-name">{fileName}</p>}
+        <p className="lifecycle-body" id={bodyId}>
+          {lifecycleCopy.dirtyGuard.body}
         </p>
-        <div className="dirty-guard-actions">
+        <div className="lifecycle-actions">
           <button
             ref={saveRef}
             type="button"
-            className="dirty-guard-action dirty-guard-save"
+            className="lifecycle-action lifecycle-primary"
             data-testid="dirty-guard-save"
             onClick={onSave}
           >
-            {COPY.save}
+            {lifecycleCopy.dirtyGuard.save}
           </button>
           <button
             ref={discardRef}
             type="button"
-            className="dirty-guard-action dirty-guard-discard"
+            className="lifecycle-action lifecycle-destructive"
             data-testid="dirty-guard-discard"
             onClick={onDiscard}
           >
-            {COPY.discard}
+            {lifecycleCopy.dirtyGuard.discard}
           </button>
           <button
             ref={cancelRef}
             type="button"
-            className="dirty-guard-action dirty-guard-cancel"
+            className="lifecycle-action"
             data-testid="dirty-guard-cancel"
             onClick={onCancel}
           >
-            {COPY.cancel}
+            {lifecycleCopy.dirtyGuard.cancel}
           </button>
         </div>
       </div>

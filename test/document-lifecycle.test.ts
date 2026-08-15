@@ -18,6 +18,8 @@ import {
   DocumentLifecycleController,
   type DirtyGuardChoice,
   type DocumentLifecycleState,
+  type LifecycleErrorChoice,
+  type LifecycleErrorSurface,
   type NewDocumentOutcome,
   type OpenDocumentOutcome,
   type SaveAsDocumentOutcome,
@@ -153,6 +155,20 @@ function makeDirtyGuardHarness() {
     (displayPath: string | null) =>
       new Promise<DirtyGuardChoice>((resolve) => {
         requests.push({ displayPath, resolve })
+      }),
+  )
+  return { presenter, requests }
+}
+
+function makeLifecycleErrorHarness() {
+  const requests: Array<{
+    surface: LifecycleErrorSurface
+    resolve: (choice: LifecycleErrorChoice) => void
+  }> = []
+  const presenter = vi.fn(
+    (surface: LifecycleErrorSurface) =>
+      new Promise<LifecycleErrorChoice>((resolve) => {
+        requests.push({ surface, resolve })
       }),
   )
   return { presenter, requests }
@@ -1135,6 +1151,213 @@ describe('DocumentLifecycleController identity lane + New', () => {
     })
   })
 
+  it('guarded Save conflict presents the conflict dialog; Keep Editing cancels New with dirty kept', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    const errors = makeLifecycleErrorHarness()
+    controller.bindLifecycleErrorPresenter(errors.presenter)
+    mockedSaveDocument.mockResolvedValue({ kind: 'conflict' })
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+    await flush()
+
+    expect(errors.requests).toHaveLength(1)
+    expect(errors.requests[0].surface).toEqual({
+      kind: 'conflict',
+      displayPath: '/tmp/doc.md',
+    })
+    expect(mockedClearActive).not.toHaveBeenCalled()
+
+    errors.requests[0].resolve('keep-editing')
+    await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
+
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/doc.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'conflict',
+      transitionState: 'idle',
+    })
+  })
+
+  it('guarded Save conflict → Save As… runs the Save As flow, then New continues', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    const errors = makeLifecycleErrorHarness()
+    controller.bindLifecycleErrorPresenter(errors.presenter)
+    mockedSaveDocument.mockResolvedValue({ kind: 'conflict' })
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'saved.md',
+    })
+    mockedCommitSaveAs.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-saved',
+      displayPath: 'saved.md',
+    })
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+    await flush()
+    errors.requests[0].resolve('save-as')
+    await flush()
+
+    expect(mockedSaveAsDocument).toHaveBeenCalledWith('unsaved edits')
+    expect(mockedCommitSaveAs).toHaveBeenCalledWith('op-1')
+    expect(mockedClearActive).not.toHaveBeenCalled()
+
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: false,
+      editRevision: 0,
+      transitionState: 'idle',
+    })
+  })
+
+  it('guarded Save write failure presents the write-error dialog; OK cancels New with dirty kept', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    const errors = makeLifecycleErrorHarness()
+    controller.bindLifecycleErrorPresenter(errors.presenter)
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+    await flush()
+
+    expect(errors.requests).toHaveLength(1)
+    expect(errors.requests[0].surface).toEqual({
+      kind: 'write-error',
+      displayPath: '/tmp/doc.md',
+    })
+
+    errors.requests[0].resolve('ok')
+    await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
+
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      dirty: true,
+      saveState: 'error',
+      transitionState: 'idle',
+    })
+  })
+
+  it('guarded Save write failure → Save As… runs the Save As flow, then New continues', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    const errors = makeLifecycleErrorHarness()
+    controller.bindLifecycleErrorPresenter(errors.presenter)
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'saved.md',
+    })
+    mockedCommitSaveAs.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-saved',
+      displayPath: 'saved.md',
+    })
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+    await flush()
+    errors.requests[0].resolve('save-as')
+
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+    expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
+    expect(mockedCommitSaveAs).toHaveBeenCalledTimes(1)
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: false,
+      transitionState: 'idle',
+    })
+  })
+
+  it('Untitled guarded Save conflict → Save As… retries the private Save As flow', async () => {
+    const { controller } = makeUntitledController('unsaved untitled content')
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    const errors = makeLifecycleErrorHarness()
+    controller.bindLifecycleErrorPresenter(errors.presenter)
+    mockedSaveAsDocument
+      .mockResolvedValueOnce({ kind: 'conflict' })
+      .mockResolvedValueOnce({
+        kind: 'written',
+        opId: 'op-1',
+        displayPath: 'saved.md',
+      })
+    mockedCommitSaveAs.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-saved',
+      displayPath: 'saved.md',
+    })
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+    await flush()
+
+    expect(errors.requests).toHaveLength(1)
+    expect(errors.requests[0].surface.kind).toBe('conflict')
+
+    errors.requests[0].resolve('save-as')
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+
+    expect(mockedSaveAsDocument).toHaveBeenCalledTimes(2)
+    expect(mockedSaveAsDocument).toHaveBeenNthCalledWith(
+      1,
+      'unsaved untitled content',
+    )
+    expect(mockedSaveAsDocument).toHaveBeenNthCalledWith(
+      2,
+      'unsaved untitled content',
+    )
+    expect(mockedCommitSaveAs).toHaveBeenCalledWith('op-1')
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: false,
+      transitionState: 'idle',
+    })
+  })
+
   it('guarded Untitled Save runs private Save As, commits, then continues New', async () => {
     const { controller, port } = makeUntitledController('unsaved untitled content')
     const guard = makeDirtyGuardHarness()
@@ -1950,6 +2173,45 @@ describe('DocumentLifecycleController Open orchestration', () => {
       displayPath: '/tmp/old.md',
       transitionState: 'idle',
     })
+  })
+
+  it('presents the read-error dialog on Open read failure; OK keeps the old document', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const errors = makeLifecycleErrorHarness()
+    controller.bindLifecycleErrorPresenter(errors.presenter)
+    mockedOpenDocument.mockRejectedValueOnce({
+      kind: 'read-failed',
+      message: 'file gone',
+    })
+
+    const openPromise = controller.openDocument()
+    await flush()
+
+    expect(errors.requests).toHaveLength(1)
+    expect(errors.requests[0].surface).toEqual({
+      kind: 'read-error',
+      displayPath: '/tmp/old.md',
+    })
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    // The dialog keeps focus while open; the editor is not focused between
+    // the failure and the dismissal.
+    expect(port.focus).not.toHaveBeenCalled()
+
+    errors.requests[0].resolve('ok')
+    await expect(openPromise).resolves.toEqual({
+      kind: 'read-failed',
+      message: 'file gone',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: false,
+      editRevision: 0,
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
   })
 
   it('returns superseded from openDocument while preserving the old document', async () => {

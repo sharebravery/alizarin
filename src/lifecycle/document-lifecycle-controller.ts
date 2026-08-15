@@ -62,6 +62,39 @@ export type DirtyGuardPresenter = (
 ) => Promise<DirtyGuardChoice> | DirtyGuardChoice
 
 /**
+ * Recoverable lifecycle error surface shown in the compact Alizarin dialog
+ * (DESIGN_HANDOFF §23.3–23.4).
+ *
+ * `conflict` offers Save As… / Keep Editing with no force-overwrite path;
+ * `read-error` offers a single OK; `write-error` offers Save As… / OK while
+ * the current edits stay in the editor. `displayPath` is presentation data
+ * only (the write-error dialog derives the file name from it).
+ */
+export type LifecycleErrorSurface =
+  | { kind: 'conflict'; displayPath: string | null }
+  | { kind: 'read-error'; displayPath: string | null }
+  | { kind: 'write-error'; displayPath: string | null }
+
+/**
+ * Lifecycle error dialog choice. `save-as` routes into the existing private
+ * Save As flow; `keep-editing` / `ok` dismiss with the document untouched.
+ */
+export type LifecycleErrorChoice = 'save-as' | 'keep-editing' | 'ok'
+
+/**
+ * Minimal lifecycle error presentation seam (R4E4C).
+ *
+ * The App shell binds a presenter that mounts the compact conflict /
+ * read-error / write-error dialog and resolves with the chosen action. With
+ * no bound presenter the controller dismisses without taking an action
+ * (Keep Editing for conflict, OK for read/write errors), preserving the
+ * pre-UI behavior exactly.
+ */
+export type LifecycleErrorPresenter = (
+  surface: LifecycleErrorSurface,
+) => Promise<LifecycleErrorChoice> | LifecycleErrorChoice
+
+/**
  * Renderer-owned Normal Save outcome.
  *
  * `needs-save-as` is an internal routing outcome, not a Rust/platform semantic
@@ -169,6 +202,7 @@ export class DocumentLifecycleController {
   private port: DocumentPort | null = null
   private unsubscribeUserEdit: Unsubscribe | null = null
   private dirtyGuardPresenter: DirtyGuardPresenter | null = null
+  private lifecycleErrorPresenter: LifecycleErrorPresenter | null = null
   private writeTail: Promise<void> = Promise.resolve()
   private identityTail: Promise<void> = Promise.resolve()
   private identityActive = false
@@ -203,6 +237,18 @@ export class DocumentLifecycleController {
    */
   bindDirtyGuardPresenter(presenter: DirtyGuardPresenter | null): void {
     this.dirtyGuardPresenter = presenter
+  }
+
+  /**
+   * Bind the lifecycle error presentation seam.
+   *
+   * The controller awaits the presenter while a recoverable conflict /
+   * read / write error surface is active and acts on the returned choice.
+   * Passing `null` unbinds the seam; error surfaces then dismiss with their
+   * safe default (Keep Editing / OK) and never take a recovery action.
+   */
+  bindLifecycleErrorPresenter(presenter: LifecycleErrorPresenter | null): void {
+    this.lifecycleErrorPresenter = presenter
   }
 
   /**
@@ -448,6 +494,26 @@ export class DocumentLifecycleController {
   }
 
   /**
+   * Await a recoverable lifecycle error surface through the presentation
+   * seam. Without a bound presenter the surface dismisses with its safe,
+   * non-destructive default: Keep Editing for conflict, OK for read/write
+   * errors. A broken presenter must never trigger a recovery action.
+   */
+  private async presentLifecycleError(
+    surface: LifecycleErrorSurface,
+  ): Promise<LifecycleErrorChoice> {
+    const presenter = this.lifecycleErrorPresenter
+    if (!presenter) {
+      return surface.kind === 'conflict' ? 'keep-editing' : 'ok'
+    }
+    try {
+      return await Promise.resolve(presenter(surface))
+    } catch {
+      return surface.kind === 'conflict' ? 'keep-editing' : 'ok'
+    }
+  }
+
+  /**
    * Run the dirty guard and map the choice onto the pending identity
    * operation. `discard` only authorizes the current transition to replace
    * the old content - it never clears dirty/identity/revision here. `save`
@@ -471,10 +537,13 @@ export class DocumentLifecycleController {
    * and never the public lane entries: public `save()` would re-enter write
    * lane admission and report `busy` while identity owns the lane.
    *
-   * Every blocked outcome (conflict, read/write failure, invalid session,
-   * editor unavailable, Save As canceled/already-open/busy/superseded)
+   * Recoverable conflict / read / write failures surface the lifecycle error
+   * dialog while the identity lane is still held; Save As… retries through
+   * the private Save As core (the existing Save As flow), Keep Editing / OK
    * cancels the pending New/Open and keeps the current document active with
-   * its existing saveState/dirty semantics. Only `recovery-error` keeps the
+   * its existing saveState/dirty semantics. Other blocked outcomes (invalid
+   * session, editor unavailable, Save As canceled/already-open/busy/superseded)
+   * cancel the pending transition directly. Only `recovery-error` keeps the
    * fail-closed latch and the readonly editor.
    */
   private async runDirtyGuardSave(
@@ -484,40 +553,41 @@ export class DocumentLifecycleController {
       return 'recovery-error'
     }
 
-    if (this.state.sessionId === null) {
-      const outcome = await this.runSaveAsCore(markdown)
-      switch (outcome.kind) {
-        case 'completed':
-        case 'saved-current':
-          return 'proceed'
-        case 'canceled':
-        case 'conflict':
-        case 'already-open':
-        case 'busy':
-        case 'superseded':
-        case 'read-failed':
-        case 'write-failed':
-        case 'editor-unavailable':
-          return 'canceled'
-        case 'recovery-error':
-          return 'recovery-error'
+    let outcome: NormalSaveOutcome | SaveAsDocumentOutcome =
+      this.state.sessionId === null
+        ? await this.runSaveAsCore(markdown)
+        : await this.runSaveCore()
+
+    while (
+      outcome.kind === 'conflict' ||
+      outcome.kind === 'read-failed' ||
+      outcome.kind === 'write-failed'
+    ) {
+      const choice = await this.presentLifecycleError({
+        kind: outcome.kind === 'conflict' ? 'conflict' : 'write-error',
+        displayPath: this.state.displayPath,
+      })
+      if (choice !== 'save-as') {
+        return 'canceled'
       }
+      outcome = await this.runSaveAsCore(markdown)
     }
 
-    const outcome = await this.runSaveCore()
     switch (outcome.kind) {
       case 'saved':
+      case 'completed':
+      case 'saved-current':
         return 'proceed'
-      case 'needs-save-as':
-      case 'busy':
-      case 'conflict':
-      case 'invalid-session':
-      case 'read-failed':
-      case 'write-failed':
-      case 'editor-unavailable':
-        return 'canceled'
       case 'recovery-error':
         return 'recovery-error'
+      case 'canceled':
+      case 'already-open':
+      case 'busy':
+      case 'superseded':
+      case 'invalid-session':
+      case 'needs-save-as':
+      case 'editor-unavailable':
+        return 'canceled'
     }
   }
 
@@ -569,6 +639,14 @@ export class DocumentLifecycleController {
     } catch (error) {
       if (isOpenDocumentError(error)) {
         if (error.kind === 'read-failed') {
+          // Recoverable read failure: show the compact read-error dialog
+          // while the identity wrapper still owns the lane and keeps the
+          // editor readonly. OK dismisses and the wrapper restores the old
+          // document with focus (DESIGN_HANDOFF §23.4).
+          await this.presentLifecycleError({
+            kind: 'read-error',
+            displayPath: this.state.displayPath,
+          })
           return { kind: 'read-failed', message: error.message }
         }
         if (error.kind === 'superseded') {

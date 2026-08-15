@@ -335,11 +335,11 @@
   cursor: pointer;
 }
 
-/* ---------- Dirty guard dialog (R4E4A) ---------- */
-/* One compact Alizarin-owned lifecycle dialog (DESIGN_HANDOFF §23). The
-   backdrop is a slight dim only; the background document stays recognizable.
-   The backdrop is inert - only the explicit buttons or Escape cancel. */
-.dirty-guard-backdrop {
+/* ---------- Lifecycle dialog (R4E4A dirty guard + R4E4C error surfaces) ---- */
+/* One compact Alizarin-owned lifecycle dialog language (DESIGN_HANDOFF §23).
+   The backdrop is a slight dim only; the background document stays
+   recognizable. The backdrop is inert - only explicit buttons or Escape act. */
+.lifecycle-backdrop {
   position: fixed;
   inset: 0;
   z-index: 60;
@@ -347,7 +347,7 @@
   place-items: center;
   background: color-mix(in srgb, var(--ink) 16%, transparent);
 }
-.dirty-guard-dialog {
+.lifecycle-dialog {
   width: 320px;
   max-width: calc(100vw - 48px);
   padding: 18px 18px 16px;
@@ -356,14 +356,14 @@
   background: var(--paper);
   box-shadow: 0 16px 44px rgba(0, 0, 0, 0.16);
 }
-.dirty-guard-title {
+.lifecycle-title {
   margin: 0 0 4px;
   font-size: 12px;
   font-weight: 620;
   letter-spacing: 0.002em;
   color: var(--ink);
 }
-.dirty-guard-doc-name {
+.lifecycle-doc-name {
   margin: 0 0 6px;
   font-size: 10px;
   color: var(--muted);
@@ -371,18 +371,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.dirty-guard-body {
+.lifecycle-body {
   margin: 0 0 16px;
   font-size: 10.5px;
   line-height: 1.55;
   color: var(--muted);
 }
-.dirty-guard-actions {
+.lifecycle-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
 }
-.dirty-guard-action {
+.lifecycle-action {
   height: 28px;
   padding: 0 12px;
   border: 1px solid var(--hairline-strong);
@@ -396,37 +396,79 @@
     border-color 0.13s ease,
     color 0.13s ease;
 }
-.dirty-guard-action:hover {
+.lifecycle-action:hover {
   background: var(--paper-soft);
 }
-.dirty-guard-action:focus-visible {
+.lifecycle-action:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 42%, transparent);
   outline-offset: 1px;
 }
-.dirty-guard-save {
+.lifecycle-primary {
   background: var(--ink);
   border-color: var(--ink);
   color: var(--paper);
   font-weight: 560;
 }
-.dirty-guard-save:hover {
+.lifecycle-primary:hover {
   background: var(--ink-2);
   border-color: var(--ink-2);
 }
 /* Destructive semantics without dramatization: accent text, never a large
    red fill, and never the default action. */
-.dirty-guard-discard {
+.lifecycle-destructive {
   color: var(--accent-strong);
 }
-.dirty-guard-discard:hover {
+.lifecycle-destructive:hover {
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dirty-guard-action {
+  .lifecycle-action {
     transition: none;
   }
+}
+
+/* ---------- Recovery-error banner (R4E4C) ---------- */
+/* Compact, persistent, non-modal fail-closed surface above the document area
+   (DESIGN_HANDOFF §23.5). The editor below stays readonly but selectable. */
+.editor-frame {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.editor-frame > .editor-pane {
+  flex: 1;
+  min-height: 0;
+}
+.recovery-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--hairline-strong);
+  background: var(--paper-raised);
+  color: var(--ink-2);
+  font-size: 10.5px;
+}
+.recovery-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.recovery-banner-title {
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--ink);
+}
+.recovery-banner-body {
+  color: var(--muted);
+  line-height: 1.5;
+}
+.recovery-banner-close {
+  flex: none;
 }
 
 @media (max-width: 930px) {
