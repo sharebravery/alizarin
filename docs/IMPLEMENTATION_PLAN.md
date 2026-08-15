@@ -1,6 +1,6 @@
 # Alizarin — Implementation Plan
 
-Status: **R4 Lifecycle UX Gate**
+Status: **R4 ready for implementation**
 
 ## 1. Progress
 
@@ -11,14 +11,14 @@ Status: **R4 Lifecycle UX Gate**
 - ✅ R3.5A — Prototype v6 UX/design freeze
 - ✅ R3.5B — Milkdown Kit production editor + Alizarin v6 UI
 - ✅ P0 — Pre-R4 platform foundation
-- ▶ R4 Lifecycle UX Gate
-- ⏸ R4 — Document lifecycle + FileSession
+- ✅ R4 Lifecycle UX Gate
+- ▶ R4 — Document lifecycle + FileSession
 - ○ R5 — Markdown fidelity + conflict hardening
 - ○ R6 — Folder/sidebar + multi-window routing
 - ○ R7 — Source Mode + find/replace
 - ○ R8 — Settings/themes/export/OS integration/packaging
 
-R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 is complete with Windows + macOS CI passing. Do not reopen either checkpoint unless a concrete regression is found.
+R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 is complete with Windows + macOS CI. The R4 lifecycle UX is frozen in `DESIGN_HANDOFF.md §23–24`.
 
 ## 2. Execution contract
 
@@ -42,7 +42,9 @@ Rules:
 - Milkdown/ProseMirror/CodeMirror internals stay inside the editor layer;
 - no platform/browser workaround without a real supported-platform reproduction and review;
 - visible UI phases require real-app visual self-check;
-- automation does not substitute for manual native IME/pointer acceptance where WebDriver is not faithful.
+- automation does not substitute for manual native IME/pointer acceptance where WebDriver is not faithful;
+- user-facing lifecycle copy is derived from semantic outcomes, never from raw Rust/OS error strings;
+- do not add an i18n dependency in R4; keep app-owned lifecycle copy behind one renderer-owned message boundary for later localization.
 
 ## 3. Supported v1 platform matrix
 
@@ -65,42 +67,41 @@ Desktop E2E uses WebdriverIO + `@wdio/tauri-service`. Editor-sensitive phases ad
 
 ## 4. P0 — Pre-R4 platform foundation ✅
 
-Completed in PR #13.
-
-Delivered:
+Completed scope:
 
 1. `new_window` is an async Tauri command;
-2. dynamic windows reuse the configured main `WindowConfig` through supported Tauri configuration APIs;
-3. `wdio.conf.ts` selects `alizarin.exe` on Windows and `alizarin` on macOS;
-4. legacy Electron `-webkit-app-region` CSS is removed; Tauri drag regions remain authoritative;
-5. Rust MSRV is aligned to the current required baseline;
+2. dynamic windows reuse the configured main `WindowConfig` instead of restating macOS-only builder options;
+3. WDIO selects `alizarin.exe` on Windows and `alizarin` on macOS;
+4. legacy Electron `-webkit-app-region` CSS was removed; Tauri drag regions remain;
+5. Rust MSRV was aligned with the current Tauri/plugin baseline;
 6. macOS minimum system version is 14.0;
-7. Windows + macOS CI baseline exists and passes;
-8. the cross-platform canonical-path test no longer depends on Unix `..` resolution semantics.
+7. Windows + macOS CI baseline exists;
+8. the platform-dependent R3 canonical-path test exposed by Windows CI was corrected without changing production canonicalization behavior.
 
-P0 gate passed:
+P0 gate passed on both `windows-latest` and `macos-latest`.
 
-> Windows and macOS both compile/test through the normal project pipeline; window creation uses supported cross-platform Tauri configuration; E2E binary selection is platform-correct; production code contains no archived Electron drag-region compatibility.
+## 5. R4 Lifecycle UX Gate ✅
 
-## 5. R4 Lifecycle UX Gate ▶
+The minimal lifecycle UX is frozen in `DESIGN_HANDOFF.md §23–24`.
 
-R4 adds user-visible lifecycle states, so execution must not invent their UX.
+Binding decisions:
 
-Before R4 code starts, design/review must freeze at least:
+- dirty guard uses one compact Alizarin dialog: Save / Discard / Cancel;
+- Save is the default safe action; Escape cancels; Discard is never implicitly activated;
+- Discard authorizes only the pending transition and does not immediately clear dirty state;
+- save conflict offers Save As… / Keep Editing and no force-overwrite path in R4;
+- read/write errors preserve the current safe document state and use concise actionable dialogs;
+- `recovery-error` is fail-closed/read-only with a persistent recovery surface and Close Window action; visible content remains selectable/copyable;
+- guarded Close reuses the same dirty guard;
+- titlebar status stays minimal: dirty dot, transient Saving…, compact conflict/error indicator;
+- lifecycle/native-dialog focus order is explicit and must not be implemented with remount/timer/DOM hacks;
+- semantic outcome codes are separated from user-facing copy so later internationalization does not change lifecycle/Rust APIs.
 
-- dirty Save / Discard / Cancel prompt;
-- save conflict presentation and actions;
-- save/read error presentation;
-- `recovery-error` fail-closed presentation;
-- document title + dirty/saving indication;
-- guarded Close flow;
-- focus restoration after native dialogs and blocking lifecycle UI.
+This gate does not reopen the v6 editor surface.
 
-This gate refines lifecycle UI only; it does not reopen the approved v6 editor surface.
+## 6. R4 — Document lifecycle + FileSession ▶
 
-## 6. R4 — Document lifecycle + FileSession ⏸
-
-R4 begins only after the R4 Lifecycle UX Gate passes.
+R4 is now unblocked.
 
 Scope:
 
@@ -113,7 +114,8 @@ Scope:
 - New;
 - dirty guard;
 - guarded Close;
-- fail-closed recovery.
+- fail-closed recovery;
+- minimal lifecycle UI exactly as frozen in `DESIGN_HANDOFF.md`.
 
 R4 state is minimal:
 
@@ -133,6 +135,16 @@ struct WindowState {
 `FolderContext` is R6. `PreferencesState` is R8.
 
 Binding algorithms remain in `DOCUMENT_LIFECYCLE.md` and `FILE_SAFETY.md`.
+
+R4 must not add:
+
+- folder/sidebar behavior;
+- preferences/themes beyond existing Pure;
+- Source Mode;
+- force-overwrite conflict UI;
+- Reload-from-disk conflict resolution;
+- WebKit-specific workarounds without a reproduced platform defect;
+- an i18n framework or language selector.
 
 ## 7. R5 — Markdown fidelity + conflict hardening
 
@@ -172,7 +184,8 @@ Gate: no supported fixture silently loses semantic content and no detected mater
 - OS-open routing;
 - single-instance behavior;
 - multi-window guarded app quit;
-- packaging/release checks.
+- packaging/release checks;
+- localization infrastructure/language settings may land here if separately scoped; exact supported language list is not frozen by R4.
 
 ## 11. Test stack
 
