@@ -292,6 +292,61 @@ A WebKit/Chromium workaround requires:
 
 Window chrome may differ by platform. Windows should prefer normal native decorated-window behavior; macOS may use overlay titlebar treatment. Cross-platform equivalence means document behavior and product flow, not pixel-identical OS chrome.
 
+### 10.1 Native platform integration principle
+
+Binding product/architecture rule:
+
+> **Core behavior consistent; system experience native.**
+>
+> Native where it matters, identical where it matters.
+
+The following stay shared across Windows and macOS:
+
+- Markdown/editor semantics;
+- document lifecycle and file-safety invariants;
+- command meanings (`new`, `open`, `save`, `save-as`, `close`, `find`, etc.);
+- Alizarin visual language inside the application surface;
+- typed renderer↔Rust contracts;
+- localization/message semantics.
+
+The following may intentionally differ by platform behind the platform boundary:
+
+- native window chrome and titlebar geometry;
+- native application/menu-bar presentation;
+- platform accelerator display and conventions (`Cmd` vs `Ctrl`);
+- native Open/Save dialogs;
+- Finder vs Explorer integration;
+- OS file association/open routing;
+- window/task/application lifecycle details.
+
+Platform integration must be systematic, not ad hoc:
+
+```text
+shared product command
+        ↓
+`src/platform/` semantic adapter
+        ↓
+Tauri/Rust privileged integration
+        ↓
+macOS or Windows native behavior
+```
+
+Rules:
+
+- feature components call semantic actions, not platform-specific APIs directly;
+- do not duplicate lifecycle/file-safety algorithms per OS;
+- platform-specific labels/accelerators are presentation, not business-state branches;
+- native dialogs and OS-open/file-association flows must route back through the same approved document lifecycle;
+- native file-manager reveal/open behavior must use stable OS/Tauri APIs, not shell-string hacks;
+- do not create custom Windows window controls merely to imitate macOS, or custom macOS controls merely to imitate Windows;
+- new platform dependencies require a concrete approved integration requirement.
+
+Phase allocation:
+
+- R4 keeps platform work limited to document lifecycle/native dialogs/guarded window behavior required for correctness;
+- R6 may add file-navigation-adjacent native entry points only when they reuse the same Open lifecycle, such as approved Markdown file drop;
+- R8 is the main native-integration phase: native menus, file associations, OS-open routing, single-instance/app-wide quit, window-state persistence, Finder/Explorer reveal and final platform polish.
+
 ## 11. Compatibility and QA gate
 
 Testing layers:
@@ -346,9 +401,9 @@ These are platform-foundation changes, not R4 lifecycle implementation.
 
 - **R4 — Document lifecycle:** FileSession, Save/Open/Save As/New/dirty guard/guarded close. No folder/preferences prebuild.
 - **R5 — Markdown fidelity/conflict hardening:** realistic fixtures, unsupported-loss classification, external-change hardening.
-- **R6 — Folder/sidebar:** adds `FolderContext`; sidebar switching reuses Open lifecycle.
+- **R6 — Folder/sidebar:** adds `FolderContext`; sidebar switching and any approved file-drop entry reuse Open lifecycle.
 - **R7 — Source Mode/find-replace:** CodeMirror behind the same editor boundary; same Rust file identity.
-- **R8 — Settings/themes/export/OS integration:** adds preferences authority, Paper/Dark/Pompon, export, file association, OS-open, single-instance and app-wide quit.
+- **R8 — Settings/themes/export/OS integration:** adds preferences authority, Paper/Dark/Pompon, export, native menus, file association, OS-open, single-instance, window-state persistence, Finder/Explorer reveal, app-wide quit and platform polish.
 
 ## 14. Read order
 
