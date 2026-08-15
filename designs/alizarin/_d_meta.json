@@ -1,15 +1,24 @@
 {
   "project": "Alizarin",
-  "status": "approved",
+  "status": "r3.5a-approved",
   "designSystems": [],
-  "recommendedDirection": "The document remains the application. One quiet pompon chrysanthemum identifies Alizarin.",
+  "recommendedDirection": "Open, caret ready, write. The document remains the application; editor chrome appears only in context.",
   "assets": [
+    {
+      "name": "Editor Prototype",
+      "path": "Alizarin Prototype v6.html",
+      "type": "interactive-prototype",
+      "version": 6,
+      "status": "approved-current",
+      "note": "R3.5A approved quiet-writing interaction reference. Prototype-only review controls are not product UI and must not be copied into production."
+    },
     {
       "name": "Editor Prototype",
       "path": "Alizarin Prototype v5.html",
       "type": "interactive-prototype",
       "version": 5,
-      "status": "approved"
+      "status": "superseded",
+      "note": "Historical shell/theme reference only. Editor controls and interactions are superseded by Prototype v6."
     },
     {
       "name": "Editor Prototype",
@@ -56,9 +65,15 @@
     {
       "name": "Functional Scope",
       "path": "functional-scope.md",
-      "type": "product-spec",
-      "version": 3,
-      "status": "approved"
+      "type": "product-design-scope",
+      "version": 4,
+      "status": "approved",
+      "note": "Subordinate to docs/PRD.md for product-scope decisions."
     }
-  ]
+  ],
+  "nextDesignGate": {
+    "phase": "R3.5B",
+    "deliverable": "Milkdown Kit production editor matching Prototype v6",
+    "status": "implementation-ready"
+  }
 }

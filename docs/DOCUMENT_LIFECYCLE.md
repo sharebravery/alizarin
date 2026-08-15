@@ -48,9 +48,9 @@ Rules:
 - `replaceMarkdown()` is programmatic and must not emit user-edit signals;
 - `replaceMarkdown()` for identity replacement flushes editor state/history so undo cannot cross document identities;
 - `setEditable(false)` must actually block editing, not just change presentation;
-- Crepe/Milkdown/ProseMirror/CodeMirror internals stay inside the editor adapter/construction layer.
+- Milkdown/ProseMirror/CodeMirror internals stay inside the editor adapter/construction layer.
 
-The current Crepe implementation uses supported Milkdown/Crepe APIs (`getMarkdown`, `replaceAll(..., true)`, readonly behavior). Alizarin adds the explicit `EditorReadResult` wrapper because file safety requires adapter unavailability to fail closed.
+R3.5 WYSIWYG uses a `MilkdownDocumentPort` implemented with supported Milkdown Kit APIs. The lifecycle contract does not depend on React component structure, Milkdown plugins/components, or any visual editor UI. R7 later adds a CodeMirror-backed implementation for Source Mode behind the same application boundary.
 
 ## 3. Renderer lifecycle state
 
@@ -407,14 +407,14 @@ R4 is blocked unless tests cover at least:
 
 ## 14. Framework support
 
-These mechanisms intentionally use first-party/current APIs:
+These mechanisms use first-party/current APIs:
 
-- Tauri commands and injected invoking `WebviewWindow`: https://v2.tauri.app/develop/calling-rust/
-- Tauri managed state: https://v2.tauri.app/develop/state-management/
-- Tauri window close/destroy semantics: https://docs.rs/tauri/latest/tauri/webview/struct.WebviewWindow.html
-- Tauri `WindowEvent::CloseRequested` / `Destroyed`: https://docs.rs/tauri/latest/tauri/enum.WindowEvent.html
-- Tauri native dialog plugin: https://v2.tauri.app/plugin/dialog/
-- Milkdown React recipe: https://milkdown.dev/docs/recipes/react
-- Milkdown `getMarkdown` / `replaceAll`: https://milkdown.dev/docs/api/utils
+- Tauri commands and invoking `WebviewWindow`;
+- Tauri managed state;
+- Tauri window close/destroy events;
+- official Tauri dialog plugin;
+- `@milkdown/react` integration;
+- `@milkdown/kit` Core/presets/plugins/components;
+- Milkdown `getMarkdown` / `replaceAll` utilities.
 
-Framework APIs provide the primitives; the two-lane lifecycle, Rust identity authority, pending-op model, and fail-closed recovery are Alizarin's application-level safety design.
+Framework APIs provide the primitives. The two-lane lifecycle, Rust identity authority, pending-op model, and fail-closed recovery are Alizarin's application-level safety design.

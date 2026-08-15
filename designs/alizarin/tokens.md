@@ -1,6 +1,8 @@
 # Alizarin Design Tokens — v5
 
-Status: **approved**. Default theme remains **Pure**.
+Status: **approved visual-token baseline during R3.5A**. Default theme remains **Pure**.
+
+These tokens govern brand, color, typography, shell geometry, and restrained state styling. They do **not** make the v5 editor controls/interactions authoritative; `docs/DESIGN_HANDOFF.md` owns current editor UX until Prototype v6 is accepted.
 
 ## Brand signature — pompon chrysanthemum
 
@@ -16,16 +18,16 @@ Alizarin uses one fixed abstract pompon-chrysanthemum geometry as the product ma
 ## Pure — default
 
 | Token | Value | Use |
-|---|---|---|
+|---|---:|---|
 | `paper` | `#FFFFFF` | Main editor surface. Never tint the default canvas. |
-| `paper-raised` | `#FBFBFC` | Sidebar and restrained secondary surfaces. |
+| `paper-raised` | `#FBFBFC` | Sidebar and restrained contextual surfaces. |
 | `paper-soft` | `#F6F6F7` | Hover, code and subtle controls. |
 | `ink` | `#1D1D1F` | Headings / strongest text. |
 | `ink-2` | `#323235` | Body text. |
 | `muted` | `#727277` | Secondary UI. |
 | `faint` | `#A6A6AC` | Tertiary UI. |
-| `accent` | `#E32636` | Caret, active rule, current file, links, small focus marks. |
-| `accent-strong` | `#C9182A` | Hover / stronger state. |
+| `accent` | `#E32636` | Caret, current file/outline state, links, small focus marks. |
+| `accent-strong` | `#C9182A` | Hover / stronger active state. |
 | `accent-soft` | `rgba(227,38,54,.075)` | Very light active tint. |
 | `floral` | `rgba(29,29,31,.055)` | Shared floral watermark. |
 
@@ -71,7 +73,7 @@ Yellow is limited to caret, small active rules, links, task accents, selection/a
 - Sidebar: `232px`
 - Sidebar default: **collapsed**
 - Editor text max width: `760px`
-- Editor focus gutter: `42px`
+- Editor side breathing room/reference gutter: about `42px`
 - Permanent bottom status bar: **none**
 - Body: `16px / 1.78`
 - H1: `35px / 1.15`
@@ -82,13 +84,16 @@ Yellow is limited to caret, small active rules, links, task accents, selection/a
 
 The active theme accent is a state signal, not persistent decoration.
 
-1. No continuous accent rule in the default writing surface.
-2. Current writing region may show a short `2px × ~46px` vertical segment.
-3. Current file uses a short `2px` left rule.
-4. Current outline item uses a tiny horizontal rule.
-5. Caret uses the theme accent.
-6. Links may use a 1px accent underline.
-7. Never use large accent fills in the core editor.
+1. No continuous accent rule or current-block marker in the default writing surface.
+2. Current file may use a short `2px` left rule.
+3. Current outline item may use a tiny restrained rule/mark.
+4. Caret uses the theme accent.
+5. Links may use a restrained accent underline/state.
+6. Selection may use a very light accent tint.
+7. Contextual controls may use tiny active/focus marks only while relevant.
+8. Never use large accent fills in the core editor.
+
+At rest, ordinary paragraph hover/caret movement must not reveal decorative editor controls or block chrome.
 
 ## Chrome
 
@@ -96,3 +101,6 @@ The active theme accent is a state signal, not persistent decoration.
 - Source Mode and Settings live in the overflow menu / keyboard shortcuts.
 - Save success is not permanently displayed; `Saving…` or failure may appear transiently.
 - Word count is off by default and belongs to Settings/preferences rather than permanent chrome.
+- No permanent formatting toolbar, block handle, insertion `+`, or baseline slash-command palette.
+
+After Prototype v6 is accepted, reconcile these tokens once more if actual editor-state review requires small geometry/state adjustments.

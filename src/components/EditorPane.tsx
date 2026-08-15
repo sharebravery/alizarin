@@ -4,16 +4,16 @@ import { createEditor, type DocumentPort } from '@/editor'
 import '@/editor/styles'
 
 /**
- * The R2 WYSIWYG editor surface.
+ * The R3.5B WYSIWYG editor surface.
  *
- * Mounts one Crepe instance per window through the centralized `createEditor`
- * factory (ARCHITECTURE.md §1). `@milkdown/react`'s `useEditor` owns the Crepe
- * lifecycle: it calls `.create()` after the factory returns and `.destroy()` on
- * unmount. The `DocumentPort` is only surfaced after Milkdown reports the editor
- * mounted (`onReady` inside the factory), so the lifecycle layer can never act
- * on an un-created editor. React StrictMode double-mounts create -> destroy ->
- * create; each mount delivers its own ready port and the prior port is
- * destroyed with its editor, so no stale port leaks.
+ * Mounts one Milkdown Kit editor per window through the centralized
+ * `createEditor` factory (ARCHITECTURE.md §7). `@milkdown/react`'s `useEditor`
+ * owns the editor lifecycle: it calls `.create()` after the factory returns and
+ * `.destroy()` on unmount. The `DocumentPort` is only surfaced after Milkdown
+ * reports the editor mounted (`onReady` inside the factory), so the lifecycle
+ * layer can never act on an un-created editor. React StrictMode double-mounts
+ * create -> destroy -> create; each mount delivers its own ready port and the
+ * prior port is destroyed with its editor, so no stale port leaks.
  *
  * The port is surfaced through `onDocumentPort` (for the R4 lifecycle
  * controller) and, in the E2E build only, through `window.__alizarinEditor` so
@@ -29,7 +29,7 @@ export function EditorPane({
       <div className="editor-scroll">
         <div className="page alizarin-editor" data-testid="editor-root">
           <MilkdownProvider>
-            <CrepeMount onDocumentPort={onDocumentPort} />
+            <EditorMount onDocumentPort={onDocumentPort} />
           </MilkdownProvider>
         </div>
       </div>
@@ -37,7 +37,7 @@ export function EditorPane({
   )
 }
 
-function CrepeMount({
+function EditorMount({
   onDocumentPort,
 }: {
   onDocumentPort?: (port: DocumentPort) => void
@@ -67,10 +67,10 @@ function CrepeMount({
       },
     })
 
-    // The integration calls `crepe.destroy()` on unmount; the adapter's destroy
+    // The integration calls `editor.destroy()` on unmount; the adapter's destroy
     // (which drops its subscribers and fails all further operations explicitly)
     // is wired to that inside `createEditor`.
-    return handle.crepe
+    return handle.editor
   }, [])
 
   return <Milkdown />

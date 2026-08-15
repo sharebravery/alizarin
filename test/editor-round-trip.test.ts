@@ -1,16 +1,16 @@
 // @vitest-environment jsdom
 //
-// R2.6 semantic round-trip smoke corpus (IMPLEMENTATION_PLAN.md R2.6).
+// Semantic round-trip smoke corpus (IMPLEMENTATION_PLAN.md §4.5).
 //
 // Each fixture exercises the real production path:
 //
-//   Markdown -> Crepe/Milkdown replaceMarkdown -> DocumentPort.getMarkdown()
+//   Markdown -> Milkdown Kit replaceMarkdown -> DocumentPort.getMarkdown()
 //            -> semantic-equivalence assertion
 //
-// R2 does NOT require byte-for-byte preservation (that is R5). Milkdown performs
-// only meaning-preserving canonicalizations here (bullet marker `-` -> `*`, table
-// separator `---` -> `-`, horizontal rule `---` -> `***`, trailing newline). So
-// equivalence is asserted two ways:
+// R3.5B does NOT require byte-for-byte preservation (that is R5). Milkdown
+// performs only meaning-preserving canonicalizations here (bullet marker `-` ->
+// `*`, table separator `---` -> `-`, horizontal rule `---` -> `***`, trailing
+// newline). So equivalence is asserted two ways:
 //
 // 1. Stability: feeding the serialized output back through the editor yields the
 //    same output (the canonical form is a fixed point) -> no information drifts
@@ -21,20 +21,30 @@
 // Frontmatter / raw HTML / BOM / CRLF fidelity classification is explicitly R5.
 
 import { describe, it, expect } from 'vitest'
-import { createEditor, type DocumentPort } from '../src/editor'
+import { createEditor, type DocumentPort, type EditorReadResult } from '../src/editor'
 
-async function boot(): Promise<{ crepe: Awaited<ReturnType<typeof createEditor>>['crepe']; port: DocumentPort }> {
+async function boot(): Promise<{
+  editor: Awaited<ReturnType<typeof createEditor>>['editor']
+  port: DocumentPort
+}> {
   const root = document.createElement('div')
   document.body.appendChild(root)
   let port: DocumentPort | null = null
-  const { crepe } = createEditor(root, {
+  const { editor } = createEditor(root, {
     onReady: (p) => {
       port = p
     },
   })
-  await crepe.create()
+  await editor.create()
   if (!port) throw new Error('onReady did not fire during create()')
-  return { crepe, port }
+  return { editor, port }
+}
+
+/** Read markdown through the port, asserting the read succeeds. */
+function md(port: DocumentPort): string {
+  const result = port.getMarkdown()
+  expect(result, 'getMarkdown must succeed').toMatchObject({ ok: true })
+  return (result as Extract<EditorReadResult, { ok: true }>).markdown
 }
 
 interface Fixture {
@@ -138,9 +148,9 @@ const FIXTURES: Fixture[] = [
   },
 ]
 
-describe('R2 semantic round-trip smoke corpus', () => {
-  it('covers all approved R2 constructs and stays semantically equivalent', async () => {
-    const { crepe, port } = await boot()
+describe('semantic round-trip smoke corpus', () => {
+  it('covers all approved constructs and stays semantically equivalent', async () => {
+    const { editor, port } = await boot()
 
     for (const fixture of FIXTURES) {
       const result = port.replaceMarkdown(fixture.markdown)
@@ -148,15 +158,15 @@ describe('R2 semantic round-trip smoke corpus', () => {
         ok: true,
       })
 
-      const out1 = port.getMarkdown()
+      const out1 = md(port)
       fixture.expect(out1)
 
       // Stability: re-feeding the serialized output is a fixed point.
       port.replaceMarkdown(out1)
-      const out2 = port.getMarkdown()
+      const out2 = md(port)
       expect(out2, `${fixture.name}: round-trip must be stable`).toBe(out1)
     }
 
-    await crepe.destroy()
+    await editor.destroy()
   })
 })

@@ -16,7 +16,6 @@
     "test:e2e": "tauri build --debug --no-bundle --features e2e --config src-tauri/tauri.e2e.conf.json && wdio run ./wdio.conf.ts"
   },
   "dependencies": {
-    "@milkdown/crepe": "7.22.1",
     "@milkdown/kit": "7.22.1",
     "@milkdown/react": "7.22.1",
     "@tauri-apps/api": "^2",

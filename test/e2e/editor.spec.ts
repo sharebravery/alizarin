@@ -1,6 +1,6 @@
 // R2.7 WebdriverIO Tauri editor E2E (IMPLEMENTATION_PLAN.md R2.7).
 //
-// Drives the real Crepe editor inside the running Tauri app and verifies the
+// Drives the real Milkdown Kit editor inside the running Tauri app and verifies the
 // desktop-editor baseline: load + focus, typing, paste (markdown), undo/redo,
 // the selection toolbar, programmatic replacement, and per-window
 // content/history independence.
@@ -24,7 +24,7 @@ import { withExecuteOptions } from '@wdio/tauri-service'
 
 const EDITOR_SEL = '.milkdown [contenteditable]'
 
-/** Switch to a window and wait for its Crepe contentEditable to mount. */
+/** Switch to a window and wait for its Milkdown Kit contentEditable to mount. */
 async function waitForEditor(label = 'main'): Promise<WebdriverIO.Element> {
   await browser.tauri.switchWindow(label)
   const ed = await $(EDITOR_SEL)
@@ -40,12 +40,31 @@ async function focusEditor(label = 'main'): Promise<WebdriverIO.Element> {
 
 /** Read the live document Markdown of a window (no switch needed). */
 async function getMarkdown(label = 'main'): Promise<string> {
-  return browser.tauri.execute(
+  const result = await browser.tauri.execute(
     (_tauri: unknown) =>
       (window as unknown as {
-        __alizarinEditor?: { getDocumentPort: () => { getMarkdown: () => string } | null }
-      }).__alizarinEditor?.getDocumentPort()?.getMarkdown() ?? '',
+        __alizarinEditor?: {
+          getDocumentPort: () => {
+            getMarkdown: () =>
+              | { ok: true; markdown: string }
+              | { ok: false; message: string }
+              | null
+          } | null
+        }
+      }).__alizarinEditor?.getDocumentPort()?.getMarkdown() ?? null,
     withExecuteOptions({ windowLabel: label }),
+  )
+  // R3.5B: the port returns an explicit EditorReadResult. An unavailable or
+  // failed read must fail the test loudly - it must never masquerade as an
+  // empty document.
+  if (result && typeof result === 'object' && 'ok' in result) {
+    if (result.ok === true && typeof result.markdown === 'string') {
+      return result.markdown
+    }
+    throw new Error(`editor read failed: ${JSON.stringify(result)}`)
+  }
+  throw new Error(
+    `editor unavailable: expected { ok: true, markdown }, got ${JSON.stringify(result)}`,
   )
 }
 
@@ -142,6 +161,58 @@ async function isEditable(label = 'main'): Promise<boolean> {
   )
 }
 
+/** Collapse the native selection back to a caret (what ArrowRight/clicking
+ *  does); ProseMirror's DOM observer syncs it into a real state change. */
+async function collapseSelection(label = 'main'): Promise<void> {
+  await browser.tauri.execute(
+    (_tauri: unknown) => {
+      const el = document.querySelector('.milkdown [contenteditable]') as HTMLElement | null
+      if (!el) return
+      el.focus()
+      const selection = window.getSelection()
+      if (!selection) return
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      range.collapse(false)
+      selection.removeAllRanges()
+      selection.addRange(range)
+    },
+    withExecuteOptions({ windowLabel: label }),
+  )
+}
+
+/** Dispatch a synthetic keydown/keyup pair inside the editor (for keys
+ *  Milkdown handles through its keymap, e.g. Escape). */
+async function keydown(
+  label: string,
+  key: string,
+  code: string,
+  keyCode: number,
+): Promise<void> {
+  await browser.tauri.execute(
+    (_tauri: unknown, args: { key: string; code: string; keyCode: number }) => {
+      const el = document.querySelector('.milkdown [contenteditable]') as HTMLElement | null
+      if (!el) return
+      el.focus()
+      el.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: args.key,
+          code: args.code,
+          keyCode: args.keyCode,
+          which: args.keyCode,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      el.dispatchEvent(
+        new KeyboardEvent('keyup', { key: args.key, code: args.code, bubbles: true }),
+      )
+    },
+    withExecuteOptions({ windowLabel: label }),
+    { key, code, keyCode },
+  )
+}
+
 describe('Alizarin R2 editor', () => {
   // Label of the second window created by the two-window test (Rust allocates
   // monotonic labels, so it is NOT always `editor-1` - windows.spec.ts runs
@@ -153,9 +224,9 @@ describe('Alizarin R2 editor', () => {
     await replaceMarkdown('main', '')
   })
 
-  it('loads the Crepe editor and receives focus', async () => {
+  it('loads the Milkdown Kit editor and receives focus', async () => {
     const ed = await focusEditor('main')
-    assert.ok(await ed.isExisting(), 'Crepe .milkdown surface must mount')
+    assert.ok(await ed.isExisting(), 'Milkdown Kit .milkdown surface must mount')
     assert.equal(await isEditable('main'), true, 'editor surface must be editable')
   })
 
@@ -188,14 +259,202 @@ describe('Alizarin R2 editor', () => {
     assert.ok(md.includes('undoable text'), `redo must restore the typed text, got: ${md}`)
   })
 
-  it('shows the selection toolbar on a text selection', async () => {
-    await replaceMarkdown('main', 'selectable word')
+  it('stays quiet at rest: placeholder + caret only, no contextual chrome', async () => {
+    await replaceMarkdown('main', '')
     await focusEditor('main')
-    // Select all -> a non-empty text selection -> the Crepe toolbar appears.
+
+    // Empty-document placeholder hint is the only visible editor chrome.
+    const placeholder = await $('.alizarin-placeholder')
+    await placeholder.waitForExist({ timeout: 5000 })
+
+    // Focus is represented by the accent caret alone - no focus outline
+    // around the writing surface.
+    const surface = (await browser.tauri.execute(
+      (_tauri: unknown) => {
+        const el = document.querySelector('.milkdown [contenteditable]') as HTMLElement | null
+        if (!el) return null
+        const style = getComputedStyle(el)
+        return {
+          caretColor: style.caretColor,
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+        }
+      },
+      withExecuteOptions({ windowLabel: 'main' }),
+    )) as { caretColor: string; outlineStyle: string; outlineWidth: string } | null
+    assert.ok(surface, 'editor surface must be mounted')
+    assert.match(
+      surface.caretColor,
+      /227,\s*38,\s*54/,
+      `caret must be the Alizarin accent, got ${surface.caretColor}`,
+    )
+    // outline-style is the real "no ring" signal (WKWebView reports a phantom
+    // width even for outline-style: none).
+    assert.equal(surface.outlineStyle, 'none', 'no editor focus outline')
+
+    // The floating contextual surfaces exist in the DOM but are genuinely
+    // invisible at rest (data-show=false -> display:none).
+    for (const sel of ['.milkdown-toolbar', '.milkdown-link-edit', '.milkdown-link-preview']) {
+      assert.equal(await $(sel).isDisplayed(), false, `${sel} must not be displayed at rest`)
+    }
+
+    // Block-handle / slash / persistent `+` chrome must not exist at all.
+    for (const sel of [
+      '.milkdown-block-handle',
+      '[data-milkdown-block-handle]',
+      '[data-milkdown-slash-menu]',
+      '.milkdown-slash-menu',
+    ]) {
+      assert.equal((await $$(sel)).length, 0, `${sel} must not exist at rest`)
+    }
+  })
+
+  it('shows the selection toolbar only for a real text selection', async () => {
+    await replaceMarkdown('main', 'selectable words')
+    await focusEditor('main')
+    const toolbar = await $('.milkdown-toolbar')
+    assert.equal(await toolbar.isDisplayed(), false, 'no toolbar for a collapsed caret')
+
+    // A real text selection -> the toolbar becomes visible.
+    await browser.keys([Key.Ctrl, 'a'])
+    await toolbar.waitForDisplayed({ timeout: 5000 })
+
+    // Collapsing the selection hides it again.
+    await collapseSelection('main')
+    await toolbar.waitForDisplayed({ timeout: 5000, reverse: true })
+
+    // Re-select -> visible; Escape dismisses it (DESIGN_HANDOFF §10).
+    await browser.keys([Key.Ctrl, 'a'])
+    await toolbar.waitForDisplayed({ timeout: 5000 })
+    await keydown('main', 'Escape', 'Escape', 27)
+    await toolbar.waitForDisplayed({ timeout: 5000, reverse: true })
+  })
+
+  it('hides the selection toolbar on focus loss', async () => {
+    await replaceMarkdown('main', 'selectable words')
+    await focusEditor('main')
     await browser.keys([Key.Ctrl, 'a'])
     const toolbar = await $('.milkdown-toolbar')
-    await toolbar.waitForExist({ timeout: 5000 })
-    assert.ok(await toolbar.isExisting(), 'selection toolbar must appear for a selection')
+    await toolbar.waitForDisplayed({ timeout: 5000 })
+
+    // Clicking outside the editor moves focus away -> the toolbar hides with
+    // no further state change.
+    const toggle = await $('[aria-label="Toggle sidebar"]')
+    await toggle.click()
+    await toolbar.waitForDisplayed({ timeout: 5000, reverse: true })
+
+    // Refocus the editor so later tests start from a clean focused state.
+    await focusEditor('main')
+  })
+
+  it('shows the link edit popover only in link context', async () => {
+    await replaceMarkdown('main', 'selectable words')
+    await focusEditor('main')
+    const linkEdit = await $('.milkdown-link-edit')
+    const linkPreview = await $('.milkdown-link-preview')
+    assert.equal(await linkEdit.isDisplayed(), false, 'no link popover at rest')
+    assert.equal(await linkPreview.isDisplayed(), false, 'no link preview at rest')
+
+    // Select text and trigger the toolbar's Link action -> the contextual URL
+    // popover appears. The action is driven with a real pointerdown dispatched
+    // in-page: WKWebView WebDriver element clicks do not hit the floating
+    // toolbar (they fall through to the editor and clear the selection).
+    await browser.keys([Key.Ctrl, 'a'])
+    const toolbar = await $('.milkdown-toolbar')
+    await toolbar.waitForDisplayed({ timeout: 5000 })
+    await browser.tauri.execute(
+      (_tauri: unknown) => {
+        const button = document.querySelector(
+          '.milkdown-toolbar .toolbar-item[data-toolbar-item="link"]',
+        ) as HTMLElement | null
+        button?.dispatchEvent(
+          new MouseEvent('mousedown', { bubbles: true, cancelable: true }),
+        )
+      },
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    await linkEdit.waitForDisplayed({ timeout: 5000 })
+
+    // Confirm the URL -> the link is applied and the popover leaves the
+    // surface again; no preview shows outside link context.
+    await browser.tauri.execute(
+      (_tauri: unknown, url: string) => {
+        const input = document.querySelector('.milkdown-link-edit input') as HTMLInputElement | null
+        if (!input) return
+        input.value = url
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Enter',
+            code: 'Enter',
+            keyCode: 13,
+            which: 13,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+      },
+      withExecuteOptions({ windowLabel: 'main' }),
+      'https://example.com/quiet',
+    )
+
+    await linkEdit.waitForDisplayed({ timeout: 5000, reverse: true })
+    assert.equal(await linkPreview.isDisplayed(), false, 'no link preview outside link context')
+    const out = await getMarkdown('main')
+    assert.ok(
+      out.includes('[selectable words](https://example.com/quiet)'),
+      `link must be applied, got: ${out}`,
+    )
+  })
+
+  it('the blank editor area belongs to the ProseMirror surface (real pointer click)', async () => {
+    // A short document leaves the contenteditable (laid out to cover the
+    // visible writing area) mostly blank below the content.
+    await replaceMarkdown('main', 'short')
+    await browser.pause(300)
+
+    // A real WebDriver pointer action (element clicks synthesize no mouse
+    // events in WKWebView) at a point in the large white area below the
+    // content. This verifies the layout contract structurally: the point lies
+    // inside the ProseMirror bounding rect and the real hit target there is
+    // the ProseMirror contenteditable itself. Caret placement from synthetic
+    // events is intentionally not asserted - real pointer input behavior is
+    // confirmed by real-app acceptance.
+    const blankPoint = await browser.tauri.execute(
+      (_tauri: unknown) => {
+        const ed = document.querySelector('.milkdown [contenteditable]') as HTMLElement | null
+        if (!ed) return null
+        const r = ed.getBoundingClientRect()
+        const x = Math.round(r.left + 100)
+        const y = Math.round(r.bottom - 24)
+        const hit = document.elementFromPoint(x, y)
+        return {
+          x,
+          y,
+          inRect: x >= r.left && x <= r.right && y >= r.top && y <= r.bottom,
+          hitIsProseMirror: hit === ed || ed.contains(hit),
+        }
+      },
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    assert.ok(blankPoint, 'editor surface must be mounted')
+    assert.equal(
+      blankPoint.inRect,
+      true,
+      'the clicked point must lie inside the ProseMirror bounding rect',
+    )
+    assert.equal(
+      blankPoint.hitIsProseMirror,
+      true,
+      'the real hit target must be the ProseMirror contenteditable',
+    )
+    await browser
+      .action('pointer')
+      .move({ x: blankPoint.x, y: blankPoint.y })
+      .down()
+      .up()
+      .perform()
+    await browser.pause(300)
   })
 
   it('applies programmatic replacement through DocumentPort', async () => {

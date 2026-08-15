@@ -3,7 +3,7 @@
 // Verifies the Alizarin shell renders (titlebar + sidebar toggle) and that the
 // renderer -> Rust `smoke` round-trip still resolves. The R1 placeholder used to
 // surface the smoke result inside the editor area; R2 replaces that area with
-// the real Crepe editor, so the smoke round-trip is now verified by invoking the
+// the real editor, so the smoke round-trip is now verified by invoking the
 // command directly through the Tauri execute API (the window-identity proof stays
 // in windows.spec.ts, which already uses execute).
 

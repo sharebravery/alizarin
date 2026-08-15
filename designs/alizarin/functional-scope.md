@@ -1,59 +1,82 @@
-# Alizarin Prototype Functional Scope — v5
+# Alizarin Design Functional Scope — R3.5
 
-The v5 design is a brand/theme refinement of the approved v4 product direction. It does **not** expand product scope.
+Status: **current design-facing scope; `docs/PRD.md` is authoritative for product scope**
 
-## Real core product behavior represented
+This file describes what the current design should represent. It must not add product functionality beyond the approved PRD.
+
+## Core product behavior represented
 
 - WYSIWYG / Live Preview Markdown editing.
-- Markdown `.md` remains the source of truth.
-- Open local files/folders and save back to disk.
-- Source Mode.
+- Markdown `.md` / `.markdown` files remain ordinary source files.
+- New / Open / Save / Save As and dirty/conflict-safe local file lifecycle.
+- Open Folder with a lightweight Files / Outline sidebar.
+- Source Mode as a secondary capability.
 - Chinese IME-safe editing as a release requirement.
-- Selection-triggered formatting toolbar.
-- Optional Files / Outline sidebar.
-- Sidebar is collapsed by default; the app may remember the user's last state.
-- Save/dirty state is transient, not a permanent status-bar element.
+- Selection-triggered formatting toolbar only for meaningful text selection.
+- Contextual link editing.
+- Direct task-list checkbox interaction.
+- Contextual table controls only while a table is active.
+- Sidebar collapsed by default; the app may remember intentional user preference later.
+- Save/dirty feedback is transient, not a permanent status-bar element.
 - Pure / Paper / Dark / Pompon first-party themes.
-- Settings page opened from app menu / `Cmd/Ctrl + ,`.
+- Settings opened from app menu / shortcut, never required before writing.
 
-## Brand system represented
+## Quiet-writing interaction contract
+
+At rest the editor shows essentially:
+
+```text
+page + text + caret
+```
+
+The baseline deliberately excludes:
+
+- permanent formatting toolbar;
+- default block drag handles;
+- persistent block `+` controls;
+- baseline slash-command palette;
+- current-block boxes or hover chrome around ordinary paragraphs;
+- persistent table/link controls outside their active context;
+- startup workspace chooser or editor-mode chooser.
+
+Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace.
+
+## Brand / shell represented
 
 - Primary logo: one simplified pompon chrysanthemum symbol.
 - Shared floral signature: one fixed pompon cluster composition reused across themes.
-- Theme-specific color/opacity is allowed; different flowers or different compositions are not.
-- Sidebar floral mark is decorative only and must remain extremely low contrast.
+- Theme-specific color/opacity is allowed; different flowers/compositions are not.
+- Sidebar floral mark is decorative only and must remain very low contrast.
 - Floral decoration never appears behind the writing column.
+- Minimal titlebar and document-dominant layout.
 
-## Real planned settings shown
+## Initial settings represented
 
 - Theme selection.
 - Editor font size.
-- Optional word count (off by default).
+- Optional word count, off by default.
 - Remember sidebar state.
 
-Future settings categories may include Editor, Files and Shortcuts. Do not implement empty categories merely because the prototype labels exist.
+Do not add empty settings categories solely because a prototype can display them.
 
-## Later real functionality
+## Explicit non-scope for current design
 
-- Full workspace/folder management.
-- File rename/move/drag-drop/conflict handling.
-- Search and Command Palette.
-- Advanced theme customization.
-- Focus/typewriter mode.
-- Frontmatter, Mermaid, Math, lint/broken links.
-- Extension/plugin system.
+Do not design or imply implementation of these without a future approved product decision:
 
-## Prototype-only / not product UI
+- full workspace/project management;
+- general file-manager rename/move/drag-drop workflows;
+- command palette as a baseline requirement;
+- focus/typewriter mode;
+- frontmatter editor UI;
+- Mermaid/Math/lint/broken-link systems;
+- plugin/extension marketplace;
+- AI/chat/collaboration/cloud/account features;
+- database/canvas/backlink/graph concepts.
 
-- The bottom `PROTOTYPE ONLY` scene selector.
-- Browser mock traffic lights.
-- Scene switching implemented through DOM classes.
-- Sample filenames, sample article and placeholder image.
+Some may be reconsidered after the baseline editor is stable, but they are not current planned functionality.
 
-## Deliberately absent from the core window
+## Prototype status
 
-- Permanent bottom status bar.
-- Permanent theme switcher.
-- Permanent Source Mode button.
-- Permanent formatting toolbar.
-- Account, cloud sync, collaboration, AI Chat/Agent, Git GUI, graph/backlinks/database/canvas, marketplace, CMS.
+`Alizarin Prototype v5.html` remains a shell/layout/theme reference during R3.5A. Its editor interactions are superseded by `docs/DESIGN_HANDOFF.md`.
+
+R3.5A will produce Prototype v6. After v6 is accepted, this file must be reconciled once more before R3.5B implementation is considered design-frozen.

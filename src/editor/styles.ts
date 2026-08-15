@@ -2,13 +2,15 @@
  * Editor CSS entry. Imported once by the editor mount so the editor layer owns
  * its styles.
  *
- * - `@milkdown/crepe/theme/common/style.css`: theme-neutral Crepe component
- *   styles (ProseMirror base + block-edit/toolbar/link-tooltip/table/etc.).
- *   These consume `--crepe-*` variables but define none.
- * - `./editor-theme.css`: the Alizarin theme bridge that maps Alizarin semantic
- *   tokens onto `--crepe-*` and adds content typography. No stock Crepe theme
- *   (classic/nord/frame) is imported - those ship hard-coded non-Alizarin colors.
+ * - `@milkdown/kit/prose/view/style/prosemirror.css`: ProseMirror base styles
+ *   (positioning, cursor, selection painting). Theme-neutral.
+ * - `@milkdown/kit/prose/tables/style/tables.css`: prosemirror-tables base
+ *   styles (column resizing, cell selection).
+ * - `./editor-theme.css`: the Alizarin theme bridge + all component styling.
+ *   No Crepe theme or component CSS is imported - every visible editor
+ *   component is styled from Alizarin semantic tokens (DESIGN_HANDOFF §3/§22).
  */
 
-import '@milkdown/crepe/theme/common/style.css'
+import '@milkdown/kit/prose/view/style/prosemirror.css'
+import '@milkdown/kit/prose/tables/style/tables.css'
 import './editor-theme.css'

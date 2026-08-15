@@ -1,145 +1,141 @@
 # Alizarin — Design Handoff
 
-Status: **Approved v5 implementation reference**
+Status: **Approved Prototype v6 implementation reference**
 
-## 1. Binding design sources
+## 1. Product feeling
 
-Implementation must read these files before changing core layout/theme behavior:
+Alizarin is a quiet Markdown writing tool.
 
-1. `designs/alizarin/Alizarin Prototype v5.html`
-2. `designs/alizarin/tokens.md`
-3. `designs/alizarin/functional-scope.md`
-4. `designs/alizarin/_d_meta.json`
-5. `designs/alizarin/brand/Alizarin Brand v1.html`
+The intended first impression is:
 
-`Alizarin Prototype v5.html` is the current approved visual reference. Files under `designs/alizarin/archive/` are historical and must not be used to override v5.
+> open → caret ready → write.
 
-## 2. Visual idea
+The user should not need to understand blocks, workspaces, editor modes, tool palettes, databases, or configuration before writing.
 
-Alizarin's default visual language is:
+Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace.
 
-> Pure white. Dark ink. One precise Alizarin signal.
+## 2. Binding design sources
 
-This is not a warm-paper theme by default and not a generic red-accent SaaS UI.
+Use these sources in this order:
 
-The product should feel like a clean document surface with application chrome receding around it.
+1. `designs/alizarin/Alizarin Prototype v6.html` — approved/current editor interaction reference;
+2. `designs/alizarin/tokens.md` — visual tokens, themes, shell geometry;
+3. `designs/alizarin/functional-scope.md` — design-facing scope, subordinate to `PRD.md`;
+4. `designs/alizarin/brand/Alizarin Brand v1.html` — brand system;
+5. `designs/alizarin/_d_meta.json` — asset status.
 
-## 3. Default theme — Pure
+Prototype v5 is superseded. It must not override v6 editor interaction or component behavior.
 
-Binding initial tokens:
+Prototype v6 is an interaction/design reference, not production DOM architecture. Its bottom review dock, scene switches, mock traffic lights, sample content, and review labels are prototype-only and must not ship.
+
+## 3. Visual idea
+
+Default language:
+
+> Pure white. Dark ink. One precise Alizarin signal. Almost no visible editor chrome at rest.
+
+The document is visually dominant. UI appears because the user entered a relevant context, then disappears when that context ends.
+
+## 4. Default theme — Pure
+
+Binding baseline tokens:
 
 | Token | Value | Purpose |
 |---|---:|---|
 | `paper` | `#FFFFFF` | main editor canvas |
-| `paper-raised` | `#FBFBFC` | restrained secondary surface |
+| `paper-raised` | `#FBFBFC` | restrained contextual surface |
 | `paper-soft` | `#F6F6F7` | hover/code/subtle controls |
 | `ink` | `#1D1D1F` | headings / strongest text |
 | `ink-2` | `#323235` | body text |
 | `muted` | `#727277` | secondary UI |
 | `faint` | `#A6A6AC` | tertiary UI |
-| `accent` | `#E32636` | caret / active rule / precise state signal |
+| `accent` | `#E32636` | caret / precise active state |
 | `accent-strong` | `#C9182A` | stronger active state |
-| `accent-soft` | `rgba(227,38,54,.075)` | very light active tint |
-| `floral` | `rgba(29,29,31,.055)` | shared floral watermark |
-| `floral-strong` | `rgba(29,29,31,.085)` | stronger floral (empty-state mark) |
+| `accent-soft` | `rgba(227,38,54,.075)` | restrained active tint |
 
-If visual tuning during implementation is needed, preserve the role hierarchy and obtain design review before materially changing the default accent or canvas.
+Pure remains overwhelmingly white/ink/neutral. Paper, Dark and Pompon remain optional first-party themes under `tokens.md`.
 
-## 4. Geometry
+## 5. Geometry and typography
 
 Reference values:
 
 - reference window: `1260 × 824`;
 - titlebar: `42px`;
 - sidebar: `232px`;
-- editor text max-width: `760px`;
-- editor focus gutter: `42px`;
+- editor text max-width: about `760px`;
 - body: `16px / 1.78`;
 - H1: `35px / 1.15`;
 - H2: `23px / 1.3`;
 - H3: `18px / 1.35`.
 
-These are implementation references, not reasons to hard-code a non-responsive window. Preserve the visual proportion as the window changes.
+These are responsive references, not fixed layout requirements.
 
-## 5. Default window state
+Typography and comfortable long-form Chinese/English writing take priority over decorative treatment.
 
-First-run default:
+## 6. Default window state
+
+First launch/new window:
 
 - Pure theme;
+- one writable Untitled document;
+- editor focused and ready for typing as soon as practical;
 - sidebar collapsed;
-- document centered and visually dominant;
+- no startup dialog;
+- no workspace chooser;
+- no editor-mode chooser;
 - no bottom status bar;
-- no persistent formatting toolbar;
-- no persistent theme control;
-- no persistent Source Mode control.
+- no permanent formatting toolbar;
+- no permanent Source Mode control;
+- no block handle;
+- no persistent `+` insertion button;
+- no baseline slash-command palette.
 
-The application may restore an intentional user preference after first run.
+## 7. Editor-at-rest contract
 
-## 6. Titlebar / app chrome
+With a normal caret and no special context, the writing surface is effectively:
 
-Default titlebar should expose only what has a continuous navigation need:
+```text
+page
++ text
++ caret
+```
 
-- native/macOS window controls as appropriate;
+Do not show:
+
+- floating toolbar;
+- paragraph/block handle;
+- `+` button;
+- current-block box/marker;
+- persistent Markdown palette;
+- table controls outside a table;
+- link controls outside a link.
+
+Hovering ordinary paragraphs must not make controls flicker into view.
+
+## 8. Titlebar and app chrome
+
+Default titlebar contains only continuous application/navigation needs:
+
+- native platform window controls as appropriate;
 - sidebar toggle;
 - restrained current document identity;
-- compact overflow/menu entry.
+- compact application/overflow menu.
 
-Do not create a traditional IDE or Office toolbar.
+Do not create an Office/IDE toolbar.
 
-Source Mode and Settings belong in commands/menu/shortcuts rather than permanent titlebar buttons.
+Save, Source Mode, Settings and lower-frequency actions belong in platform menus, shortcuts, or the compact application menu.
 
-## 7. Sidebar
+## 9. Markdown content styling
 
-### Behavior
-
-- collapsed by default on first run;
-- toggle via titlebar command and `Cmd/Ctrl + Shift + L`;
-- Files and Outline share the same sidebar region;
-- do not create multiple simultaneous permanent side panels for v0.1.
-
-### Visual states
-
-- active file: text emphasis + short `2px` Alizarin left rule;
-- hover: no fill or only an extremely restrained neutral fill;
-- avoid full red/gray active pills;
-- separators remain faint.
-
-## 8. Alizarin red rule
-
-The red line is a **state signal**, not decoration.
-
-Allowed first-class uses:
-
-1. text caret;
-2. short current-writing-region marker;
-3. current file left rule;
-4. current outline marker;
-5. restrained link underline;
-6. small focus/active marks;
-7. very light selection tint.
-
-Do not use:
-
-- large red buttons by default;
-- large red backgrounds;
-- a continuous decorative red line through the entire editor;
-- many simultaneous red accents competing for attention.
-
-At rest, Pure theme should remain overwhelmingly white/ink/neutral.
-
-## 9. Editor content styling
-
-The editor must be designed against actual supported Markdown states, not only a marketing sample article.
-
-Implementation review should inspect:
+Production review must cover:
 
 - H1–H6;
 - paragraphs;
-- Chinese/English mixed text;
+- mixed Chinese/English;
 - bold/italic/strikethrough;
 - inline code;
 - blockquotes;
-- lists and nested lists;
+- ordered/unordered/nested lists;
 - task lists;
 - fenced code;
 - links;
@@ -147,80 +143,168 @@ Implementation review should inspect:
 - tables;
 - horizontal rules.
 
-Document semantics and keyboard behavior take priority over decorative styling.
+Semantics, selection, keyboard behavior and Markdown fidelity outrank decoration.
 
-Crepe is the baseline editor interaction layer, but its stock theme is not the Alizarin design system. Crepe components must inherit or be overridden by Alizarin semantic tokens and spacing/typography rules.
+Milkdown/ProseMirror supplies editor mechanics. Alizarin owns product interaction and visible presentation.
 
 ## 10. Selection toolbar
 
-- hidden when no relevant selection exists;
-- appears near the selected content without covering it unnecessarily;
-- small high-frequency action set only;
-- visually neutral; Alizarin red only for an active/focus signal;
-- must not become a permanent rich-text toolbar.
+Show a selection toolbar only for a meaningful text selection.
 
-Use and theme Crepe's Toolbar feature where it satisfies these rules instead of creating a second independent selection-toolbar implementation. Disable or narrow individual actions when the Crepe default exceeds the approved baseline.
+Baseline actions:
 
-## 11. Source Mode
+- Bold;
+- Italic;
+- Link;
+- Inline code.
 
-Source Mode is a real product state but not part of permanent chrome.
+Rules:
 
-Entry:
+- no toolbar for a collapsed caret;
+- do not cover the selection unnecessarily;
+- keep one compact horizontal surface;
+- keyboard selection works equally well;
+- active state remains subtle;
+- Escape or loss of relevant selection hides it;
+- no heading/list/table/AI overflow in baseline.
 
-- `Cmd/Ctrl + /`;
-- overflow/application menu command.
+Implementation direction: Milkdown official tooltip positioning/provider + Alizarin React UI. Do not use or imitate Crepe toolbar UI.
 
-The source editor should use the same Pure/Paper/Dark semantic theme family and should not suddenly look like a separate IDE product.
+## 11. Links
 
-Crepe's optional CodeMirror feature for fenced code blocks is not Source Mode. Source Mode is implemented later as a separate CodeMirror 6 editor behind `DocumentPort`.
+Links remain ordinary text.
 
-## 12. Settings
+- restrained inline link styling;
+- selecting/clicking a link may reveal one compact contextual popover;
+- popover may provide URL edit/open/remove as needed;
+- URL editing never permanently occupies the document surface;
+- ordinary cursor movement near links must not trigger noisy UI.
 
-Open via `Cmd/Ctrl + ,` or menu.
+Use official Milkdown link/tooltip primitives where useful; Alizarin owns final presentation and behavior.
 
-Initial settings represented by v4:
+## 12. Lists and tasks
 
-- Pure / Paper / Dark;
-- editor font size;
-- optional word count, off by default;
-- remember sidebar state.
+- restrained bullet/number styling;
+- nested indentation without IDE-like guides by default;
+- task checkboxes directly interactive;
+- no drag handle or block menu beside every item.
 
-Do not implement empty future settings sections solely because a mockup could contain them.
+The official headless Milkdown list-item component may be used where needed for reliable checkbox interaction.
 
-## 13. Save and status feedback
+## 13. Tables
 
-There is no permanent bottom status bar.
+Tables are document content first, structured controls second.
 
-- successful idle state should usually display nothing;
+- inactive table: no row/column action chrome;
+- active table: only necessary contextual row/column controls;
+- leaving table hides those controls;
+- no large permanent handles;
+- cell editing remains primary.
+
+Use the official headless Milkdown table mechanics if needed. Alizarin decides which actions are exposed and owns all visible styling.
+
+## 14. Fenced code
+
+Baseline code blocks are calm and lightweight:
+
+- neutral code surface;
+- readable monospace;
+- direct Markdown editing;
+- no line-number gutter by default;
+- no permanent language picker/copy toolbar;
+- no CodeMirror-powered mini editor in R3.5 merely for richer chrome.
+
+Source Mode is a separate R7 CodeMirror editor and is unrelated to code-block presentation.
+
+## 15. Images
+
+Baseline supports standard Markdown image syntax/rendering.
+
+Do not add upload, asset management, resize handles, captions, or drag/drop media workflows until local asset/path behavior is explicitly designed.
+
+## 16. Slash menu and block controls
+
+Not part of baseline:
+
+- slash palette;
+- block drag handle;
+- persistent block `+`.
+
+Milkdown exposes primitives for these later, but availability is not a product requirement. Add them only if real usability evidence justifies the added cognitive load.
+
+## 17. Sidebar
+
+- collapsed by default on first run;
+- Files and Outline share one sidebar region;
+- no multiple permanent side panels;
+- navigation should feel like document navigation, not an IDE project tree;
+- active file uses text emphasis + a short accent rule;
+- hover remains neutral and restrained.
+
+## 18. Accent rule
+
+Accent color is a state signal, not decoration.
+
+Approved first-class uses:
+
+1. caret;
+2. current file/outline small rule;
+3. restrained link state;
+4. tiny contextual active/focus marks;
+5. very light selection tint.
+
+No persistent current-block marker, large accent button/background, or decorative accent line through the writing surface.
+
+## 19. Source Mode
+
+Source Mode is a secondary expert capability, not a prerequisite for writing.
+
+Entry stays in menu/shortcuts rather than permanent chrome. Its visual language should match the same Pure/Paper/Dark family rather than become an IDE-like separate product.
+
+## 20. Save and status feedback
+
+There is no permanent status bar.
+
+- successful idle state usually shows nothing;
 - `Saving…` may appear transiently;
-- save failure must be unmistakable and actionable;
-- optional word count belongs to a preference-controlled presentation, not mandatory permanent chrome.
+- failure/conflict must be unmistakable and actionable;
+- word count is optional/preference-controlled.
 
-## 14. Theme policy
+## 21. Prototype v6 acceptance
 
-### Pure
+Prototype v6 was explicitly accepted as the R3.5A quiet-writing direction.
 
-Default. Completely neutral white canvas.
+The accepted core feeling is:
 
-### Paper
+> 安安静静，打开即用。
 
-Optional first-party theme. Preserves the earlier warm paper design direction. It must not leak warm tint into Pure.
+This acceptance freezes the editor interaction direction for R3.5B. Implementation may refine pixel details necessary for real Milkdown behavior, but must not reintroduce persistent editor chrome or block-workspace interaction without design review.
 
-### Dark
+## 22. R3.5B implementation review
 
-Dark writing theme. Preserve hierarchy and restrained Alizarin signal; do not simply invert every color.
+R3.5B must be reviewed against the running implementation, not against stock Milkdown component appearance.
 
-## 15. Prototype-only elements
+Acceptance must cover at least:
 
-Never ship these merely because they exist in the HTML prototype:
+- empty/new document + immediate focus;
+- plain paragraph typing;
+- headings;
+- meaningful text selection + toolbar;
+- link create/edit;
+- lists/tasks;
+- table contextual controls;
+- fenced code;
+- blockquote;
+- image;
+- Chinese IME;
+- keyboard-only editing;
+- undo/redo;
+- paste;
+- narrow and normal window sizes;
+- Pure/Paper/Dark/Pompon presentation.
 
-- bottom `PROTOTYPE ONLY` scene/theme switcher;
-- browser-style mock traffic lights where the actual native/Tauri frame supplies window controls;
-- DOM-class scene-switching implementation;
-- sample article content;
-- sample filenames;
-- placeholder image.
+The implementation question is:
 
-## 16. Implementation review rule
+> can the user forget the editor and keep writing?
 
-For every major UI phase, compare the running Tauri implementation side-by-side with the approved v5 prototype. When Crepe supplies a baseline component, review the resulting Alizarin-styled component rather than accepting its stock appearance by default.
+Do not accept a stock component simply because Milkdown provides it. Do not reintroduce Crepe themes, feature controls, or DOM-specific styling.
