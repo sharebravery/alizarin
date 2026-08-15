@@ -2,120 +2,239 @@
 
 Status: **Binding execution specification for the current UI Foundation checkpoint**
 
-This checkpoint is an implementation-convergence task. It does not reopen product design, document lifecycle, file safety, editor architecture, or phase scope.
-
-The implementation agent must follow this document rather than choosing UI-library, focus, styling, or migration policy independently.
+This checkpoint is an implementation-convergence task. It does not reopen document lifecycle, file safety, editor authority, or feature scope. The implementation agent must follow this document rather than choosing UI-library, styling, focus, layout, or responsive policy independently.
 
 ## 1. Goal
 
-Converge the ordinary application UI onto the approved stack before remaining R5 work and before R6 expands the navigation surface:
+Converge ordinary application UI onto one predictable stack before remaining R5 work and before R6 expands navigation:
 
 ```text
 Alizarin semantic tokens
         ↓
-Tailwind CSS application styling
+Tailwind CSS v4 application styling
         ↓
 shadcn/ui project-owned components
         ↓
 Base UI interaction primitives
 ```
 
-Milkdown/ProseMirror editor-internal UI remains outside this stack where editor-native APIs are required.
+Milkdown/ProseMirror editor-internal UI remains outside this stack when editor-native APIs or generated DOM require dedicated CSS.
 
 ## 2. Frozen technology decisions
 
-### 2.1 shadcn/ui base
+### 2.1 Tailwind CSS v4
 
-For this first production shadcn/ui adoption, use **Base UI**, not Radix UI.
+This project uses Tailwind CSS v4 with the official Vite plugin.
+
+Binding rules:
+
+- keep `@tailwindcss/vite` in `vite.config.ts`;
+- keep `@import "tailwindcss"` in the renderer CSS entry;
+- **do not add `tailwind.config.js/ts` merely because older Tailwind projects used one**;
+- Tailwind v4 configuration is CSS-first through `@theme`, CSS variables, variants and normal CSS imports;
+- `components.json.tailwind.config` may remain empty for this v4 setup;
+- ordinary React-owned application UI must use Tailwind utilities by default rather than adding new semantic selectors to `app.css`.
+
+### 2.2 shadcn/ui base
+
+Use **shadcn/ui on Base UI**, not Radix UI.
 
 Rules:
 
-- initialize shadcn with the Base UI base;
-- do not mix Base UI and Radix implementations in this checkpoint;
-- if Radix packages/components were introduced only by unfinished UI Foundation work, remove them before the PR is submitted;
-- application/business components import the project-owned shadcn layer under `src/components/ui/`; they do not directly depend on `@base-ui/react` unless the generated project-owned shadcn source itself requires it;
-- do not introduce another general-purpose component library.
+- do not mix Base UI and Radix implementations;
+- application/business components import project-owned shadcn components under `src/components/ui/`;
+- direct `@base-ui/react` imports belong in the project-owned shadcn layer unless a reviewed exception requires otherwise;
+- do not introduce another general-purpose component library;
+- add shadcn components only when the current production UI needs them.
 
-### 2.2 Styling authority
+Current approved primitives for this checkpoint:
 
-- `src/styles/theme.css` remains the semantic-token authority;
-- Tailwind CSS is the primary styling mechanism for ordinary application UI;
-- shadcn default visuals are only a starting point and must be restyled to Alizarin;
-- do not generate a second competing theme/token system;
-- do not replace Alizarin token values with stock shadcn colors/radii/shadows.
+- Button
+- Dialog
+- DropdownMenu
+- Tabs, because Files / Outline is already an existing conventional tab interaction
 
-### 2.3 Dedicated CSS that may remain
+Do not preinstall unrelated future components.
 
-Dedicated CSS is valid when the selector cannot be expressed cleanly at the owning JSX element, especially:
+### 2.3 Component reuse rule
+
+For a conventional UI interaction, prefer an existing shadcn primitive rather than hand-rolling accessibility/focus/keyboard mechanics.
+
+Required examples in the current UI:
+
+- Titlebar icon actions → `Button` with appropriate variant/size;
+- lifecycle actions → `Button`;
+- recovery banner action → `Button`;
+- lifecycle modals → `Dialog`;
+- titlebar command menu → `DropdownMenu`;
+- Files / Outline switcher → `Tabs`.
+
+Business/domain components remain Alizarin components. `Titlebar`, `Sidebar`, `DirtyGuardDialog`, `LifecycleErrorDialog`, `RecoveryErrorBanner`, and `EditorPane` are valid domain components; they compose generic primitives rather than reinvent them.
+
+Custom product-specific visuals such as the Alizarin brand mark/floral artwork are allowed. Generic buttons, menus, dialogs, tabs, focus traps, and roving keyboard navigation should not be reimplemented without a documented reason.
+
+## 3. Styling and theme authority
+
+### 3.1 Semantic tokens
+
+`src/styles/theme.css` remains the single Alizarin semantic-token authority.
+
+Themes change semantic token values; components do not fork their markup or CSS per theme.
+
+```text
+[data-theme]
+  → Alizarin semantic variables
+  → Tailwind theme aliases/utilities
+  → shadcn + application components
+```
+
+Do not copy theme colors directly into many Tailwind class strings when a semantic token already exists.
+
+### 3.2 Tailwind theme bridge
+
+Keep one small Tailwind v4 `@theme inline` bridge from Tailwind utility names to Alizarin semantic variables.
+
+Prefer direct mappings such as:
+
+```css
+@theme inline {
+  --color-background: var(--paper);
+  --color-foreground: var(--ink-2);
+  --color-border: var(--hairline-strong);
+  --color-primary: var(--ink);
+  --color-primary-foreground: var(--paper);
+  --color-muted: var(--paper-soft);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--accent-soft);
+  --color-accent-foreground: var(--accent-strong);
+}
+```
+
+A second parallel `--sh-*` theme system is not needed unless a real naming collision requires it. Avoid maintaining duplicate theme-value layers.
+
+Radius/geometry values that are shared by components should be semantic/shared values rather than repeated stock shadcn defaults.
+
+### 3.3 Dedicated CSS that may remain
+
+Dedicated CSS is valid when Tailwind on the owning JSX element would be awkward or incorrect, especially:
 
 - Milkdown/ProseMirror generated DOM;
 - editor node views and contextual editor providers;
 - third-party internal selectors;
 - semantic token declarations;
-- narrowly justified pseudo-element/decorative rules where converting to utilities would reduce clarity.
+- narrowly justified pseudo-elements/decorative SVG selectors;
+- browser-specific editor selectors that are already reviewed.
 
-`app.css` must no longer be the default place for ordinary buttons, dialogs, menus, layout, spacing, typography, or component states.
+`app.css` must no longer be the default home for ordinary shell layout, buttons, dialogs, menus, tabs, spacing, typography, component states, or responsive application layout.
 
-## 3. Initialization and dependency procedure
+Do not chase a zero-CSS metric. Remove CSS because ownership becomes clearer, not to hit a line-count target.
 
-Use the current shadcn CLI with the Base UI base. The intended sequence is:
+## 4. Required application styling migration
 
-```bash
-pnpm dlx shadcn@latest init -b base
-pnpm dlx shadcn@latest add button dialog dropdown-menu
-```
+This checkpoint must make Tailwind real production infrastructure rather than an installed-but-mostly-unused dependency.
 
-Before accepting generated changes:
-
-1. inspect `components.json`;
-2. inspect `package.json` and `pnpm-lock.yaml`;
-3. inspect changes to `src/index.css` and global CSS;
-4. keep the existing Tailwind 4 integration;
-5. preserve `src/styles/theme.css` as Alizarin token authority;
-6. reject/undo stock theme variables or global styling that overwrite Alizarin semantics;
-7. keep only dependencies required by Button, Dialog, DropdownMenu and their generated utilities;
-8. do not keep the shadcn CLI as a runtime dependency merely because it was used to generate source.
-
-Expected project-owned files include, subject to the current CLI output:
-
-```text
-components.json
-src/lib/utils.ts
-src/components/ui/button.tsx
-src/components/ui/dialog.tsx
-src/components/ui/dropdown-menu.tsx
-```
-
-If the generated wrapper does not expose a Base UI capability required by the product contract, minimally adapt the project-owned file under `src/components/ui/`. Do not bypass shadcn by rebuilding focus/menu/dialog behavior in the business component.
-
-## 4. Application styling migration boundary
-
-This checkpoint must make Tailwind real production infrastructure rather than an installed-but-unused dependency.
-
-Migrate ordinary application UI rules from `src/styles/app.css` to Tailwind when they map cleanly to the owning React element.
+Migrate ordinary application UI from `src/styles/app.css` into Tailwind classes where the React element owns the style.
 
 Required scope:
 
-- application shell layout owned by `App.tsx`;
-- `Titlebar` layout, buttons, document state indicators and overflow-menu presentation;
+- `App.tsx` application shell layout;
+- `Titlebar` layout, buttons, document-state indicators, menu presentation;
+- `Sidebar` shell, spacing, tabs, empty-state text, ordinary layout;
 - `DirtyGuardDialog` presentation;
 - `LifecycleErrorDialog` presentation;
 - `RecoveryErrorBanner` presentation;
-- `Sidebar` shell/tabs/ordinary UI presentation without changing sidebar behavior or information architecture;
-- `EditorPane` outer shell/scroll/page layout only where it is normal application layout.
+- `EditorPane` outer pane / scroll / page layout only;
+- responsive application layout currently implemented through ordinary `@media` rules.
 
-Do not change editor-internal styling simply to reduce CSS line count. Milkdown/ProseMirror content styling and generated-DOM rules remain dedicated editor CSS.
+Retain dedicated editor CSS for Milkdown/ProseMirror content and generated DOM.
 
 After migration:
 
 - remove obsolete ordinary-UI selectors from `app.css`;
-- do not leave duplicate CSS and Tailwind definitions controlling the same property;
-- do not chase a "zero CSS" metric;
-- visual output remains governed by the approved Alizarin design.
+- do not leave CSS and Tailwind simultaneously controlling the same property;
+- every retained `app.css` selector must have a concrete reason that is not simply “it already existed”.
 
-## 5. Business component contracts
+## 5. Full-height sidebar layout
 
-The migration must preserve the existing public contracts.
+The previous structure placed the full-width Titlebar above `.shell`, which forced the Sidebar to begin below the titlebar. That layout is superseded.
+
+When the Sidebar is open:
+
+- Sidebar background occupies the full left side from window top to window bottom;
+- the restrained Sidebar/Editor vertical divider also runs from top to bottom;
+- macOS traffic lights may sit over the Sidebar’s top background;
+- Sidebar **content** must be inset below the native/titlebar chrome so brand/tabs never collide with traffic lights;
+- do not solve this by moving the entire Sidebar down;
+- main Titlebar and Editor remain one continuous right-hand plane.
+
+Preferred structural model:
+
+```text
+App root: 2 columns
+┌──────────── Sidebar ────────────┬──────── Main ────────┐
+│ full-height background          │ Titlebar             │
+│ top content inset for chrome    ├──────────────────────┤
+│ Files / Outline                 │ Editor / Recovery UI │
+│                                 │                      │
+└─────────────────────────────────┴──────────────────────┘
+```
+
+The Sidebar may be width `0` when collapsed; the Main column expands to fill the window. Do not create an overlay/sidebar drawer in this checkpoint.
+
+Titlebar command semantics, macOS drag-region behavior, and native window controls must remain intact.
+
+## 6. Responsive layout contract
+
+`DESIGN_HANDOFF.md` geometry values are responsive references, not fixed requirements.
+
+Reference desktop values remain:
+
+- reference window `1260 × 824`;
+- titlebar `42px`;
+- sidebar `232px`;
+- editor text max-width about `760px`.
+
+Use Tailwind responsive variants for ordinary layout. Do not add a new custom CSS media-query system.
+
+Required acceptance sizes:
+
+```text
+1260 × 824  — reference desktop
+960 × 700   — compact desktop
+720 × 480   — current minimum window
+```
+
+Behavior requirements:
+
+- no horizontal document chrome overflow at any accepted size;
+- document title truncates rather than pushing controls off-screen;
+- menu/dialog remain inside the viewport;
+- Sidebar remains usable when open;
+- editor remains writable with usable horizontal padding;
+- Sidebar width and editor horizontal padding may reduce at compact widths;
+- use existing compact intent (roughly 205px Sidebar and ~24px editor horizontal padding) rather than inventing a new navigation model;
+- no mobile layout, drawer navigation, hamburger redesign, or touch-first product scope is added.
+
+Prefer Tailwind breakpoints/variants (`max-lg`, `max-md`, or an explicitly named CSS-first breakpoint) over a scattered hard-coded `@media (max-width: 930px)` rule.
+
+## 7. Window size decision
+
+Do **not** change the Tauri initial/minimum window dimensions in this checkpoint merely by intuition.
+
+Current configuration:
+
+```text
+initial: 1260 × 824
+minimum: 720 × 480
+```
+
+`1260 × 824` is also the approved design reference. Keep these values unless real-app acceptance at the three sizes in §6 demonstrates a concrete usability problem.
+
+If a size change is proposed after acceptance, document the observed problem and the replacement value before changing `tauri.conf.json`.
+
+## 8. Business component contracts
+
+Preserve existing public props/callbacks.
 
 ```ts
 export type DirtyGuardDialogProps = {
@@ -137,43 +256,29 @@ export type LifecycleErrorDialogProps = {
 }
 ```
 
-`TitlebarProps` command callbacks and lifecycle snapshot semantics remain unchanged. The titlebar must not create a second command bus, lifecycle store, or document state.
+`TitlebarProps` command callbacks and lifecycle snapshot semantics remain unchanged. `Sidebar` continues using the existing UI store and existing Files/Outline state. No second command/state layer is introduced.
 
-Preserve existing `data-testid` values unless a test is explicitly updated to an equivalent user-facing query and no external contract depends on the id.
+Preserve existing `data-testid` values unless tests are deliberately moved to a stronger user-facing query and no external test contract depends on the id.
 
-## 6. Dialog implementation contract
+## 9. Dialog contract
 
-Both lifecycle dialogs are controlled business surfaces. Base UI/shadcn supplies accessibility, focus trapping and keyboard mechanics; lifecycle callbacks still decide product actions.
+Base UI/shadcn owns modal semantics, focus trapping and standard keyboard mechanics. Lifecycle callbacks own product actions.
 
-### 6.1 Dirty Guard
+### 9.1 Dirty Guard
 
-Required behavior:
+Required:
 
-- `open=false` renders no active dialog surface;
 - initial focus = Save;
-- Enter activates only the currently focused button;
-- Escape = `onCancel()`;
-- Tab / Shift+Tab remain trapped within the dialog;
-- Discard is never an implicit/default action;
-- outside/backdrop pointer press does nothing;
-- closing the UI primitive must not itself authorize Save, Discard or Cancel;
-- the dialog owns no lifecycle state and calls no Tauri/Rust API;
-- final focus restoration is not owned by the primitive/business component; the lifecycle flow owns what receives focus next.
+- Enter activates only the focused action;
+- Escape = Cancel;
+- Discard is never implicit;
+- outside/backdrop pointer interaction authorizes nothing;
+- final focus restoration does not interfere with a following native Open/Save dialog;
+- no Tauri/Rust calls from the component.
 
-Use supported Base UI behavior rather than the current handwritten focus trap:
+Use official Base UI/shadcn focus/dismissal APIs. Do not maintain a second handwritten focus trap if the primitive already supplies it.
 
-- controlled Dialog state;
-- pointer dismissal disabled at the Dialog root;
-- Popup/Content initial focus directed to the Save button ref;
-- Popup/Content final focus disabled so lifecycle/native-dialog sequencing is not overwritten by generic focus restoration;
-- Escape close requests map explicitly to Cancel;
-- do not attach a backdrop click handler that maps outside press to Cancel.
-
-After migration, remove the manual Tab-ring/focus-trap implementation if the primitive supplies the same contract.
-
-### 6.2 Lifecycle Error Dialog
-
-Surface behavior remains:
+### 9.2 Lifecycle Error
 
 ```text
 conflict
@@ -192,20 +297,11 @@ write-error
   actions: Save As… / OK
 ```
 
-Additional rules:
+No force overwrite. Save As continues through the existing lifecycle path. Repeated recoverable failure returns to the same error flow.
 
-- no force-overwrite path;
-- outside/backdrop press does not choose an action;
-- current document content remains intact on recoverable errors;
-- Save As callbacks continue through the existing public lifecycle flow;
-- repeated recoverable Save As failure can return to the existing error surface;
-- final focus remains a lifecycle concern, especially when Save As immediately opens a native dialog.
+## 10. DropdownMenu contract
 
-## 7. DropdownMenu contract
-
-Replace the handwritten titlebar menu/backdrop/menuitem mechanics with the shadcn DropdownMenu primitive.
-
-Preserve exactly these commands and callbacks:
+Commands remain exactly:
 
 ```text
 New Document
@@ -215,100 +311,123 @@ Save As…
 New Window
 ```
 
-Preserve platform-appropriate shortcut labels and existing command test ids.
-
 Requirements:
 
-- keyboard navigation comes from the primitive, not a new handwritten roving-focus implementation;
-- Escape closes the menu;
-- item activation closes the menu and invokes exactly one existing callback;
-- no command bus/service/store is introduced;
-- verify Open File… and Save As… do not suffer a focus-restoration race when the command immediately opens a native dialog; if adjustment is required, use the supported Base UI/shadcn focus/close API at the project-owned primitive layer rather than timers or DOM probing.
+- keyboard navigation from the primitive;
+- Escape closes;
+- one activation → one callback;
+- no command bus/store;
+- native Open/Save dialog transitions must not receive a competing focus restoration from the menu.
 
-## 8. Titlebar/editor visual contract
+Do not add generic `preventDefault()` pointer/focus workarounds merely because they appear to make automation pass. If Base UI’s supported `finalFocus`, close, or event API can express the required behavior, use that first. Any extra pointer/focus interception requires a reproduced real-app defect and a documented reason.
 
-The titlebar and editor are one continuous visual plane:
+## 11. Generic icons
 
-- same surface/background;
-- no titlebar bottom border;
-- no full-width divider;
-- no substitute shadow;
-- no contrasting titlebar strip;
-- existing macOS traffic-light clearance and Tauri drag-region behavior must remain valid.
+Generic interface icons should use the already-selected icon library when practical instead of maintaining one-off SVG copies.
 
-The Sidebar/Editor vertical divider may remain because it represents a real navigation/content boundary.
+For this checkpoint, generic Titlebar actions/warnings/overflow may use Lucide icons if `lucide-react` remains a dependency. Product-specific Alizarin floral/brand artwork stays custom.
 
-## 9. Explicit non-goals
+If no production component uses Lucide after cleanup, remove `lucide-react` rather than retaining a speculative dependency.
 
-Do not modify in this checkpoint:
+## 12. AGENTS.md
+
+The repository root must contain a concise `AGENTS.md` for execution agents.
+
+It should:
+
+- point to the binding read order;
+- state current authorities and non-negotiable architecture rules;
+- state Tailwind/shadcn/Base UI policy;
+- state that complex/high-risk changes require a written binding spec before implementation;
+- list required verification commands;
+- prohibit unrelated refactors and phase expansion.
+
+`AGENTS.md` is an entrypoint, not a duplicate of every architecture document. Detailed algorithms stay in the existing docs.
+
+## 13. Explicit non-goals
+
+Do not modify:
 
 - `DocumentLifecycleController` algorithms;
 - `DocumentPort` contract;
 - Rust document/file/session state;
 - Save/Open/Save As algorithms;
-- Milkdown/ProseMirror document model or editor command architecture;
+- Milkdown/ProseMirror document authority;
 - Markdown fidelity behavior;
-- folder-context behavior;
+- folder-context functionality;
 - Source Mode;
-- R6/R7/R8 features.
+- future R6/R7/R8 features.
 
-Do not use a styling migration as justification for unrelated JSX/architecture refactors.
+Do not use styling cleanup as justification for unrelated architecture refactors.
 
-## 10. Linear execution order
+## 14. Linear execution order
 
-1. Start from latest `main` on a dedicated branch.
-2. Inspect current dependency and CSS state before generating anything.
-3. Remove unfinished Radix-only UI Foundation additions if present.
-4. Initialize shadcn with Base UI.
-5. Add only Button, Dialog and DropdownMenu.
-6. Audit generated dependencies/config/global CSS before proceeding.
-7. Adapt generated project-owned shadcn components to Alizarin tokens where necessary.
-8. Migrate DirtyGuardDialog and preserve all behavior in §6.1.
-9. Migrate LifecycleErrorDialog and preserve all behavior in §6.2.
-10. Migrate Titlebar overflow menu and preserve §7.
-11. Convert the ordinary application UI styling listed in §4 to Tailwind without changing product behavior.
-12. Remove obsolete ordinary-UI CSS; keep justified editor/generated-DOM CSS.
-13. Remove the titlebar/editor horizontal separator.
-14. Run automated verification.
-15. Run real Tauri visual/accessibility/keyboard acceptance.
-16. Submit one PR for review. Do not merge and do not enter R5/R6 work.
+1. Re-read this document and current PR #35 before changing code.
+2. Keep Base UI; remove any Radix leftovers.
+3. Keep Tailwind v4 CSS-first setup; do not add a legacy JS Tailwind config.
+4. Simplify the Tailwind theme bridge so Alizarin semantic tokens remain the only theme-value authority.
+5. Add shadcn Tabs because Files/Outline is already present.
+6. Reuse Button in ordinary Titlebar/lifecycle/recovery actions.
+7. Convert ordinary app UI in §4 to Tailwind.
+8. Restructure App/Sidebar/Main so Sidebar background/divider is full-height as §5 specifies.
+9. Move current responsive app layout to Tailwind variants and validate §6 sizes.
+10. Remove obsolete ordinary-UI `app.css` rules; retain only justified special selectors.
+11. Remove unneeded dependencies or justify them through actual production use.
+12. Add root `AGENTS.md` per §12.
+13. Run automated verification.
+14. Run real Tauri visual/keyboard/native-dialog checks at all §6 sizes.
+15. Run one Accessibility AI Acceptance pass per §16.
+16. Update PR #35 description and title so this remains the unnumbered UI Foundation checkpoint, not formal R6.
+17. Submit the updated PR for re-review. Do not merge and do not enter remaining R5/R6 work.
 
-## 11. Verification and acceptance
+## 15. Automated verification
 
-Automated:
+Run:
 
 ```bash
 pnpm typecheck
 pnpm test
 pnpm build
+pnpm test:e2e
 ```
 
-Run the existing Tauri E2E suite where the local environment supports it.
+If Rust/Tauri configuration is changed, also run the relevant Rust/Tauri checks; otherwise do not create unrelated Rust churn.
 
-Real-app acceptance must cover at least:
+Tests must preserve behavior rather than only DOM implementation details.
 
-- fresh app still reaches the editor normally;
-- titlebar and editor read as one continuous plane;
-- sidebar interactions are unchanged;
-- Dirty Guard: Save initial focus, forward/reverse Tab cycle, Enter behavior, Escape, inert backdrop;
-- conflict/read/write dialogs: correct initial focus, actions and Escape semantics;
-- titlebar menu: pointer open/close, keyboard navigation, Escape, each command exactly once;
-- Open File… / Save As… native-dialog transition has no focus race;
-- application UI still matches Alizarin rather than stock shadcn styling.
+## 16. Accessibility AI Acceptance
 
-Accessibility-tree/AI-assisted acceptance may be used to verify roles, names, focus and modal/menu semantics. It does not define product behavior. Real keyboard/pointer/native-dialog behavior wins if a synthetic accessibility/WebDriver path differs.
+After all UI/style/layout changes are complete and automated tests pass, perform **one targeted real-app Accessibility AI Acceptance pass before merge**.
 
-No production workaround may be added solely to satisfy synthetic automation.
+It must exercise the real Tauri app and verify at least:
 
-## 12. PR handoff
+- initial window at `1260 × 824`;
+- resize to `960 × 700` and `720 × 480`;
+- Sidebar closed/open, full-height left surface, Files/Outline tabs, focus visibility;
+- Titlebar sidebar toggle, document name truncation/status, overflow menu;
+- DropdownMenu role/name, keyboard Arrow navigation, Enter activation, Escape;
+- Dirty Guard role/name, Save initial focus, Tab/Shift+Tab containment, Enter, Escape, inert outside pointer interaction;
+- conflict/read/write dialogs with correct initial focus and Escape semantics;
+- native Open/Save As transition without focus race;
+- recovery banner role/name/action;
+- editor remains focused/writable after normal lifecycle completion;
+- no obvious clipping/overlap at the three accepted sizes;
+- accessible names for icon-only controls.
 
-The PR description must state:
+Accessibility-tree/AI-assisted testing is supporting evidence, not product authority. Real keyboard, pointer, IME and native-dialog behavior wins when synthetic automation differs.
 
-- exact dependencies added and removed;
-- confirmation that Base UI, not Radix, is the shadcn base;
-- generated/project-owned shadcn files added;
-- application components migrated;
-- ordinary CSS removed or intentionally retained, with reasons for retained dedicated CSS;
-- behavior tests preserved/added;
-- automated command results;
-- real Tauri acceptance performed and any platform acceptance still outstanding.
+No production workaround may be added solely to satisfy Accessibility AI or WebDriver behavior.
+
+## 17. PR handoff
+
+The PR must state:
+
+- dependencies added/removed and why;
+- Base UI confirmation;
+- shadcn primitives actually used;
+- application areas migrated to Tailwind;
+- retained dedicated CSS and why it cannot reasonably be owned by JSX/Tailwind;
+- responsive acceptance results at all three sizes;
+- automated test results;
+- Accessibility AI Acceptance result;
+- any remaining real-platform acceptance still outstanding.
