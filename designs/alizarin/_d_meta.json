@@ -21,6 +21,35 @@
       "path": "Alizarin Prototype v5.html",
       "type": "interactive-prototype",
       "version": 5,
+      "status": "superseded",
+      "note": "Historical shell/theme reference only. Editor interactions are superseded by Prototype v6."
+    },
+    {
+      "name": "Editor Prototype",
+      "path": "archive/Alizarin Prototype v4.html",
+      "type": "interactive-prototype",
+      "version": 4,
+      "status": "superseded"
+    },
+    {
+      "name": "Editor Prototype",
+      "path": "archive/Alizarin Prototype v3.html",
+      "type": "interactive-prototype",
+      "version": 3,
+      "status": "superseded"
+    },
+    {
+      "name": "Editor Prototype",
+      "path": "archive/Alizarin Prototype v2.html",
+      "type": "interactive-prototype",
+      "version": 2,
+      "status": "superseded"
+    },
+    {
+      "name": "Editor Prototype",
+      "path": "archive/Editor Prototype v1.html",
+      "type": "interactive-prototype",
+      "version": 1,
       "status": "superseded"
     },
     {
