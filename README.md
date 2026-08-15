@@ -25,7 +25,9 @@ R4 — Document lifecycle + FileSession is complete.
 
 R5A/R5B Markdown fidelity work is complete: the production round-trip corpus is characterized, YAML frontmatter is preserved, inline attribute-less `<br>` is normalized safely, and no requested fixture remains LOSSY.
 
-Current R5 work continues with external-change conflict hardening and the agreed Windows/macOS compatibility acceptance before moving to R6 folder/sidebar work.
+Immediate next checkpoint: a small UI Foundation convergence pass for the already-approved shadcn/ui + Tailwind strategy and the continuous titlebar/editor visual plane. This checkpoint does not add product features or change lifecycle/editor architecture.
+
+After that, finish the remaining R5 external-change conflict hardening and Windows/macOS compatibility acceptance before moving to R6 folder/sidebar work.
 
 Do not start implementation from this README alone. Read, in order:
 
