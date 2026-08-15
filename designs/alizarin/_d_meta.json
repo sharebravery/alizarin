@@ -1,6 +1,6 @@
 {
   "project": "Alizarin",
-  "status": "r3.5b-complete",
+  "status": "r4-lifecycle-ux-approved",
   "designSystems": [],
   "recommendedDirection": "Open, caret ready, write. The document remains the application; editor chrome appears only in context.",
   "supportedPlatforms": {
@@ -79,9 +79,19 @@
     "implemented": ["Pure"],
     "plannedR8": ["Paper", "Dark", "Pompon"]
   },
-  "nextDesignGate": {
-    "phase": "R4 Lifecycle UX Gate",
-    "deliverable": "Dirty guard, conflict/error/recovery, document status, guarded close and focus interaction contract",
-    "status": "pending"
-  }
+  "lifecycleUx": {
+    "status": "approved",
+    "source": "docs/DESIGN_HANDOFF.md §23–24",
+    "scope": [
+      "dirty guard",
+      "save conflict",
+      "read/write errors",
+      "recovery-error",
+      "document status",
+      "guarded close",
+      "focus restoration",
+      "localization readiness"
+    ]
+  },
+  "nextDesignGate": null
 }
