@@ -14,6 +14,7 @@ import {
   smoke,
   newWindow,
   identity,
+  saveDocument,
   toCommandError,
 } from '../src/platform'
 
@@ -91,5 +92,76 @@ describe('platform.windows boundary (R1)', () => {
       kind: 'window-create',
       message: 'nope',
     })
+  })
+})
+
+describe('platform.documents saveDocument boundary (R4B)', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset()
+    mockedInvoke.mockImplementation(() => Promise.resolve({ kind: 'saved' }))
+  })
+
+  it('exposes a typed saveDocument entry on platform.documents', () => {
+    expect(typeof platform.documents.saveDocument).toBe('function')
+    expect(platform.documents.saveDocument).toBe(saveDocument)
+  })
+
+  it('invokes save_document with exactly sessionId + markdown - never a path or baseline', async () => {
+    mockedInvoke.mockResolvedValueOnce({ kind: 'saved' })
+
+    const result = await platform.documents.saveDocument(
+      '1f0f0f0f-0000-4000-8000-000000000000',
+      '# title\n\nbody\n',
+    )
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('save_document')
+    expect(Object.keys(args).sort()).toEqual(['markdown', 'sessionId'])
+    expect(args.sessionId).toBe('1f0f0f0f-0000-4000-8000-000000000000')
+    expect(args.markdown).toBe('# title\n\nbody\n')
+    expect(result).toEqual({ kind: 'saved' })
+  })
+
+  it('resolves conflict as a typed result', async () => {
+    mockedInvoke.mockResolvedValueOnce({ kind: 'conflict' })
+    await expect(platform.documents.saveDocument('s', 'x')).resolves.toEqual({
+      kind: 'conflict',
+    })
+  })
+
+  it('rejects with the stable semantic save error kinds', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'invalid-session', sessionId: 's' })
+    await expect(platform.documents.saveDocument('s', 'x')).rejects.toEqual({
+      kind: 'invalid-session',
+      sessionId: 's',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'boom' })
+    await expect(platform.documents.saveDocument('s', 'x')).rejects.toEqual({
+      kind: 'read-failed',
+      message: 'boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'write-failed', message: 'boom' })
+    await expect(platform.documents.saveDocument('s', 'x')).rejects.toEqual({
+      kind: 'write-failed',
+      message: 'boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
+    await expect(platform.documents.saveDocument('s', 'x')).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'boom',
+    })
+  })
+
+  it('exposes no writable path or baseline parameter on the wrapper', () => {
+    // The public API is exactly (sessionId, markdown); a renderer cannot
+    // supply a path or baseline through it (FILE_SAFETY.md §9).
+    expect(saveDocument.length).toBe(2)
   })
 })
