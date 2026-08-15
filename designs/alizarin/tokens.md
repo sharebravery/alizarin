@@ -98,6 +98,8 @@ At rest, ordinary paragraph hover/caret movement must not reveal decorative edit
 ## Chrome
 
 - Default titlebar exposes sidebar toggle and a compact overflow menu only.
+- The titlebar and editor are one continuous application surface: use the same background and do not separate them with a full-width bottom border, divider, shadow, or contrasting titlebar fill.
+- Sidebar/editor separation may retain a restrained vertical boundary because it represents a real navigation/content region split.
 - Source Mode and Settings live in the overflow menu / keyboard shortcuts.
 - Save success is not permanently displayed; `Saving…` or failure may appear transiently.
 - Word count is off by default and belongs to Settings/preferences rather than permanent chrome.
