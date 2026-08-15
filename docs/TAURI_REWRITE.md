@@ -16,7 +16,7 @@ Supported v1 platforms:
 - macOS 14+ + WKWebView;
 - Linux deferred.
 
-WKWebView is treated as a重点 QA risk, not an architecture blocker. Reopen the runtime decision only under the explicit triggers in `ARCHITECTURE.md`.
+WKWebView is treated as a **focused QA risk**, not an architecture blocker. Reopen the runtime decision only under the explicit triggers in `ARCHITECTURE.md`.
 
 ## Keep
 
