@@ -16,6 +16,7 @@ import type {
 } from '../src/editor'
 import {
   DocumentLifecycleController,
+  type DirtyGuardChoice,
   type DocumentLifecycleState,
   type NewDocumentOutcome,
   type OpenDocumentOutcome,
@@ -141,6 +142,28 @@ function deferred<T>() {
     reject = rej
   })
   return { promise, resolve, reject }
+}
+
+function makeDirtyGuardHarness() {
+  const requests: Array<{
+    displayPath: string | null
+    resolve: (choice: DirtyGuardChoice) => void
+  }> = []
+  const presenter = vi.fn(
+    (displayPath: string | null) =>
+      new Promise<DirtyGuardChoice>((resolve) => {
+        requests.push({ displayPath, resolve })
+      }),
+  )
+  return { presenter, requests }
+}
+
+function makeUntitledController(markdown: string) {
+  const controller = new DocumentLifecycleController()
+  const portHarness = makePort(markdown)
+  controller.bindDocumentPort(portHarness.port)
+  portHarness.emitUserEdit()
+  return { controller, ...portHarness }
 }
 
 describe('DocumentLifecycleController foundation', () => {
@@ -704,6 +727,9 @@ describe('DocumentLifecycleController identity lane + New', () => {
     mockedOpenDocument.mockReset()
     mockedCommitOpen.mockReset()
     mockedAbortOpen.mockReset()
+    mockedSaveAsDocument.mockReset()
+    mockedCommitSaveAs.mockReset()
+    mockedAbortSaveAs.mockReset()
   })
 
   function makeActiveController(initialMarkdown = '') {
@@ -882,16 +908,66 @@ describe('DocumentLifecycleController identity lane + New', () => {
     })
   })
 
-  it('returns needs-dirty-guard for a dirty New without changing content or identity', async () => {
+  it('shows the dirty guard for a dirty New while holding identityActive and the lane', async () => {
     const { controller, port, setMarkdown, emitUserEdit } =
       makeActiveController('old identity')
     setMarkdown('unsaved edits')
     emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
 
-    await expect(controller.newDocument()).resolves.toEqual({
-      kind: 'needs-dirty-guard',
+    const newPromise = controller.newDocument()
+    await flush()
+
+    expect(guard.requests).toHaveLength(1)
+    expect(guard.requests[0].displayPath).toBe('/tmp/doc.md')
+    expect(controller.getState()).toMatchObject({
+      transitionState: 'new',
+      dirty: true,
     })
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(mockedClearActive).not.toHaveBeenCalled()
 
+    // identityActive is held: a queued Open cannot start and public Save is
+    // busy instead of enqueueing on the write lane.
+    mockedOpenDocument.mockResolvedValue({ kind: 'canceled' })
+    const openPromise = controller.openDocument()
+    await flush()
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+
+    const getMarkdownCalls = port.getMarkdown.mock.calls.length
+    await expect(controller.save()).resolves.toEqual({ kind: 'busy' })
+    expect(port.getMarkdown).toHaveBeenCalledTimes(getMarkdownCalls)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    guard.requests[0].resolve('cancel')
+    await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
+    await flush()
+
+    // The queued Open still owns the same serialized lane and, because the
+    // document is still dirty, presents its own guard before the native dialog.
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+    expect(guard.requests).toHaveLength(2)
+    guard.requests[1].resolve('discard')
+    await openPromise
+    expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('Cancel cancels a dirty New and restores editable/focus with identity untouched', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('cancel')
+
+    await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedClearActive).not.toHaveBeenCalled()
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-1',
       displayPath: '/tmp/doc.md',
@@ -900,11 +976,271 @@ describe('DocumentLifecycleController identity lane + New', () => {
       saveState: 'idle',
       transitionState: 'idle',
     })
-    expect(port.getMarkdown).not.toHaveBeenCalled()
-    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels a dirty New when no Dirty Guard seam is bound', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+
+    await expect(controller.newDocument()).resolves.toEqual({ kind: 'canceled' })
+
     expect(mockedClearActive).not.toHaveBeenCalled()
-    expect(port.setEditable).toHaveBeenCalledWith(false)
-    expect(port.setEditable).toHaveBeenCalledWith(true)
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      dirty: true,
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('Discard only authorizes the pending New and does not clear dirty early', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+
+    const newPromise = controller.newDocument()
+    await flush()
+    // Dirty is still set while the guard is visible.
+    expect(controller.getState()).toMatchObject({ dirty: true })
+
+    guard.requests[0].resolve('discard')
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: false,
+      editRevision: 0,
+      transitionState: 'idle',
+    })
+  })
+
+  it('guarded Save on an active file saves privately, then continues New', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    const save = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(save.promise)
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+    await flush()
+
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'unsaved edits')
+    expect(mockedClearActive).not.toHaveBeenCalled()
+
+    save.resolve({ kind: 'saved' })
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+
+    expect(mockedSaveDocument.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedClearActive.mock.invocationCallOrder[0],
+    )
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: false,
+      editRevision: 0,
+      transitionState: 'idle',
+    })
+  })
+
+  it('guarded Save conflict cancels New and keeps the document dirty', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockResolvedValue({ kind: 'conflict' })
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+
+    await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/doc.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'conflict',
+      transitionState: 'idle',
+    })
+  })
+
+  it('guarded Save write failure cancels New and keeps the document dirty', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+
+    await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      dirty: true,
+      saveState: 'error',
+      transitionState: 'idle',
+    })
+  })
+
+  it('guarded Save recovery-error keeps the fail-closed readonly editor', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'recovery-error',
+      message: 'cannot reconcile',
+    })
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+
+    await expect(newPromise).resolves.toEqual({ kind: 'recovery-error' })
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('guarded Untitled Save runs private Save As, commits, then continues New', async () => {
+    const { controller, port } = makeUntitledController('unsaved untitled content')
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'saved.md',
+    })
+    mockedCommitSaveAs.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-saved',
+      displayPath: 'saved.md',
+    })
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+    await flush()
+
+    expect(mockedSaveAsDocument).toHaveBeenCalledWith('unsaved untitled content')
+    expect(mockedCommitSaveAs).toHaveBeenCalledWith('op-1')
+    expect(mockedClearActive).not.toHaveBeenCalled()
+
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+    expect(mockedSaveAsDocument.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedClearActive.mock.invocationCallOrder[0],
+    )
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: false,
+      editRevision: 0,
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+  })
+
+  it('guarded Untitled Save As cancel cancels New and keeps the document dirty', async () => {
+    const { controller, port } = makeUntitledController('unsaved untitled content')
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveAsDocument.mockResolvedValue({ kind: 'canceled' })
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+
+    await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
+    expect(mockedCommitSaveAs).not.toHaveBeenCalled()
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      dirty: true,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+  })
+
+  it.each([
+    ['conflict', { kind: 'conflict' } as const],
+    ['busy', { kind: 'busy', displayPath: 'target.md' } as const],
+    [
+      'already-open',
+      { kind: 'already-open', window: 'editor-2', displayPath: 'target.md' } as const,
+    ],
+  ])('guarded Untitled Save As %s cancels New and keeps the document', async (_label, result) => {
+    const { controller } = makeUntitledController('unsaved untitled content')
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveAsDocument.mockResolvedValue(result)
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+
+    await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
+    expect(mockedCommitSaveAs).not.toHaveBeenCalled()
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      dirty: true,
+      transitionState: 'idle',
+    })
+  })
+
+  it('does not focus the editor between the dirty guard and the native Save As dialog', async () => {
+    const { controller, port } = makeUntitledController('unsaved untitled content')
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    const saveAs = deferred<SaveAsDocumentResult>()
+    mockedSaveAsDocument.mockReturnValueOnce(saveAs.promise)
+
+    const newPromise = controller.newDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+    await flush()
+
+    expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
+    expect(port.focus).not.toHaveBeenCalled()
+
+    saveAs.resolve({ kind: 'canceled' })
+    await newPromise
+
     expect(port.focus).toHaveBeenCalledTimes(1)
   })
 
@@ -1240,23 +1576,150 @@ describe('DocumentLifecycleController Open orchestration', () => {
     })
   })
 
-  it('returns needs-dirty-guard without opening the native dialog', async () => {
+  it('shows the dirty guard for a dirty Open while holding identityActive', async () => {
     const { controller, port, setMarkdown, emitUserEdit } =
       makeActiveController('old content')
     setMarkdown('unsaved edits')
     emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
 
-    await expect(controller.openDocument()).resolves.toEqual({
-      kind: 'needs-dirty-guard',
+    const openPromise = controller.openDocument()
+    await flush()
+
+    expect(guard.requests).toHaveLength(1)
+    expect(guard.requests[0].displayPath).toBe('/tmp/old.md')
+    expect(controller.getState()).toMatchObject({
+      transitionState: 'opening',
+      dirty: true,
     })
-
+    expect(port.setEditable).toHaveBeenCalledWith(false)
     expect(mockedOpenDocument).not.toHaveBeenCalled()
-    expect(port.getMarkdown).not.toHaveBeenCalled()
+
+    // identityActive is held: public Save is busy instead of enqueueing.
+    const getMarkdownCalls = port.getMarkdown.mock.calls.length
+    await expect(controller.save()).resolves.toEqual({ kind: 'busy' })
+    expect(port.getMarkdown).toHaveBeenCalledTimes(getMarkdownCalls)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    guard.requests[0].resolve('cancel')
+    await expect(openPromise).resolves.toEqual({ kind: 'canceled' })
+  })
+
+  it('Cancel cancels a dirty Open with identity/content/dirty untouched', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+
+    const openPromise = controller.openDocument()
+    await flush()
+    guard.requests[0].resolve('cancel')
+
+    await expect(openPromise).resolves.toEqual({ kind: 'canceled' })
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-1',
       displayPath: '/tmp/old.md',
       dirty: true,
       editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('Discard opens the native dialog without an intermediate editor focus', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    const open = deferred<OpenDocumentResult>()
+    mockedOpenDocument.mockReturnValueOnce(open.promise)
+
+    const openPromise = controller.openDocument()
+    await flush()
+    guard.requests[0].resolve('discard')
+    await flush()
+
+    expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
+    // No editor focus between the dirty guard and the native dialog.
+    expect(port.focus).not.toHaveBeenCalled()
+
+    open.resolve({ kind: 'canceled' })
+    await expect(openPromise).resolves.toEqual({ kind: 'canceled' })
+
+    // A canceled native Open returns to the original document, still dirty.
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('guarded Save succeeds before opening the native Open dialog', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedOpenDocument.mockResolvedValue({ kind: 'canceled' })
+
+    const openPromise = controller.openDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+
+    await expect(openPromise).resolves.toEqual({ kind: 'canceled' })
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'unsaved edits')
+    expect(mockedSaveDocument.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedOpenDocument.mock.invocationCallOrder[0],
+    )
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: false,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('guarded Save conflict cancels Open without opening the native dialog', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockResolvedValue({ kind: 'conflict' })
+
+    const openPromise = controller.openDocument()
+    await flush()
+    guard.requests[0].resolve('save')
+
+    await expect(openPromise).resolves.toEqual({ kind: 'canceled' })
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'conflict',
       transitionState: 'idle',
     })
   })
@@ -1751,7 +2214,7 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     })
   })
 
-  it('does not return needs-dirty-guard for a dirty document on explicit Save As', async () => {
+  it('explicit Save As skips the dirty guard for a dirty document', async () => {
     const { controller, port, setMarkdown, emitUserEdit } =
       makeActiveController('old identity')
     setMarkdown('unsaved edits')

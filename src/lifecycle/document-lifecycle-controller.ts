@@ -40,6 +40,28 @@ export type DocumentLifecycleState = {
 export type DocumentLifecycleListener = (state: DocumentLifecycleState) => void
 
 /**
+ * Dirty guard user choice, reported back through the presentation seam.
+ *
+ * `save` asks the controller to preserve the current content with the private
+ * save core before continuing; `discard` authorizes only the currently pending
+ * identity transition to replace the old content; `cancel` aborts the pending
+ * transition with identity/content/dirty untouched.
+ */
+export type DirtyGuardChoice = 'save' | 'discard' | 'cancel'
+
+/**
+ * Minimal Dirty Guard presentation seam (R4E4B).
+ *
+ * The App shell binds a presenter that mounts `DirtyGuardDialog` and resolves
+ * with the chosen action. The controller awaits the promise while it still
+ * owns the identity lane, keeps the editor readonly and keeps
+ * `identityActive` set - the guard never releases the lane before a choice.
+ */
+export type DirtyGuardPresenter = (
+  displayPath: string | null,
+) => Promise<DirtyGuardChoice> | DirtyGuardChoice
+
+/**
  * Renderer-owned Normal Save outcome.
  *
  * `needs-save-as` is an internal routing outcome, not a Rust/platform semantic
@@ -66,7 +88,7 @@ export type NormalSaveOutcome =
  */
 export type NewDocumentOutcome =
   | { kind: 'completed' }
-  | { kind: 'needs-dirty-guard' }
+  | { kind: 'canceled' }
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
 
@@ -78,7 +100,6 @@ export type NewDocumentOutcome =
  */
 export type OpenDocumentOutcome =
   | { kind: 'completed' }
-  | { kind: 'needs-dirty-guard' }
   | { kind: 'canceled' }
   | { kind: 'already-open'; window: string; displayPath: string }
   | { kind: 'busy'; displayPath: string }
@@ -90,16 +111,13 @@ export type OpenDocumentOutcome =
 /**
  * Renderer-owned Save As outcome for R4E3C.
  *
- * `needs-dirty-guard` is retained only as the shared identity wrapper's
- * hand-off capability: explicit Save As is itself a preservation action and
- * never returns it. `saved-current` is kept as the wrapper's typed surface
- * for the future dirty-guard private Save As core; the explicit flow folds
- * it into `completed` (the selected target was the current canonical file,
- * which is a successful Save As, not an identity switch).
+ * `saved-current` is the wrapper's typed surface for the dirty-guard private
+ * Save As core; the explicit flow folds it into `completed` (the selected
+ * target was the current canonical file, which is a successful Save As, not
+ * an identity switch).
  */
 export type SaveAsDocumentOutcome =
   | { kind: 'completed' }
-  | { kind: 'needs-dirty-guard' }
   | { kind: 'canceled' }
   | { kind: 'saved-current' }
   | { kind: 'conflict' }
@@ -112,9 +130,10 @@ export type SaveAsDocumentOutcome =
   | { kind: 'recovery-error' }
 
 type IdentityGateOutcome =
-  | { kind: 'needs-dirty-guard' }
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
+
+type DirtyGuardSaveOutcome = 'proceed' | 'canceled' | 'recovery-error'
 
 type IdentityOperationContext = {
   port: DocumentPort
@@ -139,12 +158,17 @@ const INITIAL_STATE: DocumentLifecycleState = {
  * New. R4E3B adds Open orchestration behind the same minimal identity wrapper.
  * R4E3C adds Save As orchestration behind that same wrapper, skipping the
  * dirty-guard hand-off because explicit Save As is a preservation action.
+ * R4E4B integrates the dirty guard INTO the identity wrapper: New/Open await
+ * the guard choice while still holding the lane and keeping the editor
+ * readonly, and a guarded Save runs the private save cores (never the public
+ * lane entries) before the pending transition may continue.
  */
 export class DocumentLifecycleController {
   private state: DocumentLifecycleState = { ...INITIAL_STATE }
   private readonly listeners = new Set<DocumentLifecycleListener>()
   private port: DocumentPort | null = null
   private unsubscribeUserEdit: Unsubscribe | null = null
+  private dirtyGuardPresenter: DirtyGuardPresenter | null = null
   private writeTail: Promise<void> = Promise.resolve()
   private identityTail: Promise<void> = Promise.resolve()
   private identityActive = false
@@ -167,6 +191,18 @@ export class DocumentLifecycleController {
     return () => {
       this.listeners.delete(listener)
     }
+  }
+
+  /**
+   * Bind the Dirty Guard presentation seam.
+   *
+   * The controller calls the presenter while an identity operation needs the
+   * user's Save / Discard / Cancel choice and awaits the returned promise
+   * without releasing the identity lane. Passing `null` unbinds the seam;
+   * a dirty transition then cancels itself (the safe non-destructive path).
+   */
+  bindDirtyGuardPresenter(presenter: DirtyGuardPresenter | null): void {
+    this.dirtyGuardPresenter = presenter
   }
 
   /**
@@ -303,13 +339,18 @@ export class DocumentLifecycleController {
    *
    * It owns only the common admission/cleanup sequence. Each operation's
    * file/editor core is supplied as a callback. `previousMarkdown` is captured
-   * after the dirty-guard hand-off and is local to this operation; it is never
-   * copied into controller state. New/Open run the dirty-guard hand-off;
-   * Save As skips it because it never discards content.
+   * while the editor is readonly, before the dirty guard runs, and is local to
+   * this operation; it is never copied into controller state. New/Open run the
+   * dirty guard INSIDE the held identity lane (identityActive stays set, the
+   * editor stays readonly and the lane is never released before a choice);
+   * Save As skips the guard because it never discards content.
+   * `canceledOutcome` is what the wrapper returns when the guard cancels the
+   * pending transition.
    */
   private async runIdentityOperation<T extends { kind: string }>(
     transitionState: 'new' | 'opening' | 'save-as',
     guardDirty: boolean,
+    canceledOutcome: T,
     core: (context: IdentityOperationContext) => Promise<T>,
   ): Promise<T | IdentityGateOutcome> {
     if (this.recoveryError) {
@@ -338,13 +379,20 @@ export class DocumentLifecycleController {
         return { kind: 'recovery-error' }
       }
 
-      if (guardDirty && this.state.dirty) {
-        return { kind: 'needs-dirty-guard' }
-      }
-
       const read = port.getMarkdown()
       if (!read.ok) {
         return { kind: 'editor-unavailable' }
+      }
+
+      if (guardDirty && this.state.dirty) {
+        const guardResult = await this.runDirtyGuard(read.markdown)
+        if (guardResult === 'canceled') {
+          return canceledOutcome
+        }
+        if (guardResult === 'recovery-error') {
+          return { kind: 'recovery-error' }
+        }
+        // 'proceed' - the user discarded or the guarded Save succeeded.
       }
 
       return await core({
@@ -377,10 +425,107 @@ export class DocumentLifecycleController {
     }
   }
 
+  /**
+   * Await the Dirty Guard choice through the presentation seam.
+   *
+   * The seam is awaited while the identity wrapper still owns the lane and
+   * keeps the editor readonly, so no editor focus can be taken between the
+   * guard and a following native dialog. With no bound presenter the pending
+   * transition cancels itself: the safe, non-destructive default.
+   */
+  private presentDirtyGuard(): Promise<DirtyGuardChoice> {
+    const presenter = this.dirtyGuardPresenter
+    if (!presenter) {
+      return Promise.resolve('cancel')
+    }
+    try {
+      return Promise.resolve(presenter(this.state.displayPath))
+    } catch {
+      // A broken presentation layer must never discard content; cancel is
+      // the fail-safe choice.
+      return Promise.resolve('cancel')
+    }
+  }
+
+  /**
+   * Run the dirty guard and map the choice onto the pending identity
+   * operation. `discard` only authorizes the current transition to replace
+   * the old content - it never clears dirty/identity/revision here. `save`
+   * runs the private save cores inside the already-owned identity lane.
+   */
+  private async runDirtyGuard(
+    markdown: string,
+  ): Promise<DirtyGuardSaveOutcome> {
+    const choice = await this.presentDirtyGuard()
+    if (choice === 'discard') {
+      return 'proceed'
+    }
+    if (choice === 'cancel') {
+      return 'canceled'
+    }
+    return this.runDirtyGuardSave(markdown)
+  }
+
+  /**
+   * Guarded Save. This intentionally calls the private save cores directly
+   * and never the public lane entries: public `save()` would re-enter write
+   * lane admission and report `busy` while identity owns the lane.
+   *
+   * Every blocked outcome (conflict, read/write failure, invalid session,
+   * editor unavailable, Save As canceled/already-open/busy/superseded)
+   * cancels the pending New/Open and keeps the current document active with
+   * its existing saveState/dirty semantics. Only `recovery-error` keeps the
+   * fail-closed latch and the readonly editor.
+   */
+  private async runDirtyGuardSave(
+    markdown: string,
+  ): Promise<DirtyGuardSaveOutcome> {
+    if (this.recoveryError) {
+      return 'recovery-error'
+    }
+
+    if (this.state.sessionId === null) {
+      const outcome = await this.runSaveAsCore(markdown)
+      switch (outcome.kind) {
+        case 'completed':
+        case 'saved-current':
+          return 'proceed'
+        case 'canceled':
+        case 'conflict':
+        case 'already-open':
+        case 'busy':
+        case 'superseded':
+        case 'read-failed':
+        case 'write-failed':
+        case 'editor-unavailable':
+          return 'canceled'
+        case 'recovery-error':
+          return 'recovery-error'
+      }
+    }
+
+    const outcome = await this.runSaveCore()
+    switch (outcome.kind) {
+      case 'saved':
+        return 'proceed'
+      case 'needs-save-as':
+      case 'busy':
+      case 'conflict':
+      case 'invalid-session':
+      case 'read-failed':
+      case 'write-failed':
+      case 'editor-unavailable':
+        return 'canceled'
+      case 'recovery-error':
+        return 'recovery-error'
+    }
+  }
+
   private runNewIdentity(): Promise<NewDocumentOutcome> {
     return this.runIdentityOperation<NewDocumentOutcome>(
       'new',
       true,
+      { kind: 'canceled' },
       (context) => this.runNewCore(context.port, context.previousMarkdown),
     )
   }
@@ -409,6 +554,7 @@ export class DocumentLifecycleController {
     return this.runIdentityOperation<OpenDocumentOutcome>(
       'opening',
       true,
+      { kind: 'canceled' },
       (context) => this.runOpenCore(context.port, context.previousMarkdown),
     )
   }
@@ -529,6 +675,7 @@ export class DocumentLifecycleController {
     return this.runIdentityOperation<SaveAsDocumentOutcome>(
       'save-as',
       false,
+      { kind: 'canceled' },
       (context) => this.runSaveAsCore(context.previousMarkdown),
     )
   }
