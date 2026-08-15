@@ -162,14 +162,17 @@
   display: flex;
   justify-content: center;
   align-items: center;
-  height: 32px;
+  /* Match the body line box (16px × 1.78) so the bullet/number glyph centers
+     on the first text line instead of floating above it. */
+  height: 1.78em;
   width: 24px;
   flex: none;
   cursor: pointer;
 }
 .alizarin-editor .milkdown .milkdown-list-item-block .label-wrapper .label {
-  height: 32px;
-  padding: 4px 0;
+  height: 1.78em;
+  line-height: 1.78em;
+  padding: 0;
   width: 24px;
   text-align: right;
 }

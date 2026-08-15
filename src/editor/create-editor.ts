@@ -17,7 +17,7 @@
  * unusable.
  */
 
-import { Editor, rootCtx, defaultValueCtx, editorViewOptionsCtx } from '@milkdown/kit/core'
+import { Editor, rootCtx, defaultValueCtx, editorViewOptionsCtx, editorViewCtx } from '@milkdown/kit/core'
 import { indentConfig } from '@milkdown/kit/plugin/indent'
 import { listenerCtx } from '@milkdown/kit/plugin/listener'
 import {
@@ -89,7 +89,13 @@ export function createEditor(
       // usable. This is Milkdown's own lifecycle signal; no polling, timers or
       // DOM probing.
       const listener = ctx.get(listenerCtx)
-      listener.mounted(() => options.onReady?.(port))
+      listener.mounted((readyCtx) => {
+        options.onReady?.(port)
+        // v6 "open -> caret ready" (DESIGN_HANDOFF §6): the editor takes focus
+        // as soon as it mounts so the first keystroke lands in the document
+        // without a click.
+        readyCtx.get(editorViewCtx).focus()
+      })
     })
     .use(R35_EDITOR_PLUGINS)
     .use(selectionToolbarTooltip)
