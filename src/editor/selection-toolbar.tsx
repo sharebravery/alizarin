@@ -99,6 +99,8 @@ class SelectionToolbarView {
   private readonly content: HTMLElement
   private readonly root: Root
   private readonly provider: TooltipProvider
+  /** Set on destroy; a deferred blur callback must not touch a dead ctx. */
+  private destroyed = false
 
   constructor(ctx: Ctx, view: EditorView) {
     this.ctx = ctx
@@ -141,6 +143,7 @@ class SelectionToolbarView {
   }
 
   update = (view: EditorView, prevState?: EditorState): void => {
+    if (this.destroyed) return
     this.provider.update(view, prevState)
     const state = activeState(this.ctx, view.state)
     this.root.render(
@@ -151,7 +154,12 @@ class SelectionToolbarView {
     )
   }
 
+  isShown(): boolean {
+    return this.provider.element.dataset.show === 'true'
+  }
+
   destroy = (): void => {
+    this.destroyed = true
     this.provider.destroy()
     this.root.unmount()
     this.content.remove()
@@ -161,8 +169,40 @@ class SelectionToolbarView {
 /** Attach the selection toolbar view to the tooltip plugin. Called from the
  *  centralized construction path in `create-editor.ts`. */
 export function configureSelectionToolbar(ctx: Ctx): void {
+  let toolbarView: SelectionToolbarView | null = null
   ctx.set(selectionToolbarTooltip.key, {
-    view: (view) => new SelectionToolbarView(ctx, view),
+    view: (view) => {
+      toolbarView = new SelectionToolbarView(ctx, view)
+      return toolbarView
+    },
+    props: {
+      // v6 (DESIGN_HANDOFF §10): Escape dismisses the contextual toolbar by
+      // collapsing the selection back to a caret. Only when the toolbar is
+      // actually shown, so plain editing is unaffected.
+      handleKeyDown: (view, event) => {
+        if (event.key !== 'Escape' || !toolbarView?.isShown()) return false
+        const { from } = view.state.selection
+        view.dispatch(
+          view.state.tr.setSelection(TextSelection.create(view.state.doc, from, from)),
+        )
+        return true
+      },
+      // Visibility is decided on transactions; focus loss alone must also hide
+      // the toolbar, and regaining focus with a valid selection must re-show
+      // it. Re-run the provider's shouldShow on both DOM events. The blur
+      // update is deferred one tick: `blur` fires before `activeElement`
+      // settles, so `view.hasFocus()` would still report true at handler time.
+      handleDOMEvents: {
+        blur: (view) => {
+          setTimeout(() => toolbarView?.update(view), 0)
+          return false
+        },
+        focus: (view) => {
+          toolbarView?.update(view)
+          return false
+        },
+      },
+    },
   })
 }
 

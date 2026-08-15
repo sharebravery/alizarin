@@ -33,10 +33,9 @@
 .alizarin-editor .milkdown .ProseMirror:focus {
   outline: none;
 }
-.alizarin-editor .milkdown .ProseMirror:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 42%, transparent);
-  outline-offset: 2px;
-}
+/* No focus ring around the editor surface: focus is represented by the caret
+   alone (DESIGN_HANDOFF §18). Interactive controls inside the editor (toolbar
+   buttons, link input) keep their own focus-visible states below. */
 /* Selection tint uses the accent at low opacity (tokens: very light selection). */
 .alizarin-editor .milkdown .ProseMirror ::selection,
 .alizarin-editor .milkdown .ProseMirror ::-moz-selection {
@@ -372,7 +371,15 @@
 }
 
 /* ---- Selection toolbar (DESIGN_HANDOFF §10 + Prototype v6: one compact
-   horizontal surface, appears only for a meaningful selection) ---- */
+   horizontal surface, appears only for a meaningful selection) ----
+   The tooltip provider toggles `data-show`; when false the floating surfaces
+   must be truly invisible, not merely attribute-hidden. */
+.alizarin-editor .milkdown .milkdown-toolbar[data-show='false'],
+.alizarin-editor .milkdown .milkdown-link-edit[data-show='false'],
+.alizarin-editor .milkdown .milkdown-link-preview[data-show='false'] {
+  display: none;
+}
+
 .alizarin-editor .milkdown .milkdown-toolbar {
   position: absolute;
   z-index: 30;
@@ -422,27 +429,34 @@
 }
 
 /* ---- Link popover (DESIGN_HANDOFF §11 + Prototype v6: compact contextual
-   URL edit; never permanently occupies the document surface) ---- */
+   URL edit; never permanently occupies the document surface) ----
+   Official @milkdown/components DOM contract: the floating outer element
+   (`.milkdown-link-edit` / `.milkdown-link-preview`) is positioned and hidden
+   via `data-show`; the real surface is the inner wrapper (`.link-edit` /
+   `.link-preview`), which carries the layout. Structural contract only - all
+   visuals are Alizarin tokens. No Crepe CSS, no stock visual theme. */
 .alizarin-editor .milkdown .milkdown-link-edit,
 .alizarin-editor .milkdown .milkdown-link-preview {
   position: absolute;
   z-index: 30;
+}
+
+.alizarin-editor .milkdown .milkdown-link-edit .link-edit {
+  width: 330px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
   border: 1px solid var(--hairline-strong);
   border-radius: 9px;
   background: color-mix(in srgb, var(--paper) 96%, transparent);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.11);
   backdrop-filter: blur(16px);
 }
-.alizarin-editor .milkdown .milkdown-link-edit {
-  width: 330px;
-  padding: 8px;
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-.alizarin-editor .milkdown .milkdown-link-edit .input-area {
+.alizarin-editor .milkdown .milkdown-link-edit .link-edit .input-area {
   height: 31px;
   flex: 1;
+  min-width: 0;
   border: 1px solid var(--hairline-strong);
   border-radius: 6px;
   background: var(--paper);
@@ -452,40 +466,48 @@
   color: var(--ink-2);
   outline: none;
 }
-.alizarin-editor .milkdown .milkdown-link-edit .input-area:focus {
+.alizarin-editor .milkdown .milkdown-link-edit .link-edit .input-area:focus {
   border-color: color-mix(in srgb, var(--accent) 42%, transparent);
 }
-.alizarin-editor .milkdown .milkdown-link-edit .button {
+.alizarin-editor .milkdown .milkdown-link-edit .link-edit .button {
   color: var(--accent-strong);
   cursor: pointer;
   border-radius: 5px;
   padding: 4px;
   display: grid;
   place-items: center;
+  flex: none;
 }
-.alizarin-editor .milkdown .milkdown-link-edit .button:hover {
+.alizarin-editor .milkdown .milkdown-link-edit .link-edit .button:hover {
   background: var(--paper-soft);
 }
-.alizarin-editor .milkdown .milkdown-link-preview {
+
+.alizarin-editor .milkdown .milkdown-link-preview .link-preview {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 4px;
+  padding: 4px 6px;
   max-width: 420px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--paper) 96%, transparent);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.11);
+  backdrop-filter: blur(16px);
 }
-.alizarin-editor .milkdown .milkdown-link-preview .button {
+.alizarin-editor .milkdown .milkdown-link-preview .link-preview .button {
   color: var(--muted);
   cursor: pointer;
   border-radius: 5px;
   padding: 4px;
   display: grid;
   place-items: center;
+  flex: none;
 }
-.alizarin-editor .milkdown .milkdown-link-preview .button:hover {
+.alizarin-editor .milkdown .milkdown-link-preview .link-preview .button:hover {
   background: var(--paper-soft);
   color: var(--ink);
 }
-.alizarin-editor .milkdown .milkdown-link-preview .link-display {
+.alizarin-editor .milkdown .milkdown-link-preview .link-preview .link-display {
   font-size: 11px;
   color: var(--ink-2);
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 80%, transparent);

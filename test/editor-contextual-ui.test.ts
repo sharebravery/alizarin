@@ -193,9 +193,9 @@ describe('selection toolbar visibility rules (DESIGN_HANDOFF §10)', () => {
     selectAll(handle)
     await waitForToolbar(true)
 
-    // Focus moves out of the editor -> toolbar hides.
+    // Focus moves out of the editor -> toolbar hides, with no transaction
+    // needed (the blur handler re-evaluates visibility itself).
     viewOf(handle).dom.blur()
-    select(handle, 0, 0)
     await waitForToolbar(false)
   })
 
@@ -208,6 +208,24 @@ describe('selection toolbar visibility rules (DESIGN_HANDOFF §10)', () => {
     // Readonly hides the toolbar on the next state change.
     select(handle, 0, 0)
     await waitForToolbar(false)
+  })
+
+  it('Escape dismisses the toolbar by collapsing the selection (DESIGN_HANDOFF §10)', async () => {
+    viewOf(handle).focus()
+    selectAll(handle)
+    await waitForToolbar(true)
+    expect(viewOf(handle).state.selection.empty).toBe(false)
+
+    viewOf(handle).dom.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    await waitForToolbar(false)
+    expect(viewOf(handle).state.selection.empty).toBe(true)
   })
 
   it('exposes exactly the approved action set', async () => {
