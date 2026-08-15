@@ -6,6 +6,10 @@ on:
       - rewrite/tauri
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   platform-checks:
     name: ${{ matrix.os }} checks
@@ -39,7 +43,19 @@ jobs:
         run: pnpm test
 
       - name: Setup Rust
+        id: rust-toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: rust-${{ runner.os }}-${{ steps.rust-toolchain.outputs.cachekey }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            rust-${{ runner.os }}-${{ steps.rust-toolchain.outputs.cachekey }}-
 
       - name: Cargo test
         working-directory: src-tauri
