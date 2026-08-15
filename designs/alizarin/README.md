@@ -1,6 +1,6 @@
 # Alizarin design assets
 
-Status: **R3.5B editor + R4 Lifecycle UX approved**
+Status: **R3.5B editor + R4 Lifecycle UX approved; R4 implementation complete**
 
 ## Current authority
 
@@ -8,7 +8,7 @@ Read `docs/DESIGN_HANDOFF.md` first.
 
 Current design authority:
 
-- `docs/DESIGN_HANDOFF.md` — binding UX/review contract, including approved R4 lifecycle UX;
+- `docs/DESIGN_HANDOFF.md` — binding UX/review contract, including approved R4 lifecycle UX and current app-chrome visual rules;
 - `Alizarin Prototype v6.html` — approved current editor interaction reference;
 - `tokens.md` — approved visual tokens / brand / shell geometry;
 - `brand/Alizarin Brand v1.html` — approved brand system;
@@ -26,6 +26,7 @@ Prototype v6 is an interaction/design reference, not production DOM architecture
 - simplified pompon chrysanthemum is the product mark;
 - document remains visually dominant;
 - at rest the editor is page + text + caret;
+- titlebar and editor are one continuous visual plane, with no full-width divider/shadow between them;
 - no permanent formatting toolbar, block handle, persistent `+`, current-block marker or baseline slash palette;
 - production editor uses `@milkdown/react` + `@milkdown/kit` and Alizarin-owned UI;
 - Crepe is not the production editor UI.
@@ -51,7 +52,7 @@ Native OS chrome may differ. Editor behavior and lifecycle interaction must rema
 
 ## R4 lifecycle design
 
-The Lifecycle UX Gate is approved in `docs/DESIGN_HANDOFF.md §23–24`.
+The Lifecycle UX Gate is approved in `docs/DESIGN_HANDOFF.md §23–24`, and its R4 implementation is complete.
 
 Frozen behavior includes:
 
@@ -64,4 +65,4 @@ Frozen behavior includes:
 - explicit lifecycle/native-dialog focus restoration;
 - localization-ready semantic outcome → renderer copy boundary, without adding an i18n dependency in R4.
 
-R4 implementation may now proceed without redesigning the approved v6 editor surface.
+Future work must preserve this approved lifecycle behavior while moving through the remaining R5/R6+ scope; do not redesign the v6 editor or R4 lifecycle UX incidentally.
