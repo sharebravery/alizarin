@@ -25,9 +25,13 @@ R4 — Document lifecycle + FileSession is complete.
 
 R5A/R5B Markdown fidelity work is complete: the production round-trip corpus is characterized, YAML frontmatter is preserved, inline attribute-less `<br>` is normalized safely, and no requested fixture remains LOSSY.
 
-Immediate next checkpoint: a small UI Foundation convergence pass for the already-approved shadcn/ui + Tailwind strategy and the continuous titlebar/editor visual plane. This checkpoint does not add product features or change lifecycle/editor architecture.
+Immediate next checkpoint: UI Foundation convergence for the approved shadcn/ui + Tailwind strategy and the continuous titlebar/editor visual plane. The binding implementation contract is `docs/UI_FOUNDATION.md`; execution must follow it rather than choosing UI base, focus behavior, styling boundaries, or migration scope independently.
 
 After that, finish the remaining R5 external-change conflict hardening and Windows/macOS compatibility acceptance before moving to R6 folder/sidebar work.
+
+## Execution rule
+
+Small, low-risk changes may use a short linear task prompt. Architecture-sensitive or failure-prone work must be specified before implementation with the relevant decisions, data/state structures, API/ownership boundaries, ordered execution steps, non-goals, and acceptance criteria. The execution AI implements that frozen contract; it does not invent missing architecture policy.
 
 Do not start implementation from this README alone. Read, in order:
 
@@ -37,5 +41,6 @@ Do not start implementation from this README alone. Read, in order:
 4. `docs/FILE_SAFETY.md`
 5. `docs/DESIGN_HANDOFF.md`
 6. `docs/IMPLEMENTATION_PLAN.md`
+7. the current phase/checkpoint execution specification when one exists (currently `docs/UI_FOUNDATION.md`)
 
 Runtime decision/history constraints are in `docs/TAURI_REWRITE.md`.
