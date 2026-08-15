@@ -45,9 +45,12 @@ describe('Alizarin R1 multi-window boundary', () => {
   })
 
   it('creates a second editor window from the New Window entry', async () => {
-    const button = await $('[aria-label="New window"]')
-    assert.ok(await button.isExisting(), 'New Window entry must render')
-    await button.click()
+    const menuButton = await $('[data-testid="document-menu-button"]')
+    assert.ok(await menuButton.isExisting(), 'document menu must render')
+    await menuButton.click()
+    const newWindowItem = await $('[data-testid="document-menu-new-window"]')
+    assert.ok(await newWindowItem.isExisting(), 'New Window entry must render')
+    await newWindowItem.click()
 
     await browser.waitUntil(
       async () => (await browser.tauri.listWindows()).includes('editor-1'),

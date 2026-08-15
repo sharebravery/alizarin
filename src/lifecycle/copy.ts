@@ -11,6 +11,29 @@ export const lifecycleCopy = {
   /** Display label for a window with no file identity (DESIGN_HANDOFF §23.7). */
   untitled: 'Untitled',
 
+  /** Compact titlebar overflow menu (R4F document commands). */
+  documentMenu: {
+    openMenu: 'Document menu',
+    newDocument: 'New Document',
+    openFile: 'Open File…',
+    save: 'Save',
+    saveAs: 'Save As…',
+    newWindow: 'New Window',
+  },
+
+  /**
+   * Titlebar status signals (DESIGN_HANDOFF §20, §23.7). The warning
+   * indicator is an accessible button that reopens the existing recoverable
+   * error dialog while the condition remains actionable.
+   */
+  titlebarStatus: {
+    dirty: 'Unsaved changes',
+    conflict: 'Save conflict',
+    error: 'Save error',
+    showError: 'Show error details',
+    saving: 'Saving…',
+  },
+
   dirtyGuard: {
     title: 'Save changes?',
     body: "Your changes will be lost if you don't save them.",

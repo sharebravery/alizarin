@@ -1,14 +1,14 @@
+import { useState } from 'react'
 import { useUiStore } from '@/stores/ui-store'
-import { platform } from '@/platform'
 import { lifecycleCopy } from '@/lifecycle/copy'
 import type { DocumentLifecycleState } from '@/lifecycle/document-lifecycle-controller'
 
 /**
- * R1 titlebar: the Alizarin visual frame plus the minimal New Window entry.
+ * R1 titlebar: the Alizarin visual frame plus the shell-level chrome.
  *
  * The sidebar toggle is wired to the runtime-independent UI store. The New
- * Window entry is the only window action exposed in R1 - it routes through the
- * `platform.windows` boundary, so Rust allocates the editor label and builds the
+ * Window entry routes through the `platform.windows` boundary (the handler
+ * comes from the App shell), so Rust allocates the editor label and builds the
  * window.
  *
  * R4E4D replaces the hardcoded product name with the real document identity
@@ -17,6 +17,12 @@ import type { DocumentLifecycleState } from '@/lifecycle/document-lifecycle-cont
  * from the controller state the App already subscribes to - the titlebar
  * never builds a second lifecycle state (DESIGN_HANDOFF §23.7).
  *
+ * R4F adds the compact overflow menu with the document commands
+ * (New Document / Open File… / Save / Save As… / New Window). It is a pure
+ * presentation surface: every command is a prop wired by the App to the
+ * existing DocumentLifecycleController / platform boundary - no command bus,
+ * service, store or queue. The menu also owns no lifecycle state.
+ *
  * `data-tauri-drag-region` makes the strip draggable in Tauri's webview,
  * replacing the Electron-only `-webkit-app-region` hint (which WKWebView
  * ignores). Interactive children such as the buttons stay clickable.
@@ -24,27 +30,56 @@ import type { DocumentLifecycleState } from '@/lifecycle/document-lifecycle-cont
 export type TitlebarProps = {
   /** Lifecycle snapshot owned by the App's DocumentLifecycleController. */
   state: DocumentLifecycleState | null
+  onNewDocument: () => void
+  onOpenFile: () => void
+  onSave: () => void
+  onSaveAs: () => void
+  onNewWindow: () => void
+  /** Reopen the existing recoverable conflict/error dialog, when active. */
+  onOpenError: () => void
 }
 
-export function Titlebar({ state }: TitlebarProps) {
+export function Titlebar({
+  state,
+  onNewDocument,
+  onOpenFile,
+  onSave,
+  onSaveAs,
+  onNewWindow,
+  onOpenError,
+}: TitlebarProps) {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
   const toggleSidebar = useUiStore((s) => s.toggleSidebar)
+  const [menuOpen, setMenuOpen] = useState(false)
   const displayPath = state?.displayPath ?? null
   const fileName = displayPath?.trim()
     ? (displayPath.split(/[\\/]/).pop() ?? lifecycleCopy.untitled)
     : lifecycleCopy.untitled
   const saving = state?.saveState === 'saving'
+  const conflictOrError =
+    (state?.saveState === 'conflict' || state?.saveState === 'error') &&
+    state?.transitionState !== 'recovery-error'
   const dirty = state?.dirty === true
+  const isMac = document.documentElement.dataset.platform === 'darwin'
+  const shortcut = {
+    newDocument: isMac ? '⌘N' : 'Ctrl+N',
+    openFile: isMac ? '⌘O' : 'Ctrl+O',
+    save: isMac ? '⌘S' : 'Ctrl+S',
+    saveAs: isMac ? '⇧⌘S' : 'Ctrl+Shift+S',
+    newWindow: isMac ? '⇧⌘N' : 'Ctrl+Shift+N',
+  }
+  const warningLabel =
+    state?.saveState === 'conflict'
+      ? lifecycleCopy.titlebarStatus.conflict
+      : lifecycleCopy.titlebarStatus.error
 
-  async function handleNewWindow() {
-    // Rust creates the window and assigns its label. R1 has no toast/error UI
-    // wired for window creation; surface failures in the console until the
-    // lifecycle presentation layer lands in R4.
-    try {
-      await platform.windows.newWindow()
-    } catch (err) {
-      console.error('[alizarin] failed to create a new window', err)
-    }
+  function closeMenu() {
+    setMenuOpen(false)
+  }
+
+  function run(command: () => void) {
+    closeMenu()
+    command()
   }
 
   return (
@@ -66,11 +101,11 @@ export function Titlebar({ state }: TitlebarProps) {
       </div>
 
       <div className="doc-title">
-        {!saving && dirty && (
+        {!saving && !conflictOrError && dirty && (
           <span
             className="dirty-dot"
             data-testid="titlebar-dirty-dot"
-            aria-label="Unsaved changes"
+            aria-label={lifecycleCopy.titlebarStatus.dirty}
           />
         )}
         <span className="doc-name" data-testid="titlebar-doc-name">
@@ -78,8 +113,34 @@ export function Titlebar({ state }: TitlebarProps) {
         </span>
         {saving && (
           <span className="saving-label" data-testid="titlebar-saving">
-            Saving…
+            {lifecycleCopy.titlebarStatus.saving}
           </span>
+        )}
+        {!saving && conflictOrError && (
+          <button
+            type="button"
+            className="titlebar-warning"
+            data-testid="titlebar-warning"
+            aria-label={warningLabel}
+            title={lifecycleCopy.titlebarStatus.showError}
+            onClick={onOpenError}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M8 2.2 14.4 13H1.6L8 2.2Z"
+                stroke="currentColor"
+                strokeWidth="1.2"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M8 6.4v3"
+                stroke="currentColor"
+                strokeWidth="1.2"
+                strokeLinecap="round"
+              />
+              <circle cx="8" cy="11.2" r="0.9" fill="currentColor" />
+            </svg>
+          </button>
         )}
       </div>
 
@@ -87,20 +148,86 @@ export function Titlebar({ state }: TitlebarProps) {
         <button
           type="button"
           className="icon-btn"
-          aria-label="New window"
-          title="New window"
-          onClick={handleNewWindow}
+          aria-label={lifecycleCopy.documentMenu.openMenu}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title={lifecycleCopy.documentMenu.openMenu}
+          data-testid="document-menu-button"
+          onClick={() => setMenuOpen((open) => !open)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              closeMenu()
+            }
+          }}
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <rect x="2" y="2.5" width="8.5" height="8.5" rx="1.4" stroke="currentColor" strokeWidth="1.2" />
-            <path
-              d="M6 13.5h6.1a1.4 1.4 0 0 0 1.4-1.4V6"
-              stroke="currentColor"
-              strokeWidth="1.2"
-              strokeLinecap="round"
-            />
-          </svg>
+          <span className="more-dot" aria-hidden="true">
+            •••
+          </span>
         </button>
+        {menuOpen && (
+          <>
+            <div className="menu-backdrop" onClick={closeMenu} />
+            <div
+              className="menu"
+              role="menu"
+              aria-label={lifecycleCopy.documentMenu.openMenu}
+              data-testid="document-menu"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  closeMenu()
+                }
+              }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="document-menu-new"
+                onClick={() => run(onNewDocument)}
+              >
+                <span>{lifecycleCopy.documentMenu.newDocument}</span>
+                <span className="shortcut">{shortcut.newDocument}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="document-menu-open"
+                onClick={() => run(onOpenFile)}
+              >
+                <span>{lifecycleCopy.documentMenu.openFile}</span>
+                <span className="shortcut">{shortcut.openFile}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="document-menu-save"
+                onClick={() => run(onSave)}
+              >
+                <span>{lifecycleCopy.documentMenu.save}</span>
+                <span className="shortcut">{shortcut.save}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="document-menu-save-as"
+                onClick={() => run(onSaveAs)}
+              >
+                <span>{lifecycleCopy.documentMenu.saveAs}</span>
+                <span className="shortcut">{shortcut.saveAs}</span>
+              </button>
+              <hr />
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="document-menu-new-window"
+                onClick={() => run(onNewWindow)}
+              >
+                <span>{lifecycleCopy.documentMenu.newWindow}</span>
+                <span className="shortcut">{shortcut.newWindow}</span>
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </header>
   )
