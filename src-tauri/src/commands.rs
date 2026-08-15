@@ -4,13 +4,12 @@
 // Tauri `WebviewWindow` context. `identity` takes no window id/label argument -
 // it returns the label of the `WebviewWindow` that invoked it, which is the
 // only proof of caller identity the renderer can never forge. `new_window`
-// allocates a fresh editor label from `AppState` and builds a new Alizarin
-// `WebviewWindow` that loads the same application shell as `main`.
+// is an async Tauri command that allocates a fresh editor label from `AppState`
+// and builds a new Alizarin `WebviewWindow` from the configured `main` window
+// config (ARCHITECTURE.md §12).
 
 use serde::Serialize;
-use tauri::{
-    AppHandle, State, TitleBarStyle, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, State, WebviewWindow, WebviewWindowBuilder};
 
 use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
@@ -34,11 +33,12 @@ pub struct WindowIdentity {
 /// passes no label of its own. Each editor window coexists independently and
 /// loads the same shell as `main`.
 #[tauri::command]
-pub fn new_window(app: AppHandle, state: State<'_, AppState>) -> CommandResult<NewWindowResult> {
+pub async fn new_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<NewWindowResult> {
     let label = state.next_editor_label();
-    build_editor_window(&app, &label).map_err(|err| {
-        CommandError::window_create(format!("failed to build editor window {label}: {err}"))
-    })?;
+    build_editor_window(&app, &label)?;
     Ok(NewWindowResult { label })
 }
 
@@ -53,17 +53,27 @@ pub fn identity(window: WebviewWindow) -> WindowIdentity {
     }
 }
 
-/// Build an editor `WebviewWindow` mirroring the statically configured `main`
-/// window. Tauri offers no "clone main config" path for dynamically created
-/// windows, so geometry/titlebar are restated here - keep them in sync with
-/// `app.windows[0]` in `tauri.conf.json`.
-fn build_editor_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, tauri::Error> {
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .title("Alizarin")
-        .inner_size(1260.0, 824.0)
-        .min_inner_size(720.0, 480.0)
-        .decorations(true)
-        .title_bar_style(TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .build()
+/// Build an editor `WebviewWindow` from the configured `main` window.
+///
+/// The dynamic window clones `app.windows[0]` (`tauri.conf.json`) and only
+/// replaces the label, so geometry/titlebar policy is configured once instead
+/// of being restated per-platform in Rust. `WebviewWindowBuilder::from_config`
+/// is the supported cross-platform Tauri API; it keeps macOS-only titlebar
+/// options out of shared code (ARCHITECTURE.md §12).
+fn build_editor_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, CommandError> {
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .cloned()
+        .ok_or_else(|| CommandError::window_create("configured `main` window not found"))?;
+    config.label = label.to_owned();
+
+    WebviewWindowBuilder::from_config(app, &config)
+        .and_then(|builder| builder.build())
+        .map_err(|err| {
+            CommandError::window_create(format!("failed to build editor window {label}: {err}"))
+        })
 }

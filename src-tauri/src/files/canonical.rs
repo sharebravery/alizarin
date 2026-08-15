@@ -198,12 +198,11 @@ mod tests {
 
     #[test]
     fn new_target_without_file_name_fails() {
-        let dir = test_dir("no-name");
-        // A path ending in `..` has no file name but does not exist (its
-        // parent component `no-such-subdir` is missing), so it reaches the
-        // file-name check instead of the canonicalize-existing branch.
-        let target = dir.join("no-such-subdir").join("..");
-        let err = canonicalize_target(&target).expect_err("must fail");
+        // An empty path has no file name on every platform, so it reaches the
+        // file-name check without depending on platform-specific `..`
+        // resolution semantics.
+        let target = Path::new("");
+        let err = canonicalize_target(target).expect_err("must fail");
         assert!(matches!(err, FileError::InvalidTarget { .. }));
     }
 }

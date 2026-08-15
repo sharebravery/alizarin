@@ -33,6 +33,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "macOS": {
+      "minimumSystemVersion": "14.0"
+    },
     "icon": ["../build/icon.png", "../build/icon.icns", "../build/icon.ico"]
   }
 }

@@ -27,9 +27,9 @@
   background: var(--paper);
   position: relative;
   z-index: 8;
-  -webkit-app-region: drag;
 }
-/* macOS: clear the native traffic lights (titleBarStyle: hiddenInset). */
+/* macOS: clear the native traffic lights (titleBarStyle: Overlay +
+   hiddenTitle in tauri.conf.json). Dragging uses `data-tauri-drag-region`. */
 [data-platform='darwin'] .titlebar {
   padding-left: 78px;
 }
@@ -39,7 +39,6 @@
   align-items: center;
   gap: 12px;
   min-width: 0;
-  -webkit-app-region: no-drag;
 }
 
 .doc-title {
@@ -74,7 +73,6 @@
   position: relative;
   display: flex;
   align-items: center;
-  -webkit-app-region: no-drag;
 }
 
 .icon-btn {
@@ -105,7 +103,6 @@
   position: fixed;
   inset: 0;
   z-index: 39;
-  -webkit-app-region: no-drag;
 }
 .menu {
   position: absolute;
@@ -119,7 +116,6 @@
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.11);
   backdrop-filter: blur(16px);
   z-index: 40;
-  -webkit-app-region: no-drag;
 }
 .menu button {
   border: 0;
