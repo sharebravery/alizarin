@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { platform, type SaveDocumentResult } from '@/platform'
+import {
+  platform,
+  type CommitOpenResult,
+  type OpenDocumentResult,
+  type SaveDocumentResult,
+} from '@/platform'
 import type {
   DocumentPort,
   EditorReadResult,
@@ -10,6 +15,7 @@ import {
   DocumentLifecycleController,
   type DocumentLifecycleState,
   type NewDocumentOutcome,
+  type OpenDocumentOutcome,
 } from '../src/lifecycle/document-lifecycle-controller'
 
 vi.mock('@/platform', () => ({
@@ -17,12 +23,18 @@ vi.mock('@/platform', () => ({
     documents: {
       saveDocument: vi.fn(),
       clearActive: vi.fn(),
+      openDocument: vi.fn(),
+      commitOpen: vi.fn(),
+      abortOpen: vi.fn(),
     },
   },
 }))
 
 const mockedSaveDocument = vi.mocked(platform.documents.saveDocument)
 const mockedClearActive = vi.mocked(platform.documents.clearActive)
+const mockedOpenDocument = vi.mocked(platform.documents.openDocument)
+const mockedCommitOpen = vi.mocked(platform.documents.commitOpen)
+const mockedAbortOpen = vi.mocked(platform.documents.abortOpen)
 
 const INITIAL_STATE: DocumentLifecycleState = {
   sessionId: null,
@@ -256,6 +268,9 @@ describe('DocumentLifecycleController Normal Save write lane', () => {
     mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
     mockedClearActive.mockReset()
     mockedClearActive.mockResolvedValue({ kind: 'cleared' })
+    mockedOpenDocument.mockReset()
+    mockedCommitOpen.mockReset()
+    mockedAbortOpen.mockReset()
   })
 
   function makeActiveController(initialMarkdown = '') {
@@ -676,6 +691,9 @@ describe('DocumentLifecycleController identity lane + New', () => {
     mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
     mockedClearActive.mockReset()
     mockedClearActive.mockResolvedValue({ kind: 'cleared' })
+    mockedOpenDocument.mockReset()
+    mockedCommitOpen.mockReset()
+    mockedAbortOpen.mockReset()
   })
 
   function makeActiveController(initialMarkdown = '') {
@@ -1097,6 +1115,482 @@ describe('DocumentLifecycleController identity lane + New', () => {
     const { controller } = makeActiveController('old content')
 
     await controller.newDocument()
+
+    expect(controller.getState()).not.toHaveProperty('markdown')
+    expect(controller.getState()).not.toHaveProperty('previousMarkdown')
+    expect(Object.keys(controller.getState()).sort()).toEqual([
+      'dirty',
+      'displayPath',
+      'editRevision',
+      'saveState',
+      'sessionId',
+      'transitionState',
+    ])
+  })
+})
+
+describe('DocumentLifecycleController Open orchestration', () => {
+  beforeEach(() => {
+    mockedSaveDocument.mockReset()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedClearActive.mockReset()
+    mockedClearActive.mockResolvedValue({ kind: 'cleared' })
+    mockedOpenDocument.mockReset()
+    mockedCommitOpen.mockReset()
+    mockedAbortOpen.mockReset()
+  })
+
+  function makeActiveController(initialMarkdown = '') {
+    const controller = new DocumentLifecycleController()
+    const portHarness = makePort(initialMarkdown)
+    controller.bindDocumentPort(portHarness.port)
+    controller.applyCommittedFileIdentity('session-1', '/tmp/old.md')
+    return { controller, ...portHarness }
+  }
+
+  const preparedResult: Extract<OpenDocumentResult, { kind: 'prepared' }> = {
+    kind: 'prepared',
+    opId: 'op-1',
+    markdown: '# opened content',
+    displayPath: 'opened.md',
+  }
+
+  it('shares the same identity lane as New and serializes New/Open', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const clear = deferred<{ kind: 'cleared' }>()
+    mockedClearActive.mockReturnValueOnce(clear.promise)
+
+    const newPromise = controller.newDocument()
+    await flush()
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+
+    mockedOpenDocument.mockResolvedValue({ kind: 'canceled' })
+    const openPromise = controller.openDocument()
+    await flush()
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+
+    clear.resolve({ kind: 'cleared' })
+    await newPromise
+    await openPromise
+
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns busy for public Save while Open owns the identity lane', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const open = deferred<OpenDocumentResult>()
+    mockedOpenDocument.mockReturnValueOnce(open.promise)
+
+    const openPromise = controller.openDocument()
+    await flush()
+    expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
+
+    const getMarkdownCalls = port.getMarkdown.mock.calls.length
+    await expect(controller.save()).resolves.toEqual({ kind: 'busy' })
+    expect(port.getMarkdown).toHaveBeenCalledTimes(getMarkdownCalls)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    open.resolve({ kind: 'canceled' })
+    await openPromise
+  })
+
+  it('drains already-enqueued Save before opening the native dialog', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('dirty before open')
+    setMarkdown('save me first')
+    emitUserEdit()
+
+    const save = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(save.promise)
+
+    const savePromise = controller.save()
+    await flush()
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+
+    mockedOpenDocument.mockResolvedValue({ kind: 'canceled' })
+    const openPromise = controller.openDocument()
+    await flush()
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+
+    save.resolve({ kind: 'saved' })
+    await savePromise
+    await openPromise
+
+    expect(mockedSaveDocument.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedOpenDocument.mock.invocationCallOrder[0],
+    )
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: false,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('returns needs-dirty-guard without opening the native dialog', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'needs-dirty-guard',
+    })
+
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+    expect(port.getMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: true,
+      editRevision: 1,
+      transitionState: 'idle',
+    })
+  })
+
+  it('canceled changes neither editor content nor identity', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockResolvedValue({ kind: 'canceled' })
+
+    await expect(controller.openDocument()).resolves.toEqual({ kind: 'canceled' })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: false,
+      editRevision: 0,
+      transitionState: 'idle',
+    })
+  })
+
+  it.each([
+    [
+      'already-open',
+      { kind: 'already-open', window: 'editor-2', displayPath: 'opened.md' } as const,
+      { kind: 'already-open', window: 'editor-2', displayPath: 'opened.md' },
+    ],
+    [
+      'busy',
+      { kind: 'busy', displayPath: 'opened.md' } as const,
+      { kind: 'busy', displayPath: 'opened.md' },
+    ],
+  ] as const)(
+    'returns %s without changing editor content or identity',
+    async (_label, result, expected) => {
+      const { controller, port } = makeActiveController('old content')
+      mockedOpenDocument.mockResolvedValue(result)
+
+      await expect(controller.openDocument()).resolves.toEqual(expected)
+
+      expect(port.replaceMarkdown).not.toHaveBeenCalled()
+      expect(controller.getState()).toMatchObject({
+        sessionId: 'session-1',
+        displayPath: '/tmp/old.md',
+        transitionState: 'idle',
+      })
+    },
+  )
+
+  it('prepared Open replaces Markdown, commits, and updates identity only after commit', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const commit = deferred<CommitOpenResult>()
+    mockedOpenDocument.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockReturnValueOnce(commit.promise)
+
+    const openPromise = controller.openDocument()
+    await flush()
+
+    expect(port.replaceMarkdown).toHaveBeenCalledWith('# opened content')
+    expect(mockedCommitOpen).toHaveBeenCalledWith('op-1')
+    expect(controller.getState().sessionId).toBe('session-1')
+
+    commit.resolve({
+      kind: 'committed',
+      sessionId: 'session-2',
+      displayPath: 'opened.md',
+    })
+    await openPromise
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-2',
+      displayPath: 'opened.md',
+      dirty: false,
+      editRevision: 0,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('aborts the reservation and returns editor-unavailable when prepared replace fails', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockResolvedValue(preparedResult)
+    mockedAbortOpen.mockResolvedValue({ kind: 'aborted' })
+    port.replaceMarkdown.mockImplementationOnce(() => ({
+      ok: false,
+      message: 'replace failed',
+    }))
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'editor-unavailable',
+    })
+
+    expect(mockedCommitOpen).not.toHaveBeenCalled()
+    expect(mockedAbortOpen).toHaveBeenCalledWith('op-1')
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('fails closed when abort fails with recovery-error or unknown rejection', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockResolvedValue(preparedResult)
+    port.replaceMarkdown.mockImplementationOnce(() => ({
+      ok: false,
+      message: 'replace failed',
+    }))
+    mockedAbortOpen.mockRejectedValueOnce({
+      kind: 'recovery-error',
+      message: 'poisoned lock',
+    })
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+  })
+
+  it('rolls back Markdown when commit returns already-open and keeps old identity', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockRejectedValueOnce({
+      kind: 'already-open',
+      window: 'editor-2',
+      displayPath: 'opened.md',
+    })
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'already-open',
+      window: 'editor-2',
+      displayPath: 'opened.md',
+    })
+
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(1, '# opened content')
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(2, 'old content')
+    expect(mockedAbortOpen).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('rolls back Markdown when commit returns superseded and keeps old identity', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockRejectedValueOnce({
+      kind: 'superseded',
+      opId: 'op-1',
+    })
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'superseded',
+    })
+
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(1, '# opened content')
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(2, 'old content')
+    expect(mockedAbortOpen).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('fails closed and attempts rollback on commit recovery-error or unknown rejection', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockRejectedValueOnce(new Error('transport failed'))
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(1, '# opened content')
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(2, 'old content')
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+  })
+
+  it('enters recovery-error when commit rollback fails', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockRejectedValueOnce({
+      kind: 'superseded',
+      opId: 'op-1',
+    })
+    port.replaceMarkdown
+      .mockImplementationOnce(() => ({ ok: true }))
+      .mockImplementationOnce(() => ({ ok: false, message: 'rollback failed' }))
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+  })
+
+  it('returns read-failed while preserving the old document', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockRejectedValueOnce({
+      kind: 'read-failed',
+      message: 'file gone',
+    })
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'read-failed',
+      message: 'file gone',
+    })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('returns superseded from openDocument while preserving the old document', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockRejectedValueOnce({
+      kind: 'superseded',
+      opId: 'op-1',
+    })
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'superseded',
+    })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('fails closed on an unknown openDocument rejection', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockRejectedValueOnce(new Error('transport failed'))
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+  })
+
+  it('fails closed on an unknown abortOpen rejection after replace failure', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockResolvedValue(preparedResult)
+    port.replaceMarkdown.mockImplementationOnce(() => ({
+      ok: false,
+      message: 'replace failed',
+    }))
+    mockedAbortOpen.mockRejectedValueOnce(new Error('transport failed'))
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(mockedCommitOpen).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+  })
+
+  it('fails closed and attempts rollback on a typed commit recovery-error', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedOpenDocument.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockRejectedValueOnce({
+      kind: 'recovery-error',
+      message: 'poisoned lock',
+    })
+
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(1, '# opened content')
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(2, 'old content')
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+  })
+
+  it('returns recovery-error from a queued Open before touching editor or Rust', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const clear = deferred<{ kind: 'cleared' }>()
+    mockedClearActive.mockReturnValueOnce(clear.promise)
+
+    const firstPromise = controller.newDocument()
+    await flush()
+    const secondPromise = controller.openDocument()
+    await flush()
+
+    clear.reject({ kind: 'recovery-error', message: 'poisoned lock' })
+    await expect(firstPromise).resolves.toEqual({ kind: 'recovery-error' })
+    await expect(secondPromise).resolves.toEqual({ kind: 'recovery-error' })
+
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+    expect(mockedCommitOpen).not.toHaveBeenCalled()
+    expect(mockedAbortOpen).not.toHaveBeenCalled()
+    expect(port.setEditable).toHaveBeenCalledTimes(2)
+    expect(port.setEditable).toHaveBeenNthCalledWith(1, false)
+    expect(port.setEditable).toHaveBeenNthCalledWith(2, false)
+    expect(controller.getState()).toMatchObject({
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('never stores previous Markdown in controller state after Open', async () => {
+    const { controller } = makeActiveController('old content')
+    mockedOpenDocument.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-2',
+      displayPath: 'opened.md',
+    })
+
+    await controller.openDocument()
 
     expect(controller.getState()).not.toHaveProperty('markdown')
     expect(controller.getState()).not.toHaveProperty('previousMarkdown')
