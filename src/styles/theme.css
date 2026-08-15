@@ -32,8 +32,20 @@
 
   --titlebar-height: 42px;
   --sidebar-width: 232px;
+  --sidebar-width-compact: 205px;
   --content-width: 760px;
   --focus-gutter: 42px;
+
+  /* Shared geometry: one value per surface, referenced by the Tailwind
+     bridge (UI_FOUNDATION.md §3.2) instead of repeated stock defaults. */
+  --radius-control: 7px;
+  --radius-menu: 9px;
+  --radius-dialog: 12px;
+
+  /* Lifecycle dialog scrim: slight dim only, document stays recognizable. */
+  --scrim: color-mix(in srgb, var(--ink) 16%, transparent);
+  --menu-shadow: 0 12px 32px rgba(0, 0, 0, 0.11);
+  --dialog-shadow: 0 16px 44px rgba(0, 0, 0, 0.16);
 
   --ui-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI',
     'PingFang SC', 'Microsoft YaHei', ui-sans-serif, system-ui, sans-serif;

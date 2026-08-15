@@ -1,17 +1,22 @@
-// R6 UI Foundation real-app verification.
+// UI Foundation checkpoint real-app acceptance (docs/UI_FOUNDATION.md §15-16).
 //
 // Drives the migrated shadcn/ui (Base UI) surfaces in the real Tauri app:
-// - the titlebar and editor are one continuous visual plane (DESIGN_HANDOFF
-//   §8): the titlebar must not paint a bottom border/divider;
-// - the overflow DropdownMenu opens with all five commands and closes on
-//   Escape without running a command;
-// - the Dirty Guard Dialog (Base UI Dialog) keeps the lifecycle contract:
-//   Save is focused on open, Escape cancels, backdrop clicks are inert, and
-//   Discard proceeds with the pending transition only.
+// - titlebar and editor are one continuous visual plane (no bottom border);
+// - overflow DropdownMenu: five commands, Alizarin styling, Escape close,
+//   keyboard Arrow/Enter activation;
+// - Dirty Guard Dialog: Save initial focus, Tab ring containment, Escape,
+//   inert backdrop, Discard proceeds;
+// - full-height Sidebar with Files/Outline tabs, open/closed states;
+// - responsive acceptance at 1260×824, 960×700 and 720×480: no document
+//   chrome overflow, menu/dialog inside the viewport, editor stays writable;
+// - accessible names for icon-only controls and titlebar truncation.
 //
-// Runs between windows.spec and editor.spec (which creates a second window).
+// Native Open/Save dialogs and conflict/read/write/recovery surfaces require
+// OS-native flows or Rust failure injection that WebDriver cannot drive; those
+// remain unit-tested and manual acceptance (documented in the PR).
 
 import assert from 'node:assert'
+import { Key } from 'webdriverio'
 import { withExecuteOptions } from '@wdio/tauri-service'
 
 const EDITOR_SEL = '.milkdown [contenteditable]'
@@ -43,16 +48,6 @@ async function activeElementTestId(): Promise<string | null> {
   )
 }
 
-async function titlebarBorderBottomWidth(): Promise<string> {
-  return browser.tauri.execute(
-    (_tauri: unknown) => {
-      const bar = document.querySelector('.titlebar') as HTMLElement | null
-      return bar ? getComputedStyle(bar).borderBottomWidth : ''
-    },
-    withExecuteOptions({ windowLabel: 'main' }),
-  )
-}
-
 async function computedStyles(
   selector: string,
   properties: string[],
@@ -71,6 +66,44 @@ async function computedStyles(
   )
 }
 
+async function rect(selector: string): Promise<{
+  top: number
+  right: number
+  bottom: number
+  left: number
+  width: number
+} | null> {
+  return browser.tauri.execute(
+    (_tauri: unknown, sel: string) => {
+      const el = document.querySelector(sel) as HTMLElement | null
+      if (!el) {
+        return null
+      }
+      const r = el.getBoundingClientRect()
+      return { top: r.top, right: r.right, bottom: r.bottom, left: r.left, width: r.width }
+    },
+    withExecuteOptions({ windowLabel: 'main' }),
+    selector,
+  )
+}
+
+async function viewportSize(): Promise<{ width: number; height: number }> {
+  return browser.tauri.execute(
+    (_tauri: unknown) => ({ width: window.innerWidth, height: window.innerHeight }),
+    withExecuteOptions({ windowLabel: 'main' }),
+  )
+}
+
+async function menuOpen(): Promise<boolean> {
+  return browser.tauri.execute(
+    (_tauri: unknown) =>
+      document
+        .querySelector('[data-testid="document-menu"]')
+        ?.getAttribute('data-open') != null,
+    withExecuteOptions({ windowLabel: 'main' }),
+  )
+}
+
 async function dirtyGuardOpen(): Promise<boolean> {
   return browser.tauri.execute(
     (_tauri: unknown) =>
@@ -79,38 +112,45 @@ async function dirtyGuardOpen(): Promise<boolean> {
   )
 }
 
-/** Dispatch a real Escape keydown, the way WKWebView reliably receives keys
+async function isEditable(): Promise<boolean> {
+  return browser.tauri.execute(
+    (_tauri: unknown) =>
+      (document.querySelector('.milkdown [contenteditable]') as HTMLElement | null)
+        ?.isContentEditable ?? false,
+    withExecuteOptions({ windowLabel: 'main' }),
+  )
+}
+
+/** Dispatch a real keydown, the way WKWebView reliably receives keys
  *  (WebDriver keystrokes do not emit the keydown events Base UI listens for). */
-async function pressEscapeOnActiveSurface(): Promise<void> {
+async function keydownOn(
+  selector: string | null,
+  key: string,
+  init: KeyboardEventInit = {},
+): Promise<void> {
   await browser.tauri.execute(
-    (_tauri: unknown) => {
-      const target =
-        document.querySelector('[role="dialog"]') ??
-        document.querySelector('[data-testid="document-menu"]') ??
-        document.body
-      target.dispatchEvent(
+    (_tauri: unknown, args: { selector: string | null; key: string; init: KeyboardEventInit }) => {
+      const target = args.selector
+        ? document.querySelector(args.selector)
+        : document.activeElement
+      target?.dispatchEvent(
         new KeyboardEvent('keydown', {
-          key: 'Escape',
+          key: args.key,
           bubbles: true,
           cancelable: true,
+          ...args.init,
         }),
       )
     },
     withExecuteOptions({ windowLabel: 'main' }),
+    { selector, key, init },
   )
 }
 
 async function openOverflowMenu(): Promise<void> {
   // Make tests independent: if a previous step left the menu open, close it
   // before re-opening (the trigger toggles, so an open menu would just close).
-  const alreadyOpen = await browser.tauri.execute(
-    (_tauri: unknown) =>
-      document
-        .querySelector('[data-testid="document-menu"]')
-        ?.getAttribute('data-open') != null,
-    withExecuteOptions({ windowLabel: 'main' }),
-  )
-  if (alreadyOpen) {
+  if (await menuOpen()) {
     await closeMenuWithEscape()
   }
   const trigger = await $('[data-testid="document-menu-button"]')
@@ -118,31 +158,25 @@ async function openOverflowMenu(): Promise<void> {
   await trigger.click()
   const menu = await $('[data-testid="document-menu"]')
   await menu.waitForExist({ timeout: 5000 })
-  // Wait until the popup reports the open state so Base UI's dismiss listener
-  // is attached before we exercise Escape.
-  await browser.waitUntil(
-    async () =>
-      browser.tauri.execute(
-        (_tauri: unknown) =>
-          document
-            .querySelector('[data-testid="document-menu"]')
-            ?.getAttribute('data-open') != null,
-        withExecuteOptions({ windowLabel: 'main' }),
-      ),
-    { timeout: 5000, timeoutMsg: 'menu must reach the open state' },
-  )
+  await browser.waitUntil(() => menuOpen(), {
+    timeout: 5000,
+    timeoutMsg: 'menu must reach the open state',
+  })
 }
 
-/** Wait until the active element carries the expected data-testid (Base UI
- *  applies `initialFocus` on the next animation frame). */
-async function waitForFocus(testid: string): Promise<void> {
-  await browser.waitUntil(
-    async () => (await activeElementTestId()) === testid,
-    {
-      timeout: 5000,
-      timeoutMsg: `expected focus on ${testid}`,
-    },
-  )
+async function closeMenuWithEscape(): Promise<void> {
+  const menu = await $('[data-testid="document-menu"]')
+  for (let attempt = 0; attempt < 3 && (await menu.isExisting()); attempt++) {
+    if (!(await menuOpen())) {
+      break
+    }
+    await keydownOn('[data-testid="document-menu"]', 'Escape')
+    await browser.waitUntil(async () => !(await menuOpen()), {
+      timeout: 3000,
+      timeoutMsg: 'menu must close on Escape',
+    })
+  }
+  await menu.waitForExist({ timeout: 5000, reverse: true })
 }
 
 async function triggerNewDocument(): Promise<void> {
@@ -151,53 +185,52 @@ async function triggerNewDocument(): Promise<void> {
   await newDocument.click()
 }
 
-/** Close the open overflow menu with Escape, tolerating the primitive's
- *  close-transition timing under load (retries until the popup reports the
- *  closed state and unmounts). */
-async function closeMenuWithEscape(): Promise<void> {
-  const menu = await $('[data-testid="document-menu"]')
-  for (let attempt = 0; attempt < 3 && (await menu.isExisting()); attempt++) {
-    const wasOpen = await browser.tauri.execute(
-      (_tauri: unknown) =>
-        document
-          .querySelector('[data-testid="document-menu"]')
-          ?.getAttribute('data-open') != null,
-      withExecuteOptions({ windowLabel: 'main' }),
-    )
-    if (!wasOpen) {
-      break
-    }
-    await pressEscapeOnActiveSurface()
-    await browser.waitUntil(
-      async () =>
-        !(await browser.tauri.execute(
-          (_tauri: unknown) =>
-            document
-              .querySelector('[data-testid="document-menu"]')
-              ?.getAttribute('data-open') != null,
-          withExecuteOptions({ windowLabel: 'main' }),
-        )),
-      { timeout: 3000, timeoutMsg: 'menu must close on Escape' },
-    )
-  }
-  await menu.waitForExist({ timeout: 5000, reverse: true })
+/** Wait until the active element carries the expected data-testid (Base UI
+ *  applies `initialFocus` on the next animation frame). */
+async function waitForFocus(testid: string): Promise<void> {
+  await browser.waitUntil(async () => (await activeElementTestId()) === testid, {
+    timeout: 5000,
+    timeoutMsg: `expected focus on ${testid}`,
+  })
 }
 
-describe('R6 UI Foundation in the real Tauri app', () => {
+async function setWindowSize(width: number, height: number): Promise<void> {
+  // The embedded WebDriver applies the rect in physical pixels, so scale by
+  // the device pixel ratio to reach the intended CSS-pixel viewport.
+  const dpr = await browser.tauri.execute(
+    (_tauri: unknown) => window.devicePixelRatio,
+    withExecuteOptions({ windowLabel: 'main' }),
+  )
+  await browser.setWindowSize(width * dpr, height * dpr)
+  await browser.waitUntil(async () => {
+    const size = await viewportSize()
+    return size.width === width && size.height === height
+  }, {
+    timeout: 10000,
+    timeoutMsg: `window must reach ${width}x${height}`,
+  })
+  await browser.pause(200)
+}
+
+describe('UI Foundation checkpoint in the real Tauri app', () => {
   it('keeps the titlebar and editor on one continuous visual plane', async () => {
     await waitForEditor()
-    assert.equal(await titlebarBorderBottomWidth(), '0px', 'titlebar must not paint a bottom border')
+    await setWindowSize(1260, 824)
+    assert.equal(
+      await computedStyles('.titlebar', ['border-bottom-width']).then((s) => s['border-bottom-width']),
+      '0px',
+      'titlebar must not paint a bottom border',
+    )
     await browser.saveScreenshot('/tmp/alizarin-ui-titlebar.png')
   })
 
-  it('opens the overflow menu with all five commands and closes on Escape', async () => {
+  it('opens the overflow menu with five commands, Alizarin styling, and closes on Escape', async () => {
     await openOverflowMenu()
 
     const menu = await $('[data-testid="document-menu"]')
     assert.equal(await menu.getAttribute('role'), 'menu')
-    const items = await menu.$$('button')
+    const items = await menu.$$('[role="menuitem"]')
     assert.equal(items.length, 5, 'menu must render exactly five commands')
-    // Alizarin overflow menu styling, not default shadcn visuals.
     const menuStyle = await computedStyles('[data-testid="document-menu"]', [
       'width',
       'border-radius',
@@ -218,15 +251,101 @@ describe('R6 UI Foundation in the real Tauri app', () => {
     await closeMenuWithEscape()
   })
 
-  it('dirty guard focuses Save, Escape cancels, backdrop is inert, Discard proceeds', async () => {
+  it('activates menu commands with keyboard Arrow + Enter', async () => {
+    await waitForEditor()
+    await typeText('keyboard activation content')
+    await openOverflowMenu()
+
+    // Opening via the trigger focuses/highlights the first command.
+    await waitForFocus('document-menu-new')
+
+    // Arrow keys move the highlight through the list.
+    await keydownOn('[data-testid="document-menu"]', 'ArrowDown')
+    await browser.waitUntil(async () => {
+      const highlighted = await browser.tauri.execute(
+        (_tauri: unknown) =>
+          document
+            .querySelector('[data-testid="document-menu"] [role="menuitem"][data-highlighted]')
+            ?.getAttribute('data-testid') ?? null,
+        withExecuteOptions({ windowLabel: 'main' }),
+      )
+      return highlighted === 'document-menu-open'
+    }, { timeout: 5000, timeoutMsg: 'ArrowDown must move to Open File' })
+    await keydownOn('[data-testid="document-menu"]', 'ArrowUp')
+    await browser.waitUntil(async () => {
+      const highlighted = await browser.tauri.execute(
+        (_tauri: unknown) =>
+          document
+            .querySelector('[data-testid="document-menu"] [role="menuitem"][data-highlighted]')
+            ?.getAttribute('data-testid') ?? null,
+        withExecuteOptions({ windowLabel: 'main' }),
+      )
+      return highlighted === 'document-menu-new'
+    }, { timeout: 5000, timeoutMsg: 'ArrowUp must return to New Document' })
+
+    // Enter activates the highlighted command -> Dirty Guard appears.
+    await keydownOn(null, 'Enter')
+    const save = await $('[data-testid="dirty-guard-save"]')
+    await save.waitForExist({ timeout: 5000 })
+    await waitForFocus('dirty-guard-save')
+
+    // Cancel and clean up.
+    await keydownOn('[role="dialog"]', 'Escape')
+    await save.waitForExist({ timeout: 5000, reverse: true })
+    await browser.tauri.execute(
+      (_tauri: unknown) =>
+        (window as unknown as {
+          __alizarinEditor?: {
+            getDocumentPort: () => {
+              replaceMarkdown: (md: string) => unknown
+            } | null
+          }
+        }).__alizarinEditor?.getDocumentPort()?.replaceMarkdown(''),
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+  })
+
+  it('dirty guard focuses Save, Tab ring containment, Escape cancels, backdrop inert, Discard proceeds', async () => {
     await waitForEditor()
     await typeText('dirty ui-foundation content')
 
-    // New Document while dirty -> Dirty Guard.
     await triggerNewDocument()
     const save = await $('[data-testid="dirty-guard-save"]')
     await save.waitForExist({ timeout: 5000 })
     await waitForFocus('dirty-guard-save')
+    const dialogName = await browser.tauri.execute(
+      (_tauri: unknown) => {
+        const dialog = document.querySelector('[role="dialog"]')
+        const labelledBy = dialog?.getAttribute('aria-labelledby') ?? ''
+        return document.getElementById(labelledBy)?.textContent ?? null
+      },
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    assert.equal(dialogName, 'Save changes?', 'dialog must expose its accessible name')
+
+    // Tab/Shift+Tab stay contained in the three-button ring.
+    await keydownOn(null, 'Tab')
+    await waitForFocus('dirty-guard-discard')
+    await keydownOn(null, 'Tab')
+    await waitForFocus('dirty-guard-cancel')
+    await keydownOn(null, 'Tab')
+    await waitForFocus('dirty-guard-save')
+    await keydownOn(null, 'Tab', { shiftKey: true })
+    await waitForFocus('dirty-guard-cancel')
+    await keydownOn(null, 'Tab', { shiftKey: true })
+    await waitForFocus('dirty-guard-discard')
+
+    // Backdrop clicks are inert: the dialog stays open and no action runs.
+    await browser.tauri.execute(
+      (_tauri: unknown) => {
+        document
+          .querySelector('.lifecycle-backdrop')
+          ?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      },
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    assert.equal(await dirtyGuardOpen(), true, 'backdrop click must not close the dialog')
+
     // Alizarin lifecycle dialog language on the Base UI Dialog primitive.
     const dialogStyle = await computedStyles('.lifecycle-dialog', [
       'width',
@@ -239,14 +358,13 @@ describe('R6 UI Foundation in the real Tauri app', () => {
     const saveStyle = await computedStyles('[data-testid="dirty-guard-save"]', [
       'background-color',
       'color',
-      'border-top-color',
     ])
     assert.equal(saveStyle['background-color'], 'rgb(29, 29, 31)', 'Save must be ink-primary')
     assert.equal(saveStyle.color, 'rgb(255, 255, 255)', 'Save text must be paper')
     await browser.saveScreenshot('/tmp/alizarin-ui-dirty-guard.png')
 
     // Escape cancels; the document and its dirty content are untouched.
-    await pressEscapeOnActiveSurface()
+    await keydownOn('[role="dialog"]', 'Escape')
     await save.waitForExist({ timeout: 5000, reverse: true })
     assert.equal(await dirtyGuardOpen(), false)
     const contentAfterEscape = await browser.tauri.execute(
@@ -267,23 +385,152 @@ describe('R6 UI Foundation in the real Tauri app', () => {
       'Escape must cancel without touching the dirty document',
     )
 
-    // Backdrop clicks are inert: the dialog stays open and no action runs.
+    // Enter activates only the currently focused action: focus Discard via
+    // Tab and press Enter (Enter on Save would open the native Save As dialog,
+    // which WebDriver cannot drive).
     await triggerNewDocument()
     await save.waitForExist({ timeout: 5000 })
-    await browser.tauri.execute(
-      (_tauri: unknown) => {
-        document
-          .querySelector('.lifecycle-backdrop')
-          ?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-      },
-      withExecuteOptions({ windowLabel: 'main' }),
-    )
-    assert.equal(await dirtyGuardOpen(), true, 'backdrop click must not close the dialog')
-
-    // Discard authorizes only the pending New transition.
-    const discard = await $('[data-testid="dirty-guard-discard"]')
-    await discard.click()
+    await waitForFocus('dirty-guard-save')
+    await keydownOn(null, 'Tab')
+    await waitForFocus('dirty-guard-discard')
+    await keydownOn(null, 'Enter')
     await save.waitForExist({ timeout: 5000, reverse: true })
     assert.equal(await dirtyGuardOpen(), false)
+
+    // Discard authorizes only the pending New transition and leaves the
+    // editor writable.
+    assert.equal(await isEditable(), true, 'editor must remain writable after Discard')
+  })
+
+  it('sidebar is a full-height left surface with Files/Outline tabs', async () => {
+    const toggle = await $('[aria-label="Toggle sidebar"]')
+    await toggle.click()
+    const sidebar = await $('[aria-label="Sidebar"]')
+    await sidebar.waitForExist({ timeout: 5000 })
+
+    const asideRect = await rect('[aria-label="Sidebar"]')
+    const viewport = await viewportSize()
+    assert.ok(asideRect, 'sidebar must exist')
+    assert.equal(asideRect.top, 0, 'sidebar must start at the window top')
+    assert.ok(
+      Math.abs(asideRect.bottom - viewport.height) <= 1,
+      `sidebar must reach the window bottom, got ${asideRect.bottom} vs ${viewport.height}`,
+    )
+    const asideStyle = await computedStyles('[aria-label="Sidebar"]', [
+      'border-right-width',
+      'border-right-color',
+      'background-color',
+    ])
+    assert.equal(asideStyle['border-right-width'], '1px', 'sidebar divider must run full height')
+    assert.equal(asideStyle['border-right-color'], 'rgba(29, 29, 31, 0.075)')
+    assert.equal(asideStyle['background-color'], 'rgb(251, 251, 252)', 'sidebar must be paper-raised')
+
+    // Files / Outline switch through the shadcn Tabs primitive.
+    const tablist = await $('[role="tablist"]')
+    assert.ok(await tablist.isExisting(), 'tabs must expose a tablist')
+    const filesTab = await $('[role="tab"]:nth-child(1)')
+    const outlineTab = await $('[role="tab"]:nth-child(2)')
+    assert.equal(await filesTab.getAttribute('aria-selected'), 'true')
+    assert.equal(await outlineTab.getAttribute('aria-selected'), 'false')
+    await outlineTab.click()
+    assert.equal(await outlineTab.getAttribute('aria-selected'), 'true')
+    assert.equal(await filesTab.getAttribute('aria-selected'), 'false')
+
+    // Keyboard navigation moves focus to the tab. WKWebView does not apply
+    // `:focus-visible` to WebDriver-driven focus, so the visible ring is
+    // verified at the styling contract level here and manually with a real
+    // keyboard in acceptance (the primitive carries the focus-visible ring).
+    await browser.keys([Key.ArrowRight])
+    await browser.waitUntil(async () => {
+      const activeRole = await browser.tauri.execute(
+        (_tauri: unknown) => document.activeElement?.getAttribute('role') ?? null,
+        withExecuteOptions({ windowLabel: 'main' }),
+      )
+      return activeRole === 'tab'
+    }, { timeout: 5000, timeoutMsg: 'ArrowRight must focus a tab' })
+    const tabClassName = await browser.tauri.execute(
+      (_tauri: unknown) => document.activeElement?.getAttribute('class') ?? '',
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    assert.ok(
+      tabClassName.includes('focus-visible:outline-2'),
+      'tab must carry the focus-visible ring styling',
+    )
+
+    await filesTab.click()
+    assert.equal(await filesTab.getAttribute('aria-selected'), 'true')
+
+    // Close the sidebar again for later tests.
+    await toggle.click()
+    await browser.waitUntil(async () => {
+      const r = await rect('[aria-label="Sidebar"]')
+      return r ? r.width === 0 : false
+    }, { timeout: 5000, timeoutMsg: 'sidebar must collapse' })
+  })
+
+  it('responsive acceptance at 960x700 and 720x480 without chrome overflow', async () => {
+    for (const [width, height] of [
+      [1260, 824],
+      [960, 700],
+      [720, 480],
+    ] as const) {
+      await setWindowSize(width, height)
+
+      const viewport = await viewportSize()
+      assert.equal(viewport.width, width, `viewport width must be ${width}`)
+      assert.equal(viewport.height, height, `viewport height must be ${height}`)
+
+      const titlebar = await rect('.titlebar')
+      const editor = await rect('[data-testid="editor-pane"]')
+      assert.ok(titlebar, 'titlebar must exist')
+      assert.ok(editor, 'editor must exist')
+      assert.ok(
+        titlebar.right <= viewport.width && titlebar.left >= 0,
+        'titlebar must fit inside the window',
+      )
+      assert.ok(editor.width > 200, `editor must stay writable at ${width}x${height}`)
+
+      // Sidebar stays usable when open at every accepted size.
+      const toggle = await $('[aria-label="Toggle sidebar"]')
+      await toggle.click()
+      const sidebarRect = await rect('[aria-label="Sidebar"]')
+      assert.ok(sidebarRect && sidebarRect.width > 0, 'sidebar must open')
+      assert.ok(
+        sidebarRect.right <= viewport.width,
+        'sidebar must not overflow the window',
+      )
+      const tabsVisible = await $('[role="tablist"]').isDisplayed()
+      assert.equal(tabsVisible, true, 'sidebar tabs must be usable when open')
+      await toggle.click()
+
+      // Menu and dialog stay inside the viewport at the minimum size.
+      if (width === 720) {
+        await openOverflowMenu()
+        const menuRect = await rect('[data-testid="document-menu"]')
+        assert.ok(menuRect, 'menu must exist')
+        assert.ok(
+          menuRect.left >= 0 && menuRect.right <= viewport.width,
+          'menu must stay inside the viewport',
+        )
+        await closeMenuWithEscape()
+      }
+    }
+  })
+
+  it('icon-only controls and titlebar status carry accessible names', async () => {
+    const toggle = await $('[aria-label="Toggle sidebar"]')
+    assert.equal(await toggle.getAttribute('aria-label'), 'Toggle sidebar')
+    const menuButton = await $('[data-testid="document-menu-button"]')
+    assert.ok(await menuButton.getAttribute('aria-label'), 'overflow button must be named')
+    assert.equal(await menuButton.getAttribute('aria-haspopup'), 'menu')
+
+    const nameStyle = await computedStyles('[data-testid="titlebar-doc-name"]', [
+      'overflow',
+      'text-overflow',
+      'white-space',
+    ])
+    assert.equal(nameStyle.overflow, 'hidden', 'document name must truncate, not push controls')
+    assert.equal(nameStyle['text-overflow'], 'ellipsis')
+    assert.equal(nameStyle['white-space'], 'nowrap')
   })
 })

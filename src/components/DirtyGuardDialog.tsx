@@ -116,25 +116,28 @@ export function DirtyGuardDialog({
       }}
     >
       <DialogContent
-        className="lifecycle-dialog"
-        overlayClassName="lifecycle-backdrop"
+        className="lifecycle-dialog w-[320px] max-w-[calc(100vw_-_48px)] rounded-lg border border-border bg-background p-[18px_18px_16px] shadow-dialog"
+        overlayClassName="lifecycle-backdrop fixed inset-0 z-[60] grid place-items-center bg-scrim"
         initialFocus={saveRef}
         finalFocus={false}
         onKeyDown={handleKeyDown}
       >
-        <DialogTitle className="lifecycle-title">
+        <DialogTitle className="lifecycle-title mb-1 text-[12px] font-[620] tracking-[0.002em] text-foreground">
           {lifecycleCopy.dirtyGuard.title}
         </DialogTitle>
-        {fileName != null && <p className="lifecycle-doc-name">{fileName}</p>}
-        <DialogDescription className="lifecycle-body">
+        {fileName != null && (
+          <p className="lifecycle-doc-name mb-1.5 truncate text-[10px] text-muted-foreground">
+            {fileName}
+          </p>
+        )}
+        <DialogDescription className="lifecycle-body mb-4 text-[10.5px] leading-[1.55] text-muted-foreground">
           {lifecycleCopy.dirtyGuard.body}
         </DialogDescription>
-        <div className="lifecycle-actions">
+        <div className="lifecycle-actions flex justify-end gap-2">
           <Button
             ref={saveRef}
             type="button"
             variant="primary"
-            className="lifecycle-action lifecycle-primary"
             data-testid="dirty-guard-save"
             onClick={onSave}
           >
@@ -144,7 +147,6 @@ export function DirtyGuardDialog({
             ref={discardRef}
             type="button"
             variant="destructive"
-            className="lifecycle-action lifecycle-destructive"
             data-testid="dirty-guard-discard"
             onClick={onDiscard}
           >
@@ -153,7 +155,6 @@ export function DirtyGuardDialog({
           <Button
             ref={cancelRef}
             type="button"
-            className="lifecycle-action"
             data-testid="dirty-guard-cancel"
             onClick={onCancel}
           >

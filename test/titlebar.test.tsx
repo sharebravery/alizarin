@@ -248,7 +248,7 @@ describe('Titlebar overflow menu (R4F)', () => {
     ]) {
       expect(menuItem(testid)).not.toBeNull()
     }
-    expect(menu?.querySelectorAll('button')).toHaveLength(5)
+    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(5)
   })
 
   it('routes each command to its handler and closes the menu', () => {

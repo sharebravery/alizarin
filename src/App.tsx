@@ -301,19 +301,22 @@ function App() {
   }, [])
 
   return (
-    <div className="app" data-testid="alizarin-shell">
-      <Titlebar
-        state={lifecycleState}
-        onNewDocument={handleNewDocument}
-        onOpenFile={handleOpenFile}
-        onSave={handleSave}
-        onSaveAs={handleSaveAs}
-        onNewWindow={handleNewWindow}
-        onOpenError={handleOpenError}
-      />
-      <div className="shell" data-sidebar={sidebarOpen ? 'open' : 'closed'}>
-        <Sidebar />
-        <div className="editor-frame">
+    <div
+      className="app flex h-screen overflow-hidden bg-background font-ui text-foreground"
+      data-testid="alizarin-shell"
+    >
+      <Sidebar />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Titlebar
+          state={lifecycleState}
+          onNewDocument={handleNewDocument}
+          onOpenFile={handleOpenFile}
+          onSave={handleSave}
+          onSaveAs={handleSaveAs}
+          onNewWindow={handleNewWindow}
+          onOpenError={handleOpenError}
+        />
+        <div className="flex min-w-0 flex-1 flex-col">
           <RecoveryErrorBanner
             open={lifecycleState?.transitionState === 'recovery-error'}
             onCloseWindow={() => {

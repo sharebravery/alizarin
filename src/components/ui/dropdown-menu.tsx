@@ -69,23 +69,15 @@ const DropdownMenuItem = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof MenuPrimitive.Item> & {
     inset?: boolean
   }
->(({ className, inset, onMouseDown, ...props }, ref) => (
+>(({ className, inset, ...props }, ref) => (
   <MenuPrimitive.Item
     ref={ref}
     data-slot="dropdown-menu-item"
     className={cn(
-      'relative flex cursor-default select-none items-center outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-[var(--paper-soft)] data-[highlighted]:text-[var(--ink-2)]',
+      'relative flex cursor-default select-none items-center outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-muted data-[highlighted]:text-foreground',
       inset && 'pl-8',
       className,
     )}
-    onMouseDown={(event) => {
-      // Items render as native buttons, which would take focus on pointer
-      // down. A lifecycle dialog opening from a menu action must own initial
-      // focus (DESIGN_HANDOFF §23.2), so pointer presses never move focus to
-      // the item; keyboard activation still goes through the primitive.
-      event.preventDefault()
-      onMouseDown?.(event)
-    }}
     {...props}
   />
 ))

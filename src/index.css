@@ -29,61 +29,47 @@
 }
 
 /*
- * shadcn/ui token bridge (R6 UI Foundation).
+ * Tailwind theme bridge (UI_FOUNDATION.md §3.2).
  *
- * shadcn primitives are styled through Tailwind color utilities
- * (`bg-background`, `text-foreground`, ...). This bridge maps those design
- * tokens onto the existing Alizarin semantic tokens so the primitives stay on
- * the approved theme (ARCHITECTURE.md: "shadcn/ui is not the visual
- * authority"). Alizarin tokens remain the source of truth; `--sh-*` aliases
- * are used where a shadcn name would otherwise collide with an Alizarin token
- * (e.g. `--muted`, `--accent`).
+ * One small `@theme inline` bridge maps Tailwind utility names to Alizarin
+ * semantic variables. `src/styles/theme.css` remains the single semantic-token
+ * authority; the Tailwind names are pure aliases, so themes change token
+ * values without forking component markup.
  */
-:root {
-  --radius: 0.75rem;
-  --sh-background: var(--paper);
-  --sh-foreground: var(--ink-2);
-  --sh-card: var(--paper-raised);
-  --sh-card-foreground: var(--ink-2);
-  --sh-popover: var(--paper);
-  --sh-popover-foreground: var(--ink-2);
-  --sh-primary: var(--ink);
-  --sh-primary-foreground: var(--paper);
-  --sh-secondary: var(--paper-soft);
-  --sh-secondary-foreground: var(--ink-2);
-  --sh-muted: var(--paper-soft);
-  --sh-muted-foreground: var(--muted);
-  --sh-accent: var(--accent-soft);
-  --sh-accent-foreground: var(--accent-strong);
-  --sh-destructive: var(--paper);
-  --sh-destructive-foreground: var(--accent-strong);
-  --sh-border: var(--hairline-strong);
-  --sh-input: var(--hairline-strong);
-  --sh-ring: color-mix(in srgb, var(--accent) 42%, transparent);
-}
-
 @theme inline {
-  --color-background: var(--sh-background);
-  --color-foreground: var(--sh-foreground);
-  --color-card: var(--sh-card);
-  --color-card-foreground: var(--sh-card-foreground);
-  --color-popover: var(--sh-popover);
-  --color-popover-foreground: var(--sh-popover-foreground);
-  --color-primary: var(--sh-primary);
-  --color-primary-foreground: var(--sh-primary-foreground);
-  --color-secondary: var(--sh-secondary);
-  --color-secondary-foreground: var(--sh-secondary-foreground);
-  --color-muted: var(--sh-muted);
-  --color-muted-foreground: var(--sh-muted-foreground);
-  --color-accent: var(--sh-accent);
-  --color-accent-foreground: var(--sh-accent-foreground);
-  --color-destructive: var(--sh-destructive);
-  --color-destructive-foreground: var(--sh-destructive-foreground);
-  --color-border: var(--sh-border);
-  --color-input: var(--sh-input);
-  --color-ring: var(--sh-ring);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--paper);
+  --color-foreground: var(--ink-2);
+  --color-card: var(--paper-raised);
+  --color-card-foreground: var(--ink-2);
+  --color-popover: var(--paper);
+  --color-popover-foreground: var(--ink-2);
+  --color-primary: var(--ink);
+  --color-primary-foreground: var(--paper);
+  --color-secondary: var(--paper-soft);
+  --color-secondary-foreground: var(--ink-2);
+  --color-muted: var(--paper-soft);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--accent-soft);
+  --color-accent-foreground: var(--accent-strong);
+  --color-destructive: var(--paper);
+  --color-destructive-foreground: var(--accent-strong);
+  --color-border: var(--hairline-strong);
+  --color-input: var(--hairline-strong);
+  --color-ring: color-mix(in srgb, var(--accent) 42%, transparent);
+
+  /* Additional Alizarin aliases used by ordinary application UI. */
+  --color-paper-raised: var(--paper-raised);
+  --color-hairline: var(--hairline);
+  --color-faint: var(--faint);
+  --color-accent-strong: var(--accent-strong);
+  --color-scrim: var(--scrim);
+
+  --font-ui: var(--ui-font);
+
+  --radius-sm: var(--radius-control);
+  --radius-md: var(--radius-menu);
+  --radius-lg: var(--radius-dialog);
+
+  --shadow-menu: var(--menu-shadow);
+  --shadow-dialog: var(--dialog-shadow);
 }
