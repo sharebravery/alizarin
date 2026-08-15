@@ -6,9 +6,14 @@
 // (`tauri build --debug --no-bundle`) before launching it here.
 //
 // The binary path is relative to this config file. On macOS/Linux the Tauri
-// binary has no extension; on Windows it is `alizarin.exe`. The config is a
-// plain object so the typecheck step does not need to resolve WebdriverIO's
-// global types; wdio validates it at load time.
+// binary has no extension; on Windows it is `alizarin.exe`. One platform check
+// feeds both the tauri-service binary path and the capability application path
+// so they can never drift apart. The config is a plain object so the typecheck
+// step does not need to resolve WebdriverIO's global types; wdio validates it
+// at load time.
+const isWindows = process.platform === 'win32'
+const appBinaryPath = `./src-tauri/target/debug/${isWindows ? 'alizarin.exe' : 'alizarin'}`
+
 export const config = {
   runner: 'local',
   // Explicit order: the whole suite shares ONE app instance, so the editor spec
@@ -25,7 +30,7 @@ export const config = {
     [
       '@wdio/tauri-service',
       {
-        appBinaryPath: './src-tauri/target/debug/alizarin',
+        appBinaryPath,
         driverProvider: 'embedded',
         windowLabel: 'main',
         startTimeout: 60000,
@@ -38,7 +43,7 @@ export const config = {
     {
       browserName: 'tauri',
       'tauri:options': {
-        application: './src-tauri/target/debug/alizarin',
+        application: appBinaryPath,
       },
     },
   ],
