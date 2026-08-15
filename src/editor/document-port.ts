@@ -157,6 +157,23 @@ export class MilkdownDocumentPort implements DocumentPort {
     }
   }
 
+  focus(): EditorResult {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    try {
+      this.editor.action((ctx) => {
+        ctx.get(editorViewCtx).focus()
+      })
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
   getMode(): 'wysiwyg' | 'source' {
     return 'wysiwyg'
   }

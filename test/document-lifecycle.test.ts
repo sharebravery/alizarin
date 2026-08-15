@@ -9,17 +9,20 @@ import type {
 import {
   DocumentLifecycleController,
   type DocumentLifecycleState,
+  type NewDocumentOutcome,
 } from '../src/lifecycle/document-lifecycle-controller'
 
 vi.mock('@/platform', () => ({
   platform: {
     documents: {
       saveDocument: vi.fn(),
+      clearActive: vi.fn(),
     },
   },
 }))
 
 const mockedSaveDocument = vi.mocked(platform.documents.saveDocument)
+const mockedClearActive = vi.mocked(platform.documents.clearActive)
 
 const INITIAL_STATE: DocumentLifecycleState = {
   sessionId: null,
@@ -31,14 +34,20 @@ const INITIAL_STATE: DocumentLifecycleState = {
 }
 
 function makePort(initialMarkdown = ''): {
-  port: DocumentPort & { focus: () => void }
+  port: DocumentPort
   emitUserEdit: () => void
   setMarkdown: (markdown: string) => void
   setReadFailure: (fails: boolean) => void
+  setReplaceFailure: (fails: boolean) => void
+  setEditableFailure: (fails: boolean) => void
+  setFocusFailure: (fails: boolean) => void
 } {
   const listeners = new Set<() => void>()
   let markdown = initialMarkdown
   let readFails = false
+  let replaceFails = false
+  let editableFails = false
+  let focusFails = false
   const port = {
     getMarkdown: vi.fn(
       (): EditorReadResult =>
@@ -46,8 +55,24 @@ function makePort(initialMarkdown = ''): {
           ? { ok: false, message: 'editor unavailable' }
           : { ok: true, markdown },
     ),
-    replaceMarkdown: vi.fn((_markdown: string): EditorResult => ({ ok: true })),
-    setEditable: vi.fn((_editable: boolean): EditorResult => ({ ok: true })),
+    replaceMarkdown: vi.fn(
+      (_markdown: string): EditorResult =>
+        replaceFails
+          ? { ok: false, message: 'replace unavailable' }
+          : { ok: true },
+    ),
+    setEditable: vi.fn(
+      (_editable: boolean): EditorResult =>
+        editableFails
+          ? { ok: false, message: 'editable unavailable' }
+          : { ok: true },
+    ),
+    focus: vi.fn(
+      (): EditorResult =>
+        focusFails
+          ? { ok: false, message: 'focus unavailable' }
+          : { ok: true },
+    ),
     getMode: vi.fn((): 'wysiwyg' | 'source' => 'wysiwyg'),
     onUserEdit: vi.fn((listener: () => void): Unsubscribe => {
       listeners.add(listener)
@@ -55,8 +80,7 @@ function makePort(initialMarkdown = ''): {
         listeners.delete(listener)
       }
     }),
-    focus: vi.fn(() => undefined),
-  } satisfies DocumentPort & { focus: () => void }
+  } satisfies DocumentPort
 
   return {
     port,
@@ -68,6 +92,15 @@ function makePort(initialMarkdown = ''): {
     },
     setReadFailure: (fails) => {
       readFails = fails
+    },
+    setReplaceFailure: (fails) => {
+      replaceFails = fails
+    },
+    setEditableFailure: (fails) => {
+      editableFails = fails
+    },
+    setFocusFailure: (fails) => {
+      focusFails = fails
     },
   }
 }
@@ -221,6 +254,8 @@ describe('DocumentLifecycleController Normal Save write lane', () => {
   beforeEach(() => {
     mockedSaveDocument.mockReset()
     mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedClearActive.mockReset()
+    mockedClearActive.mockResolvedValue({ kind: 'cleared' })
   })
 
   function makeActiveController(initialMarkdown = '') {
@@ -624,6 +659,418 @@ describe('DocumentLifecycleController Normal Save write lane', () => {
 
     expect(controller.getState()).not.toHaveProperty('markdown')
     expect(controller.getState()).not.toHaveProperty('content')
+    expect(Object.keys(controller.getState()).sort()).toEqual([
+      'dirty',
+      'displayPath',
+      'editRevision',
+      'saveState',
+      'sessionId',
+      'transitionState',
+    ])
+  })
+})
+
+describe('DocumentLifecycleController identity lane + New', () => {
+  beforeEach(() => {
+    mockedSaveDocument.mockReset()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedClearActive.mockReset()
+    mockedClearActive.mockResolvedValue({ kind: 'cleared' })
+  })
+
+  function makeActiveController(initialMarkdown = '') {
+    const controller = new DocumentLifecycleController()
+    const portHarness = makePort(initialMarkdown)
+    controller.bindDocumentPort(portHarness.port)
+    controller.applyCommittedFileIdentity('session-1', '/tmp/doc.md')
+    return { controller, ...portHarness }
+  }
+
+  it('serializes two identity operations on the identity lane', async () => {
+    const { controller, port } = makeActiveController('old content')
+
+    const firstClear = deferred<{ kind: 'cleared' }>()
+    mockedClearActive.mockReturnValueOnce(firstClear.promise)
+    mockedClearActive.mockResolvedValueOnce({ kind: 'cleared' })
+
+    const firstPromise = controller.newDocument()
+    await flush()
+
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+
+    const secondPromise = controller.newDocument()
+    await flush()
+
+    // The second identity operation is queued, not started while the first
+    // still owns the identity lane.
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+    expect(port.setEditable).toHaveBeenCalledTimes(1)
+
+    firstClear.resolve({ kind: 'cleared' })
+    await firstPromise
+    await flush()
+
+    expect(await secondPromise).toEqual({ kind: 'completed' })
+    expect(mockedClearActive).toHaveBeenCalledTimes(2)
+    expect(port.setEditable).toHaveBeenCalledTimes(4)
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+  })
+
+  it('does not let a failed identity operation poison the next one', async () => {
+    const { controller, port } = makeActiveController()
+    port.setEditable.mockImplementationOnce(() => ({
+      ok: false,
+      message: 'editor unavailable',
+    }))
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'editor-unavailable',
+    })
+    expect(mockedClearActive).not.toHaveBeenCalled()
+
+    // A later New still runs normally on the same queue.
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'completed',
+    })
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects public Save as busy while identity owns the window, without touching editor or Rust', async () => {
+    const { controller, port, setMarkdown } = makeActiveController('old')
+    setMarkdown('current')
+
+    const clear = deferred<{ kind: 'cleared' }>()
+    mockedClearActive.mockReturnValueOnce(clear.promise)
+
+    const newPromise = controller.newDocument()
+    await flush()
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+
+    const getMarkdownCallsBeforeSave = port.getMarkdown.mock.calls.length
+    const savePromise = controller.save()
+
+    await expect(savePromise).resolves.toEqual({ kind: 'busy' })
+    expect(port.getMarkdown).toHaveBeenCalledTimes(getMarkdownCallsBeforeSave)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    clear.resolve({ kind: 'cleared' })
+    await newPromise
+  })
+
+  it('drains already-enqueued Save before New and continues when Save clears dirty', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('dirty before save')
+    setMarkdown('save this first')
+    emitUserEdit()
+
+    const save = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(save.promise)
+
+    const savePromise = controller.save()
+    await flush()
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+
+    const newPromise = controller.newDocument()
+    await flush()
+
+    // New is blocked in the write-lane drain while Save is in flight.
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+
+    save.resolve({ kind: 'saved' })
+    await savePromise
+    await newPromise
+
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+    expect(mockedSaveDocument.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedClearActive.mock.invocationCallOrder[0],
+    )
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: false,
+      editRevision: 0,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('stops New when a drained Save enters recovery-error', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('dirty')
+    setMarkdown('save failure')
+    emitUserEdit()
+
+    const save = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(save.promise)
+
+    const savePromise = controller.save()
+    await flush()
+
+    const newPromise = controller.newDocument()
+    await flush()
+
+    save.reject({ kind: 'recovery-error', message: 'cannot reconcile' })
+    await expect(savePromise).resolves.toEqual({ kind: 'recovery-error' })
+    await expect(newPromise).resolves.toEqual({ kind: 'recovery-error' })
+
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    // New did not advance to its own Markdown read.
+    expect(port.getMarkdown).toHaveBeenCalledTimes(1)
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('returns needs-dirty-guard for a dirty New without changing content or identity', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'needs-dirty-guard',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/doc.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+    expect(port.getMarkdown).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(port.setEditable).toHaveBeenCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('performs a clean New as get old Markdown -> replace empty -> clearActive', async () => {
+    const { controller, port } = makeActiveController('old content')
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'completed',
+    })
+
+    expect(port.getMarkdown).toHaveBeenCalledTimes(1)
+    expect(port.replaceMarkdown).toHaveBeenCalledWith('')
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+    expect(port.getMarkdown.mock.invocationCallOrder[0]).toBeLessThan(
+      port.replaceMarkdown.mock.invocationCallOrder[0],
+    )
+    expect(port.replaceMarkdown.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedClearActive.mock.invocationCallOrder[0],
+    )
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: false,
+      editRevision: 0,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns editor-unavailable and does not call Rust when replaceMarkdown("") fails', async () => {
+    const { controller, port } = makeActiveController('old content')
+    port.replaceMarkdown.mockImplementationOnce(() => ({
+      ok: false,
+      message: 'replace failed',
+    }))
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'editor-unavailable',
+    })
+
+    expect(port.getMarkdown).toHaveBeenCalledTimes(1)
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/doc.md',
+      dirty: false,
+      editRevision: 0,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('returns editor-unavailable without file work when getMarkdown fails', async () => {
+    const { controller, port, setReadFailure } = makeActiveController('old content')
+    setReadFailure(true)
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'editor-unavailable',
+    })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(port.setEditable).toHaveBeenCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/doc.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('returns editor-unavailable without file work when no port is bound', async () => {
+    const controller = new DocumentLifecycleController()
+    controller.applyCommittedFileIdentity('session-1', '/tmp/doc.md')
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'editor-unavailable',
+    })
+
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/doc.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('fails closed and rolls back Markdown on a typed clearActive recovery-error', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedClearActive.mockRejectedValueOnce({
+      kind: 'recovery-error',
+      message: 'poisoned lock',
+    })
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(1, '')
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(2, 'old content')
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/doc.md',
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+  })
+
+  it('fails closed on an unknown clearActive rejection', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedClearActive.mockRejectedValueOnce(new Error('transport failed'))
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(1, '')
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(2, 'old content')
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+  })
+
+  it('remains recovery-error/readonly when clearActive rollback fails', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedClearActive.mockRejectedValueOnce({
+      kind: 'recovery-error',
+      message: 'poisoned lock',
+    })
+    port.replaceMarkdown
+      .mockImplementationOnce(() => ({ ok: true }))
+      .mockImplementationOnce(() => ({ ok: false, message: 'rollback failed' }))
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+  })
+
+  it('does no file or identity work when setEditable(false) fails', async () => {
+    const { controller, port } = makeActiveController('old content')
+    port.setEditable.mockImplementationOnce(() => ({
+      ok: false,
+      message: 'editor unavailable',
+    }))
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'editor-unavailable',
+    })
+
+    expect(port.getMarkdown).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/doc.md',
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+  })
+
+  it('enters recovery-error when restoring editability fails after successful New', async () => {
+    const { controller, port } = makeActiveController('old content')
+    port.setEditable
+      .mockImplementationOnce(() => ({ ok: true }))
+      .mockImplementationOnce(() => ({ ok: false, message: 'restore failed' }))
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: false,
+      editRevision: 0,
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.focus).not.toHaveBeenCalled()
+  })
+
+  it('ignores focus failure after a successful New', async () => {
+    const { controller, port } = makeActiveController('old content')
+    port.focus.mockImplementationOnce(() => ({
+      ok: false,
+      message: 'focus failed',
+    }))
+
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'completed',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: false,
+      editRevision: 0,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+    expect(port.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('never stores previous Markdown in controller state after New', async () => {
+    const { controller } = makeActiveController('old content')
+
+    await controller.newDocument()
+
+    expect(controller.getState()).not.toHaveProperty('markdown')
+    expect(controller.getState()).not.toHaveProperty('previousMarkdown')
     expect(Object.keys(controller.getState()).sort()).toEqual([
       'dirty',
       'displayPath',
