@@ -2,7 +2,7 @@
 
 Status: **approved visual-token baseline during R3.5A**. Default theme remains **Pure**.
 
-These tokens govern brand, color, typography, shell geometry, and restrained state styling. They do **not** make the v5 editor controls/interactions authoritative; `docs/DESIGN_HANDOFF.md` owns current editor UX until Prototype v6 is accepted.
+These tokens govern brand, color, typography, shell geometry, and restrained state styling. They do **not** make the v5 editor controls/interactions authoritative; `docs/DESIGN_HANDOFF.md` and Prototype v6 own the current editor UX.
 
 ## Brand signature — pompon chrysanthemum
 
@@ -105,4 +105,4 @@ At rest, ordinary paragraph hover/caret movement must not reveal decorative edit
 - Word count is off by default and belongs to Settings/preferences rather than permanent chrome.
 - No permanent formatting toolbar, block handle, insertion `+`, or baseline slash-command palette.
 
-After Prototype v6 is accepted, reconcile these tokens once more if actual editor-state review requires small geometry/state adjustments.
+Prototype v6 is already accepted. Future token adjustments require an actual editor-state/design review; do not reinterpret the approved interaction direction from older prototypes.
