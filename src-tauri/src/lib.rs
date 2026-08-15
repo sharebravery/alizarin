@@ -21,6 +21,11 @@
 // guarded close / renderer lifecycle arrive in later R4 checkpoints
 // (ARCHITECTURE.md §6, DOCUMENT_LIFECYCLE.md, FILE_SAFETY.md,
 // IMPLEMENTATION_PLAN.md).
+// R4D2 wires the Save As core to the native Save dialog + typed renderer
+// boundary: `save_as_document` parents the dialog to the invoking window and
+// accepts only Markdown, `commit_save_as` / `abort_save_as` continue the
+// two-phase op, and cancel returns the typed `canceled` outcome without any
+// identity change.
 //
 // Do not add a generic filesystem bridge, a command dispatcher, or
 // coordinator services here.
@@ -39,7 +44,8 @@ use serde::Serialize;
 use tauri::Manager;
 
 use commands::{
-    abort_open, clear_active, commit_open, identity, new_window, open_document, save_document,
+    abort_open, abort_save_as, clear_active, commit_open, commit_save_as, identity, new_window,
+    open_document, save_as_document, save_document,
 };
 use state::AppState;
 
@@ -96,7 +102,10 @@ pub fn run() {
             open_document,
             commit_open,
             abort_open,
-            clear_active
+            clear_active,
+            save_as_document,
+            commit_save_as,
+            abort_save_as
         ]);
 
     #[cfg(feature = "e2e")]

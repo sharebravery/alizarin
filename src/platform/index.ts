@@ -10,7 +10,11 @@
  * `documents.saveDocument` (Normal Save). R4C adds the Open + New identity
  * commands under the same typed boundary: `openDocument` / `commitOpen` /
  * `abortOpen` (native-dialog Open two-phase identity) and `clearActive`
- * (New). All paths stay inside Rust; these wrappers expose no writable path.
+ * (New). R4D2 adds the Save As commands `saveAsDocument` / `commitSaveAs` /
+ * `abortSaveAs`: the native Save dialog runs on the privileged side, the
+ * renderer passes only Markdown and the two-phase continuation only passes
+ * the Rust-issued opId. All paths stay inside Rust; these wrappers expose no
+ * writable path.
  */
 
 import { smoke } from './smoke'
@@ -18,6 +22,7 @@ import * as windows from './windows'
 import * as saveDocumentModule from './save-document'
 import * as openDocumentModule from './open-document'
 import * as newDocumentModule from './new-document'
+import * as saveAsDocumentModule from './save-as-document'
 
 export type { SmokeResult } from './smoke'
 export { smoke }
@@ -44,6 +49,16 @@ export { openDocument, commitOpen, abortOpen } from './open-document'
 export type { ClearActiveResult, ClearActiveError } from './new-document'
 export { clearActive } from './new-document'
 
+export type {
+  SaveAsDocumentResult,
+  SaveAsDocumentError,
+  SaveAsCommitResult,
+  SaveAsCommitError,
+  AbortSaveAsResult,
+  AbortSaveAsError,
+} from './save-as-document'
+export { saveAsDocument, commitSaveAs, abortSaveAs } from './save-as-document'
+
 export type { CommandError } from './errors'
 export { toCommandError } from './errors'
 
@@ -60,5 +75,8 @@ export const platform = {
     commitOpen: openDocumentModule.commitOpen,
     abortOpen: openDocumentModule.abortOpen,
     clearActive: newDocumentModule.clearActive,
+    saveAsDocument: saveAsDocumentModule.saveAsDocument,
+    commitSaveAs: saveAsDocumentModule.commitSaveAs,
+    abortSaveAs: saveAsDocumentModule.abortSaveAs,
   },
 }

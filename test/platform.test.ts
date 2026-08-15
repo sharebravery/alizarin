@@ -19,6 +19,9 @@ import {
   commitOpen,
   abortOpen,
   clearActive,
+  saveAsDocument,
+  commitSaveAs,
+  abortSaveAs,
   toCommandError,
 } from '../src/platform'
 
@@ -356,5 +359,194 @@ describe('platform.documents New identity boundary (R4C)', () => {
       kind: 'recovery-error',
       message: 'boom',
     })
+  })
+})
+
+describe('platform.documents Save As boundary (R4D2)', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset()
+    mockedInvoke.mockImplementation(() => Promise.resolve({ kind: 'canceled' }))
+  })
+
+  it('exposes typed saveAsDocument/commitSaveAs/abortSaveAs entries', () => {
+    expect(typeof platform.documents.saveAsDocument).toBe('function')
+    expect(typeof platform.documents.commitSaveAs).toBe('function')
+    expect(typeof platform.documents.abortSaveAs).toBe('function')
+    expect(platform.documents.saveAsDocument).toBe(saveAsDocument)
+    expect(platform.documents.commitSaveAs).toBe(commitSaveAs)
+    expect(platform.documents.abortSaveAs).toBe(abortSaveAs)
+  })
+
+  it('saveAsDocument invokes save_as_document with exactly markdown - never a path', async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'written',
+      opId: '33333333-3333-4333-8333-333333333333',
+      displayPath: 'new.md',
+    })
+
+    const result = await platform.documents.saveAsDocument('# new\n\nbody\n')
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('save_as_document')
+    expect(Object.keys(args).sort()).toEqual(['markdown'])
+    expect(args.markdown).toBe('# new\n\nbody\n')
+    expect(result).toEqual({
+      kind: 'written',
+      opId: '33333333-3333-4333-8333-333333333333',
+      displayPath: 'new.md',
+    })
+  })
+
+  it('saveAsDocument resolves typed canceled/saved-current/conflict/already-open/busy results', async () => {
+    mockedInvoke.mockResolvedValueOnce({ kind: 'canceled' })
+    await expect(platform.documents.saveAsDocument('# x\n')).resolves.toEqual({
+      kind: 'canceled',
+    })
+
+    mockedInvoke.mockResolvedValueOnce({ kind: 'saved-current' })
+    await expect(platform.documents.saveAsDocument('# x\n')).resolves.toEqual({
+      kind: 'saved-current',
+    })
+
+    mockedInvoke.mockResolvedValueOnce({ kind: 'conflict' })
+    await expect(platform.documents.saveAsDocument('# x\n')).resolves.toEqual({
+      kind: 'conflict',
+    })
+
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'already-open',
+      window: 'editor-1',
+      displayPath: 'taken.md',
+    })
+    await expect(platform.documents.saveAsDocument('# x\n')).resolves.toEqual({
+      kind: 'already-open',
+      window: 'editor-1',
+      displayPath: 'taken.md',
+    })
+
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'busy',
+      displayPath: 'busy.md',
+    })
+    await expect(platform.documents.saveAsDocument('# x\n')).resolves.toEqual({
+      kind: 'busy',
+      displayPath: 'busy.md',
+    })
+  })
+
+  it('saveAsDocument rejects with the stable semantic error kinds', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'superseded' })
+    await expect(platform.documents.saveAsDocument('# x\n')).rejects.toEqual({
+      kind: 'superseded',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'boom' })
+    await expect(platform.documents.saveAsDocument('# x\n')).rejects.toEqual({
+      kind: 'read-failed',
+      message: 'boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'write-failed', message: 'boom' })
+    await expect(platform.documents.saveAsDocument('# x\n')).rejects.toEqual({
+      kind: 'write-failed',
+      message: 'boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
+    await expect(platform.documents.saveAsDocument('# x\n')).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'boom',
+    })
+  })
+
+  it('commitSaveAs invokes commit_save_as with exactly opId', async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: '44444444-4444-4444-8444-444444444444',
+      displayPath: 'new.md',
+    })
+    const result = await platform.documents.commitSaveAs(
+      '33333333-3333-4333-8333-333333333333',
+    )
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('commit_save_as')
+    expect(Object.keys(args).sort()).toEqual(['opId'])
+    expect(args.opId).toBe('33333333-3333-4333-8333-333333333333')
+    expect(result).toEqual({
+      kind: 'committed',
+      sessionId: '44444444-4444-4444-8444-444444444444',
+      displayPath: 'new.md',
+    })
+  })
+
+  it('commitSaveAs resolves already-open and rejects superseded / recovery-error', async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'already-open',
+      window: 'editor-1',
+      displayPath: 'new.md',
+    })
+    await expect(
+      platform.documents.commitSaveAs('33333333-3333-4333-8333-333333333333'),
+    ).resolves.toEqual({
+      kind: 'already-open',
+      window: 'editor-1',
+      displayPath: 'new.md',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'superseded' })
+    await expect(
+      platform.documents.commitSaveAs('33333333-3333-4333-8333-333333333333'),
+    ).rejects.toEqual({ kind: 'superseded' })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
+    await expect(
+      platform.documents.commitSaveAs('33333333-3333-4333-8333-333333333333'),
+    ).rejects.toEqual({ kind: 'recovery-error', message: 'boom' })
+  })
+
+  it('abortSaveAs invokes abort_save_as with exactly opId', async () => {
+    mockedInvoke.mockResolvedValueOnce({ kind: 'aborted' })
+    const result = await platform.documents.abortSaveAs(
+      '33333333-3333-4333-8333-333333333333',
+    )
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('abort_save_as')
+    expect(Object.keys(args).sort()).toEqual(['opId'])
+    expect(args.opId).toBe('33333333-3333-4333-8333-333333333333')
+    expect(result).toEqual({ kind: 'aborted' })
+  })
+
+  it('abortSaveAs rejects superseded / recovery-error', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'superseded' })
+    await expect(
+      platform.documents.abortSaveAs('33333333-3333-4333-8333-333333333333'),
+    ).rejects.toEqual({ kind: 'superseded' })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
+    await expect(
+      platform.documents.abortSaveAs('33333333-3333-4333-8333-333333333333'),
+    ).rejects.toEqual({ kind: 'recovery-error', message: 'boom' })
+  })
+
+  it('exposes no path parameter on any Save As wrapper', () => {
+    // The renderer can never supply a path: the native dialog is Rust-side
+    // and the two-phase continuation only passes the Rust-issued opId.
+    expect(saveAsDocument.length).toBe(1)
+    expect(commitSaveAs.length).toBe(1)
+    expect(abortSaveAs.length).toBe(1)
   })
 })

@@ -40,7 +40,7 @@
 // to supply a writable path (DOCUMENT_LIFECYCLE.md §9).
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
 use serde::Serialize;
@@ -66,6 +66,10 @@ use crate::state::AppState;
     rename_all_fields = "camelCase"
 )]
 pub enum SaveAsDocumentResult {
+    /// The user dismissed the native Save dialog. Nothing changed: no
+    /// pending op, no epoch increment and the active identity (if any)
+    /// stays untouched (DOCUMENT_LIFECYCLE.md §9).
+    Canceled,
     /// The selected target resolves to the caller's current active canonical
     /// path, so Save As ran the Normal Save core: same `FileSession`, same
     /// baseline refresh, no pending op and no epoch increment.
@@ -161,7 +165,7 @@ impl SaveAsDocumentError {
         }
     }
 
-    fn read_failed_message(message: impl Into<String>) -> Self {
+    pub(crate) fn read_failed_message(message: impl Into<String>) -> Self {
         SaveAsDocumentError::ReadFailed {
             message: message.into(),
         }
@@ -235,6 +239,28 @@ pub fn save_as_core(
     } else {
         save_as_missing_target(state, caller, &target, markdown)
     }
+}
+
+/// Save As flow from the renderer's perspective: the command layer resolves
+/// the native Save dialog, and a canceled dialog must not reach any state
+/// mutation.
+///
+/// `picked` is the dialog's resolved selection (`None` = canceled). This
+/// seam keeps the cancel contract testable without a Tauri runtime: cancel
+/// returns `Canceled` and touches no state, no lane and no file. The
+/// dialog-selected path reaches `save_as_core` only here, on the privileged
+/// Rust side - the renderer can never supply a writable path
+/// (DOCUMENT_LIFECYCLE.md §9).
+pub fn save_as_flow(
+    state: &AppState,
+    caller: &str,
+    picked: Option<PathBuf>,
+    markdown: &str,
+) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
+    let Some(selected) = picked else {
+        return Ok(SaveAsDocumentResult::Canceled);
+    };
+    save_as_core(state, caller, &selected, markdown)
 }
 
 /// Save As to a target that already exists (FILE_SAFETY.md §11.2).
@@ -746,6 +772,28 @@ fn display_path(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
+/// Default file name for the native Save dialog (R4D2 dialog seam).
+///
+/// A window with an active `FileSession` defaults to that document's file
+/// name so Save As re-presents the current name; an Untitled window defaults
+/// to `Untitled.md`. This is a dialog nicety resolved entirely from Rust
+/// state - the renderer never passes or receives it, and it never carries a
+/// writable path. Lock poisoning is surfaced as `recovery-error`, matching
+/// the fail-closed policy of every other Save As entry point.
+pub(crate) fn save_as_default_file_name(
+    state: &AppState,
+    caller: &str,
+) -> Result<String, SaveAsDocumentError> {
+    let documents = lock_documents(state)?;
+    let name = documents
+        .window(&caller.to_owned())
+        .and_then(|window| window.active.as_ref())
+        .and_then(|session| session.canonical_path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled.md".to_owned());
+    Ok(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -879,6 +927,95 @@ mod tests {
             }
             other => panic!("expected committed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn save_as_flow_cancel_changes_no_state() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("flow-cancel");
+        let file = fixture(&dir, "a.md", b"# a\n");
+        let old_session_id = attach(&state, "editor-1", &file);
+        let old_epoch = epoch_of(&state, "editor-1");
+
+        let result = save_as_flow(&state, "editor-1", None, "# never written\n");
+
+        assert_eq!(result, Ok(SaveAsDocumentResult::Canceled));
+        assert_eq!(epoch_of(&state, "editor-1"), old_epoch);
+        assert_eq!(
+            active(&state, "editor-1").unwrap().id,
+            old_session_id,
+            "cancel must keep the active session"
+        );
+        assert_eq!(owner_of(&state, &file), Some("editor-1".to_owned()));
+        assert!(
+            state
+                .lock_documents()
+                .expect("lock Documents")
+                .pending_ops
+                .is_empty(),
+            "cancel must not create a reservation"
+        );
+        assert_eq!(
+            state.path_lanes().tracked_lane_count(),
+            0,
+            "cancel must not touch the path lanes"
+        );
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            b"# a\n",
+            "cancel must not write the target"
+        );
+    }
+
+    #[test]
+    fn save_as_flow_delegates_the_dialog_selection_to_the_core() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("flow-delegates");
+        let target = dir.join("new.md");
+
+        // The seam receives the dialog selection exactly like the command
+        // layer would and must hand it to the unchanged R4D1 core.
+        let result = save_as_flow(&state, "editor-1", Some(target.clone()), "# new\n");
+        let (op_id, display_path) = expect_written(result.expect("written"));
+
+        assert_eq!(display_path, "new.md");
+        // Untitled Save As uses the default TextEnvelope, which encodes
+        // without a trailing final newline (files/envelope.rs).
+        assert_eq!(fs::read(&target).unwrap(), b"# new");
+        let op = op_of(&state, op_id).expect("pending op exists");
+        assert_eq!(op.kind, DocumentOpKind::SaveAs);
+        assert_eq!(op.phase, DocumentOpPhase::Written);
+        assert_eq!(
+            canonicalize_existing(&target).expect("canonicalize"),
+            op.target_path
+        );
+    }
+
+    #[test]
+    fn save_as_default_file_name_uses_the_active_document_name() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("default-active");
+        let file = fixture(&dir, "notes.md", b"# notes\n");
+        attach(&state, "editor-1", &file);
+
+        assert_eq!(
+            save_as_default_file_name(&state, "editor-1").expect("default name"),
+            "notes.md"
+        );
+    }
+
+    #[test]
+    fn save_as_default_file_name_falls_back_to_untitled_md() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+
+        assert_eq!(
+            save_as_default_file_name(&state, "editor-1").expect("default name"),
+            "Untitled.md"
+        );
     }
 
     #[test]
@@ -1892,6 +2029,10 @@ mod tests {
     #[test]
     fn results_and_errors_serialize_with_stable_kinds() {
         let nil = Uuid::nil();
+        assert_eq!(
+            serde_json::to_string(&SaveAsDocumentResult::Canceled).expect("serialize"),
+            r#"{"kind":"canceled"}"#
+        );
         assert_eq!(
             serde_json::to_string(&SaveAsDocumentResult::SavedCurrent).expect("serialize"),
             r#"{"kind":"saved-current"}"#

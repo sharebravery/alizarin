@@ -15,6 +15,11 @@
 // commands derive caller identity from the invoking `WebviewWindow` too; the
 // native Open dialog runs here on the privileged side and the renderer never
 // supplies a path (DOCUMENT_LIFECYCLE.md §8, §10).
+// R4D2 adds the Save As commands (`save_as_document`, `commit_save_as`,
+// `abort_save_as`) on top of the approved R4D1 core: the native Save dialog
+// is parented to the invoking `WebviewWindow` and the renderer sends ONLY
+// Markdown - never a writable path (DOCUMENT_LIFECYCLE.md §9). A canceled
+// dialog returns the typed `canceled` outcome without changing identity.
 
 use std::path::PathBuf;
 
@@ -30,6 +35,10 @@ use crate::open::{
     OpenDocumentError, OpenDocumentResult,
 };
 use crate::save::{save_document_core, SaveDocumentError, SaveDocumentResult};
+use crate::save_as::{
+    abort_save_as_core, commit_save_as_core, save_as_default_file_name, save_as_flow,
+    AbortSaveAsResult, SaveAsCommitResult, SaveAsDocumentError, SaveAsDocumentResult,
+};
 use crate::state::AppState;
 
 /// Result of `new_window`: the label Rust assigned to the freshly created
@@ -163,6 +172,51 @@ pub async fn save_document(
     save_document_core(&state, window.label(), session_id, &markdown)
 }
 
+/// Save As for the caller's document through the native Save dialog.
+///
+/// The dialog runs on the privileged Rust side and is parented to the
+/// invoking `WebviewWindow`, matching the native multi-window product model
+/// (ARCHITECTURE.md §10.1). The renderer sends ONLY logical Markdown - never
+/// a writable path, baseline or op (DOCUMENT_LIFECYCLE.md §9). Cancel
+/// returns `canceled` without any state change; a selected target is handed
+/// to the unchanged R4D1 `save_as_core`, and `written` carries the op the
+/// renderer commits with `commit_save_as`.
+#[tauri::command]
+pub async fn save_as_document(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    markdown: String,
+) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
+    let picked = pick_save_target(&window, &app, &state).await?;
+    save_as_flow(&state, window.label(), picked, &markdown)
+}
+
+/// Commit a Written Save As: attach the new `FileSession`, move path
+/// ownership, increment the window epoch and remove the pending op. Only the
+/// caller's own Save As op can be committed; a written file is never deleted
+/// on failure.
+#[tauri::command]
+pub fn commit_save_as(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    op_id: Uuid,
+) -> Result<SaveAsCommitResult, SaveAsDocumentError> {
+    commit_save_as_core(&state, window.label(), op_id)
+}
+
+/// Abort the caller's own pending Save As op. Idempotent; a foreign op or a
+/// same-window non-SaveAs op is never removed, and a written file is never
+/// deleted.
+#[tauri::command]
+pub fn abort_save_as(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    op_id: Uuid,
+) -> Result<AbortSaveAsResult, SaveAsDocumentError> {
+    abort_save_as_core(&state, window.label(), op_id)
+}
+
 /// Resolve the native Open dialog to a filesystem path.
 ///
 /// `None` means the user canceled. Only file paths are accepted; a URL result
@@ -185,6 +239,39 @@ async fn pick_open_target(
         Some(FilePath::Path(path)) => Ok(Some(path)),
         Some(FilePath::Url(url)) => Err(OpenDocumentError::read_failed_message(format!(
             "native Open dialog returned a non-file result: {url}"
+        ))),
+        None => Ok(None),
+    }
+}
+
+/// Resolve the native Save dialog to a filesystem path.
+///
+/// The dialog is parented to the invoking `WebviewWindow` (same model as the
+/// Open dialog), titled for Save As, filtered to Markdown (`md` /
+/// `markdown`) and pre-filled with the active document's file name
+/// (`Untitled.md` for Untitled windows). `None` means the user canceled.
+/// Only file paths are accepted; a URL result (possible on some platforms
+/// for scoped/storage flows) is a typed read failure - Alizarin writes
+/// regular files only. The resolved path never crosses the renderer
+/// boundary: it is passed straight to the R4D1 `save_as_core` on this side.
+async fn pick_save_target(
+    window: &WebviewWindow,
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+) -> Result<Option<PathBuf>, SaveAsDocumentError> {
+    let default_file_name = save_as_default_file_name(state, window.label())?;
+    let picked = app
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title("Save Markdown As")
+        .set_file_name(default_file_name)
+        .add_filter("Markdown", &["md", "markdown"])
+        .blocking_save_file();
+    match picked {
+        Some(FilePath::Path(path)) => Ok(Some(path)),
+        Some(FilePath::Url(url)) => Err(SaveAsDocumentError::read_failed_message(format!(
+            "native Save dialog returned a non-file result: {url}"
         ))),
         None => Ok(None),
     }
