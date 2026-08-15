@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { platform, type ClearActiveResult } from '@/platform'
+import { platform, type ClearActiveResult, type SaveDocumentResult } from '@/platform'
 import type {
   DocumentPort,
   EditorReadResult,
@@ -495,5 +495,77 @@ describe('DocumentLifecycleController Guarded Close', () => {
     await expect(newPromise).resolves.toEqual({ kind: 'completed' })
     await expect(closePromise).resolves.toEqual({ kind: 'destroyed' })
     expect(mockedDestroyCurrent).toHaveBeenCalledTimes(1)
+  })
+
+  it('a clean close waits for an in-flight Save to finish before destroying', async () => {
+    const { controller } = makeActiveController('clean content')
+    const save = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(save.promise)
+
+    const savePromise = controller.save()
+    await flush()
+    expect(controller.getState()).toMatchObject({ saveState: 'saving' })
+
+    const closing = controller.closeWindow()
+    await flush()
+    expect(mockedDestroyCurrent).not.toHaveBeenCalled()
+
+    save.resolve({ kind: 'saved' })
+    await expect(savePromise).resolves.toEqual({ kind: 'saved' })
+    await expect(closing).resolves.toEqual({ kind: 'destroyed' })
+    expect(mockedDestroyCurrent).toHaveBeenCalledTimes(1)
+  })
+
+  it('a dirty close whose in-flight Save clears dirty destroys directly without the Dirty Guard', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('clean')
+    setMarkdown('edited content')
+    emitUserEdit()
+    const save = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(save.promise)
+    const { presenter } = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(presenter)
+
+    const savePromise = controller.save()
+    await flush()
+    const closing = controller.closeWindow()
+    await flush()
+    expect(mockedDestroyCurrent).not.toHaveBeenCalled()
+
+    save.resolve({ kind: 'saved' })
+    await expect(savePromise).resolves.toEqual({ kind: 'saved' })
+    await expect(closing).resolves.toEqual({ kind: 'destroyed' })
+
+    expect(presenter).not.toHaveBeenCalled()
+    expect(mockedDestroyCurrent).toHaveBeenCalledTimes(1)
+    expect(controller.getState()).toMatchObject({ dirty: false })
+  })
+
+  it('a close during an in-flight Save that enters recovery-error keeps recovery semantics', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('clean')
+    setMarkdown('edited content')
+    emitUserEdit()
+    const save = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(save.promise)
+    const { presenter } = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(presenter)
+
+    const savePromise = controller.save()
+    await flush()
+    const closing = controller.closeWindow()
+    await flush()
+
+    save.reject({ kind: 'recovery-error', message: 'poisoned lock' })
+    await expect(savePromise).resolves.toEqual({ kind: 'recovery-error' })
+    await expect(closing).resolves.toEqual({ kind: 'recovery-error' })
+
+    expect(mockedDestroyCurrent).not.toHaveBeenCalled()
+    expect(presenter).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      transitionState: 'recovery-error',
+      saveState: 'error',
+    })
+    // Fail-closed: the readonly editor is never restored back to editable.
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
   })
 })
