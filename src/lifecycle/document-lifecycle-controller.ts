@@ -1,4 +1,6 @@
 import type { DocumentPort, Unsubscribe } from '@/editor'
+import { platform } from '@/platform'
+import type { SaveDocumentError, SaveDocumentResult } from '@/platform'
 
 /**
  * Renderer document lifecycle state.
@@ -26,6 +28,23 @@ export type DocumentLifecycleState = {
 /** A subscriber invoked with a snapshot of the current lifecycle state. */
 export type DocumentLifecycleListener = (state: DocumentLifecycleState) => void
 
+/**
+ * Renderer-owned Normal Save outcome.
+ *
+ * `needs-save-as` is an internal routing outcome, not a Rust/platform semantic
+ * error. The remaining kinds keep the stable meanings used by the rest of the
+ * lifecycle layer.
+ */
+export type NormalSaveOutcome =
+  | { kind: 'saved' }
+  | { kind: 'conflict' }
+  | { kind: 'needs-save-as' }
+  | { kind: 'editor-unavailable' }
+  | { kind: 'invalid-session'; sessionId: string }
+  | { kind: 'read-failed'; message: string }
+  | { kind: 'write-failed'; message: string }
+  | { kind: 'recovery-error' }
+
 const INITIAL_STATE: DocumentLifecycleState = {
   sessionId: null,
   displayPath: null,
@@ -38,15 +57,18 @@ const INITIAL_STATE: DocumentLifecycleState = {
 /**
  * The single renderer authority for document lifecycle state.
  *
- * R4E1 intentionally establishes only the state shell and the `DocumentPort`
- * dirty/revision wiring. New/Open/Save As/Close orchestration, dirty guard UI,
- * platform calls and file operations land in later R4 slices.
+ * R4E1 established the state shell and `DocumentPort` dirty/revision wiring.
+ * R4E2 adds the single Normal Save write lane and state-only identity seam.
+ * New/Open/Save As/Close orchestration, dirty guard UI and identity-lane
+ * work land in later R4 slices.
  */
 export class DocumentLifecycleController {
   private state: DocumentLifecycleState = { ...INITIAL_STATE }
   private readonly listeners = new Set<DocumentLifecycleListener>()
   private port: DocumentPort | null = null
   private unsubscribeUserEdit: Unsubscribe | null = null
+  private writeTail: Promise<void> = Promise.resolve()
+  private recoveryError = false
 
   /**
    * Return a copy of the current state. Callers cannot mutate controller-owned
@@ -68,6 +90,33 @@ export class DocumentLifecycleController {
   }
 
   /**
+   * Apply a committed file identity after the corresponding Rust identity
+   * commit succeeds. This is the only place renderer lifecycle state may
+   * change document identity; it never touches Rust, the editor, or the
+   * active transition state.
+   */
+  applyCommittedFileIdentity(
+    sessionId: string | null,
+    displayPath: string | null,
+  ): void {
+    this.patchState({
+      sessionId,
+      displayPath,
+      dirty: false,
+      editRevision: 0,
+      saveState: 'idle',
+    })
+  }
+
+  /**
+   * Wait for every Normal Save already enqueued on the write lane. Saves
+   * enqueued after this call is made are not included.
+   */
+  drainWriteLane(): Promise<void> {
+    return this.writeTail
+  }
+
+  /**
    * Bind this controller to the current window's `DocumentPort`.
    *
    * Registration only observes real user edits. It does not focus the editor,
@@ -85,12 +134,144 @@ export class DocumentLifecycleController {
     })
   }
 
+  /**
+   * Public Normal Save entry.
+   *
+   * An Untitled window is routed to Save As by the caller/UI, so this method
+   * returns the internal `needs-save-as` outcome without touching Rust. With
+   * an active session, the operation is serialized on the controller's single
+   * write lane.
+   */
+  save(): Promise<NormalSaveOutcome> {
+    if (this.recoveryError) {
+      return Promise.resolve({ kind: 'recovery-error' })
+    }
+    if (this.state.sessionId === null) {
+      return Promise.resolve({ kind: 'needs-save-as' })
+    }
+    return this.enqueueWrite(() => this.runSaveCore())
+  }
+
+  private enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.writeTail.then(operation)
+    this.writeTail = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
+  }
+
+  /**
+   * Normal Save core. All reads happen synchronously when this queued task
+   * starts, before the first await; Markdown is never captured at enqueue
+   * time and never stored in controller state.
+   */
+  private async runSaveCore(): Promise<NormalSaveOutcome> {
+    const port = this.port
+    const read = port?.getMarkdown()
+    const sessionId = this.state.sessionId
+    const markdown = read?.ok ? read.markdown : null
+    const revision = this.state.editRevision
+
+    if (sessionId === null) {
+      return { kind: 'needs-save-as' }
+    }
+    if (!port || markdown === null) {
+      this.patchState({ saveState: 'error' })
+      return { kind: 'editor-unavailable' }
+    }
+
+    this.patchState({ saveState: 'saving' })
+
+    try {
+      const result = await platform.documents.saveDocument(sessionId, markdown)
+      return this.handleSaveResult(result, { sessionId, revision })
+    } catch (error) {
+      return this.handleSaveError(error, { sessionId })
+    }
+  }
+
+  private handleSaveResult(
+    result: SaveDocumentResult,
+    capture: { sessionId: string; revision: number },
+  ): NormalSaveOutcome {
+    const isCurrent = this.state.sessionId === capture.sessionId
+
+    if (result.kind === 'saved') {
+      if (isCurrent) {
+        this.patchState({
+          saveState: 'idle',
+          dirty:
+            this.state.editRevision === capture.revision
+              ? false
+              : this.state.dirty,
+        })
+      }
+      return { kind: 'saved' }
+    }
+
+    if (isCurrent) {
+      this.patchState({ saveState: 'conflict' })
+    }
+    return { kind: 'conflict' }
+  }
+
+  private handleSaveError(
+    error: unknown,
+    capture: { sessionId: string },
+  ): NormalSaveOutcome {
+    if (isSaveDocumentError(error)) {
+      if (error.kind === 'recovery-error') {
+        if (this.state.sessionId === capture.sessionId) {
+          this.enterRecoveryError()
+        }
+        return { kind: 'recovery-error' }
+      }
+
+      if (this.state.sessionId === capture.sessionId) {
+        this.patchState({ saveState: 'error' })
+      }
+
+      if (error.kind === 'invalid-session') {
+        return { kind: 'invalid-session', sessionId: error.sessionId }
+      }
+      if (error.kind === 'read-failed') {
+        return { kind: 'read-failed', message: error.message }
+      }
+      return { kind: 'write-failed', message: error.message }
+    }
+
+    if (this.state.sessionId === capture.sessionId) {
+      this.patchState({ saveState: 'error' })
+    }
+    return {
+      kind: 'write-failed',
+      message: error instanceof Error ? error.message : String(error),
+    }
+  }
+
+  private enterRecoveryError(): void {
+    this.recoveryError = true
+    this.patchState({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    try {
+      this.port?.setEditable(false)
+    } catch {
+      /* the fail-closed state latch remains set even if the editor is gone */
+    }
+  }
+
   private handleUserEdit(): void {
-    this.state = {
-      ...this.state,
+    this.patchState({
       dirty: true,
       editRevision: this.state.editRevision + 1,
-    }
+    })
+  }
+
+  private patchState(patch: Partial<DocumentLifecycleState>): void {
+    this.state = { ...this.state, ...patch }
     this.emit()
   }
 
@@ -104,4 +285,16 @@ export class DocumentLifecycleController {
       }
     }
   }
+}
+
+function isSaveDocumentError(error: unknown): error is SaveDocumentError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    (error.kind === 'invalid-session' ||
+      error.kind === 'read-failed' ||
+      error.kind === 'write-failed' ||
+      error.kind === 'recovery-error')
+  )
 }
