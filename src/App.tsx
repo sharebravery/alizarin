@@ -7,6 +7,7 @@ import { EditorPane } from '@/components/EditorPane'
 import { DirtyGuardDialog } from '@/components/DirtyGuardDialog'
 import { LifecycleErrorDialog } from '@/components/LifecycleErrorDialog'
 import { RecoveryErrorBanner } from '@/components/RecoveryErrorBanner'
+import { platform } from '@/platform'
 import type {
   DirtyGuardChoice,
   DocumentLifecycleState,
@@ -29,6 +30,10 @@ import { DocumentLifecycleController } from '@/lifecycle/document-lifecycle-cont
  * same seam and renders the persistent recovery-error banner from lifecycle
  * state. All dialogs stay pure presentation surfaces - the controller decides
  * what each choice does while it owns the identity lane.
+ * R4E4D wires the native close request (always prevented by the typed
+ * `platform.windows` wrapper) and the recovery banner's Close Window action
+ * to the same `DocumentLifecycleController.closeWindow()`, and feeds the
+ * lifecycle state into the titlebar - there is no second lifecycle state.
  */
 function App() {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
@@ -69,6 +74,30 @@ function App() {
     })
   }, [])
 
+  useEffect(() => {
+    const controller = controllerRef.current
+    if (controller === null) {
+      return
+    }
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    void platform.windows
+      .onCloseRequested(() => {
+        void controller.closeWindow()
+      })
+      .then((cleanup) => {
+        if (cancelled) {
+          cleanup()
+        } else {
+          unlisten = cleanup
+        }
+      })
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [])
+
   const bindDocumentPort = useCallback((port: DocumentPort) => {
     controllerRef.current?.bindDocumentPort(port)
   }, [])
@@ -87,12 +116,15 @@ function App() {
 
   return (
     <div className="app" data-testid="alizarin-shell">
-      <Titlebar />
+      <Titlebar state={lifecycleState} />
       <div className="shell" data-sidebar={sidebarOpen ? 'open' : 'closed'}>
         <Sidebar />
         <div className="editor-frame">
           <RecoveryErrorBanner
             open={lifecycleState?.transitionState === 'recovery-error'}
+            onCloseWindow={() => {
+              void controllerRef.current?.closeWindow()
+            }}
           />
           <EditorPane onDocumentPort={bindDocumentPort} />
         </div>

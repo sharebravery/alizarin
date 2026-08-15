@@ -26,6 +26,10 @@
 // accepts only Markdown, `commit_save_as` / `abort_save_as` continue the
 // two-phase op, and cancel returns the typed `canceled` outcome without any
 // identity change.
+// R4E4D adds the minimal WindowEvent::Destroyed cleanup: a destroyed document
+// window releases its active path ownership, its WindowState and ONLY its own
+// pending ops through the existing `Documents::remove_window` - no registry,
+// close service or close token is introduced.
 //
 // Do not add a generic filesystem bridge, a command dispatcher, or
 // coordinator services here.
@@ -83,6 +87,12 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(AppState::new())
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let label = window.label().to_owned();
+                cleanup_destroyed_window(&window.app_handle().state::<AppState>(), &label);
+            }
+        })
         .setup(|app| {
             // The static `main` window is the first registered document
             // window (DOCUMENT_LIFECYCLE.md §6): every identity command
@@ -118,9 +128,34 @@ pub fn run() {
         .expect("error while running Alizarin");
 }
 
+/// Authoritative Destroyed cleanup (DOCUMENT_LIFECYCLE.md §11).
+///
+/// When a registered document window is destroyed, release its active
+/// canonical-path ownership, drop its `WindowState` and remove ONLY that
+/// window's pending ops. Unrelated windows, sessions and reservations stay
+/// untouched. Unknown labels are a no-op. Lock poisoning is surfaced, never
+/// swallowed: the cleanup cannot run, so the leftover ghost `WindowState` is
+/// reported and left for the fail-closed caller to observe.
+fn cleanup_destroyed_window(state: &AppState, label: &str) {
+    match state.lock_documents() {
+        Ok(mut documents) => {
+            documents.remove_window(&label.to_owned());
+        }
+        Err(_) => {
+            eprintln!(
+                "[alizarin] Documents lock poisoned; cannot clean up destroyed window {label}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::documents::{DocumentOpKind, DocumentOpPhase, FileSession, PendingDocumentOp};
+    use crate::files::{DiskSnapshot, TextEnvelope};
+    use std::path::PathBuf;
+    use uuid::Uuid;
 
     #[test]
     fn smoke_returns_ok_with_app_metadata() {
@@ -138,5 +173,86 @@ mod tests {
         assert_eq!(a.app, b.app);
         assert_eq!(a.version, b.version);
         assert_eq!(a.platform, b.platform);
+    }
+
+    #[test]
+    fn destroyed_cleanup_releases_owner_and_pending_ops_only_for_that_window() {
+        let state = AppState::new();
+        let main = "main".to_owned();
+        let editor = "editor-1".to_owned();
+        let main_path = PathBuf::from("/canonical/main.md");
+        let editor_path = PathBuf::from("/canonical/editor.md");
+
+        let session = |path: PathBuf| FileSession {
+            id: Uuid::new_v4(),
+            canonical_path: path,
+            baseline: DiskSnapshot {
+                exists: false,
+                size: None,
+                modified: None,
+                raw_fingerprint: None,
+            },
+            envelope: TextEnvelope::new_default(),
+        };
+        let editor_op_id = Uuid::new_v4();
+        let main_op_id = Uuid::new_v4();
+
+        {
+            let mut docs = state.lock_documents().expect("fresh Documents lock");
+            docs.register_window(main.clone()).unwrap();
+            docs.register_window(editor.clone()).unwrap();
+
+            docs.attach_session(&main, session(main_path.clone()))
+                .expect("main owns main.md");
+            docs.attach_session(&editor, session(editor_path.clone()))
+                .expect("editor-1 owns editor.md");
+
+            docs.insert_pending_op(PendingDocumentOp {
+                id: editor_op_id,
+                window: editor.clone(),
+                epoch: 0,
+                target_path: editor_path.clone(),
+                kind: DocumentOpKind::Open,
+                phase: DocumentOpPhase::Prepared,
+                candidate: None,
+            })
+            .expect("editor-1 op inserted");
+            docs.insert_pending_op(PendingDocumentOp {
+                id: main_op_id,
+                window: main.clone(),
+                epoch: 0,
+                target_path: main_path.clone(),
+                kind: DocumentOpKind::SaveAs,
+                phase: DocumentOpPhase::Reserved,
+                candidate: None,
+            })
+            .expect("main op inserted");
+        }
+
+        cleanup_destroyed_window(&state, &editor);
+
+        {
+            let docs = state.lock_documents().expect("fresh Documents lock");
+            // The destroyed window is fully released: WindowState, path owner
+            // and its own pending ops.
+            assert!(!docs.contains_window(&editor));
+            assert_eq!(docs.owner_of(&editor_path), None);
+            assert_eq!(docs.pending_op(&editor_op_id), None);
+            assert!(docs.pending_ops_for_window(&editor).next().is_none());
+
+            // Other windows are completely untouched.
+            assert!(docs.contains_window(&main));
+            assert_eq!(docs.owner_of(&main_path), Some(&main));
+            assert_eq!(docs.pending_op(&main_op_id).unwrap().window, main);
+        }
+
+        // Destroyed cleanup for an unknown label is a safe no-op.
+        cleanup_destroyed_window(&state, "editor-99");
+        {
+            let docs = state.lock_documents().expect("fresh Documents lock");
+            assert!(docs.contains_window(&main));
+            assert_eq!(docs.owner_of(&main_path), Some(&main));
+            assert_eq!(docs.pending_op(&main_op_id).unwrap().window, main);
+        }
     }
 }

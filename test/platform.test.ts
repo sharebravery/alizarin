@@ -9,11 +9,17 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
 }))
 
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: vi.fn(),
+}))
+
 import {
   platform,
   smoke,
   newWindow,
   identity,
+  onCloseRequested,
+  destroyCurrent,
   saveDocument,
   openDocument,
   commitOpen,
@@ -24,8 +30,10 @@ import {
   abortSaveAs,
   toCommandError,
 } from '../src/platform'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 
 const mockedInvoke = vi.mocked(invoke)
+const mockedGetCurrentWindow = vi.mocked(getCurrentWindow)
 
 // Default happy-path for the R0 smoke command. Per-call overrides
 // (mockResolvedValueOnce) drive the window-command assertions below.
@@ -99,6 +107,58 @@ describe('platform.windows boundary (R1)', () => {
       kind: 'window-create',
       message: 'nope',
     })
+  })
+})
+
+describe('platform.windows guarded close boundary (R4E4D)', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset()
+    mockedInvoke.mockImplementation(() => Promise.resolve(smokeResult))
+    mockedGetCurrentWindow.mockReset()
+  })
+
+  it('exposes typed onCloseRequested and destroyCurrent wrappers', () => {
+    expect(typeof platform.windows.onCloseRequested).toBe('function')
+    expect(typeof platform.windows.destroyCurrent).toBe('function')
+    expect(platform.windows.onCloseRequested).toBe(onCloseRequested)
+    expect(platform.windows.destroyCurrent).toBe(destroyCurrent)
+  })
+
+  it('onCloseRequested preventDefaults the native close event before the controller callback', async () => {
+    const preventDefault = vi.fn()
+    const handler = vi.fn()
+    const unlisten = vi.fn()
+    const nativeOnCloseRequested = vi.fn(
+      async (listener: (event: { preventDefault: () => void }) => unknown) => {
+        await listener({ preventDefault })
+        return unlisten
+      },
+    )
+    mockedGetCurrentWindow.mockReturnValue({
+      onCloseRequested: nativeOnCloseRequested,
+      destroy: vi.fn(),
+    } as never)
+
+    const result = await platform.windows.onCloseRequested(handler)
+
+    expect(nativeOnCloseRequested).toHaveBeenCalledTimes(1)
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(preventDefault.mock.invocationCallOrder[0]).toBeLessThan(
+      handler.mock.invocationCallOrder[0],
+    )
+    expect(result).toBe(unlisten)
+  })
+
+  it('destroyCurrent force-destroys the current window without close()', async () => {
+    const destroy = vi.fn(async () => undefined)
+    mockedGetCurrentWindow.mockReturnValue({
+      onCloseRequested: vi.fn(),
+      destroy,
+    } as never)
+
+    await expect(platform.windows.destroyCurrent()).resolves.toBeUndefined()
+    expect(destroy).toHaveBeenCalledTimes(1)
   })
 })
 
