@@ -1,6 +1,6 @@
 # Alizarin — Implementation Plan
 
-Status: **Pre-R4 platform/documentation checkpoint**
+Status: **R4 Lifecycle UX Gate**
 
 ## 1. Progress
 
@@ -10,14 +10,15 @@ Status: **Pre-R4 platform/documentation checkpoint**
 - ✅ R3 — Rust file kernel
 - ✅ R3.5A — Prototype v6 UX/design freeze
 - ✅ R3.5B — Milkdown Kit production editor + Alizarin v6 UI
-- ▶ P0 — Pre-R4 platform foundation
+- ✅ P0 — Pre-R4 platform foundation
+- ▶ R4 Lifecycle UX Gate
 - ⏸ R4 — Document lifecycle + FileSession
 - ○ R5 — Markdown fidelity + conflict hardening
 - ○ R6 — Folder/sidebar + multi-window routing
 - ○ R7 — Source Mode + find/replace
 - ○ R8 — Settings/themes/export/OS integration/packaging
 
-R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. Do not reopen R3.5B unless a concrete regression is found.
+R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 is complete with Windows + macOS CI passing. Do not reopen either checkpoint unless a concrete regression is found.
 
 ## 2. Execution contract
 
@@ -62,35 +63,26 @@ CI baseline:
 
 Desktop E2E uses WebdriverIO + `@wdio/tauri-service`. Editor-sensitive phases additionally use the shared compatibility corpus on both supported engines.
 
-## 4. P0 — Pre-R4 platform foundation ▶
+## 4. P0 — Pre-R4 platform foundation ✅
 
-Goal: make the already-approved Tauri/editor foundation honestly Windows + macOS ready before lifecycle code expands.
+Completed in PR #13.
 
-Implementation scope:
+Delivered:
 
-1. change `new_window` to an async Tauri command;
-2. create dynamic windows from the configured main `WindowConfig` using supported Tauri configuration APIs instead of restating macOS-only builder options;
-3. make `wdio.conf.ts` choose `alizarin.exe` on Windows and `alizarin` on macOS;
-4. remove legacy Electron `-webkit-app-region` CSS; keep `data-tauri-drag-region`;
-5. align Rust MSRV with current required Tauri/plugin baseline;
-6. configure macOS minimum system version to 14.0;
-7. add Windows + macOS CI baseline;
-8. fix clearly stale code comments/section references touched by the implementation.
+1. `new_window` is an async Tauri command;
+2. dynamic windows reuse the configured main `WindowConfig` through supported Tauri configuration APIs;
+3. `wdio.conf.ts` selects `alizarin.exe` on Windows and `alizarin` on macOS;
+4. legacy Electron `-webkit-app-region` CSS is removed; Tauri drag regions remain authoritative;
+5. Rust MSRV is aligned to the current required baseline;
+6. macOS minimum system version is 14.0;
+7. Windows + macOS CI baseline exists and passes;
+8. the cross-platform canonical-path test no longer depends on Unix `..` resolution semantics.
 
-Do not in P0:
-
-- change Milkdown/DocumentPort behavior;
-- add WebKit workarounds;
-- add Electron compatibility;
-- implement R4 lifecycle state;
-- redesign R3 file algorithms;
-- add folder/preferences state.
-
-P0 gate:
+P0 gate passed:
 
 > Windows and macOS both compile/test through the normal project pipeline; window creation uses supported cross-platform Tauri configuration; E2E binary selection is platform-correct; production code contains no archived Electron drag-region compatibility.
 
-## 5. R4 Lifecycle UX Gate — before R4 implementation
+## 5. R4 Lifecycle UX Gate ▶
 
 R4 adds user-visible lifecycle states, so execution must not invent their UX.
 
@@ -108,7 +100,7 @@ This gate refines lifecycle UI only; it does not reopen the approved v6 editor s
 
 ## 6. R4 — Document lifecycle + FileSession ⏸
 
-R4 begins only after P0 and the R4 Lifecycle UX Gate pass.
+R4 begins only after the R4 Lifecycle UX Gate passes.
 
 Scope:
 
