@@ -1,6 +1,6 @@
 # Alizarin — Implementation Plan
 
-Status: **R5A/R5B Markdown fidelity complete — next: R5 conflict hardening + compatibility acceptance**
+Status: **R5A/R5B Markdown fidelity complete — next: UI Foundation checkpoint, then remaining R5 conflict/compatibility acceptance**
 
 ## 1. Progress
 
@@ -15,14 +15,15 @@ Status: **R5A/R5B Markdown fidelity complete — next: R5 conflict hardening + c
 - ✅ R4 — Document lifecycle + FileSession
 - ✅ R5A — Markdown fidelity characterization
 - ✅ R5B — Markdown fidelity fixes
-- ▶ R5 — External-change conflict hardening + Windows/macOS compatibility acceptance
+- ▶ UI Foundation checkpoint — shadcn/ui primitives + visual convergence
+- ○ R5 — External-change conflict hardening + Windows/macOS compatibility acceptance
 - ○ R6 — Folder/sidebar + multi-window routing
 - ○ R7 — Source Mode + find/replace
 - ○ R8 — Settings/themes/export/OS integration/packaging
 
-R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 is complete with Windows + macOS CI. R4 is complete. R5A/R5B have characterized the real production Markdown/file round-trip and resolved the two LOSSY items recorded by R5A; `R5_FIDELITY_MATRIX.md` is the binding record of current fidelity behavior.
+R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 historically passed the Windows + macOS platform gate. R4 is complete. R5A/R5B have characterized the real production Markdown/file round-trip and resolved the two LOSSY items recorded by R5A; `R5_FIDELITY_MATRIX.md` is the binding record of current fidelity behavior.
 
-The remaining R5 work is conflict hardening plus the agreed supported-platform compatibility acceptance. Do not redo the completed R5A/R5B fidelity work unless a new regression is reproduced.
+The immediate UI Foundation checkpoint is a small implementation-convergence pass only. It does not reopen product design, lifecycle architecture or editor architecture. After it lands, finish the remaining R5 conflict hardening plus supported-platform compatibility acceptance. Do not redo completed R5A/R5B fidelity work unless a new regression is reproduced.
 
 ## 2. Execution contract
 
@@ -54,7 +55,7 @@ Rules:
 - visible UI phases require real-app visual self-check;
 - automation does not substitute for manual native IME/pointer acceptance where WebDriver is not faithful;
 - user-facing lifecycle copy is derived from semantic outcomes, never from raw Rust/OS error strings;
-- do not add an i18n dependency in R4; keep app-owned lifecycle copy behind one renderer-owned message boundary for later localization;
+- keep app-owned lifecycle copy behind the existing renderer-owned message boundary; localization infrastructure remains R8 or separately approved scope;
 - platform integration follows `ARCHITECTURE.md §10.1`: shared product semantics, native OS presentation/integration behind `src/platform/` or Rust;
 - do not scatter `isMac` / `isWindows` branches through feature/editor code;
 - native OS entry points must reuse the same lifecycle/file-safety algorithms rather than create platform-specific document flows.
@@ -69,14 +70,9 @@ Release targets:
 - macOS 14+ + WKWebView;
 - Linux deferred.
 
-CI baseline:
+Current hosted-CI policy is intentionally smaller than the release matrix: `.github/workflows/ci.yml` is manual `workflow_dispatch` on `ubuntu-latest` to control hosted-runner usage while still providing typecheck, Vitest, frontend build and Rust-test verification on demand.
 
-- `windows-latest`;
-- `macos-latest`;
-- dependency install;
-- typecheck;
-- Vitest;
-- `cargo test`.
+This manual Ubuntu workflow is a convenience verification path, **not** cross-platform acceptance. Windows 11/WebView2 and macOS 14+/WKWebView remain the binding product matrix and must receive explicit target-platform verification before closing editor-sensitive compatibility gates and before release.
 
 Desktop E2E uses WebdriverIO + `@wdio/tauri-service`. Editor-sensitive phases additionally use the shared compatibility corpus on both supported engines.
 
@@ -96,10 +92,10 @@ Completed scope:
 4. legacy Electron `-webkit-app-region` CSS was removed; Tauri drag regions remain;
 5. Rust MSRV was aligned with the current Tauri/plugin baseline;
 6. macOS minimum system version is 14.0;
-7. Windows + macOS CI baseline exists;
+7. a Windows + macOS CI/platform baseline was established and passed for the P0 gate;
 8. the platform-dependent R3 canonical-path test exposed by Windows CI was corrected without changing production canonicalization behavior.
 
-P0 gate passed on both `windows-latest` and `macos-latest`.
+P0 passed on both `windows-latest` and `macos-latest` at the checkpoint. Automatic cross-platform hosted runs are not currently enabled; the current verification policy is defined in §3.
 
 ## 5. R4 Lifecycle UX Gate ✅
 
@@ -185,6 +181,38 @@ R4 may use native platform facilities only where lifecycle correctness requires 
 - the current requested corpus has no remaining LOSSY construct;
 - exact current behavior is recorded in `R5_FIDELITY_MATRIX.md`.
 
+### Immediate checkpoint: UI Foundation convergence
+
+This checkpoint lands before the remaining R5 conflict/compatibility work so existing lifecycle surfaces and shell primitives are stabilized before further UI-bearing work and before R6 expands navigation UI.
+
+Scope is intentionally small:
+
+- initialize shadcn/ui only as needed by current production UI;
+- add only the currently required `Button`, `Dialog` and `DropdownMenu` primitives;
+- keep Alizarin semantic tokens + Tailwind as the visual authority;
+- migrate `DirtyGuardDialog` and `LifecycleErrorDialog` onto shared Dialog/Button primitives without changing their product contracts;
+- migrate the Titlebar overflow menu onto DropdownMenu without changing commands, shortcuts or callbacks;
+- remove the titlebar/editor horizontal separator so both remain one continuous visual plane;
+- keep Sidebar/editor vertical separation as a valid navigation/content boundary;
+- do not touch `DocumentLifecycleController`, `DocumentPort`, Rust file/session logic or Milkdown/ProseMirror editor-internal UI.
+
+Behavior that must survive the migration:
+
+- Dirty Guard initial focus = Save; Escape = Cancel; Discard is never implicit; overlay/backdrop click never authorizes an action;
+- conflict/write/read error actions and focus semantics remain exactly as approved;
+- blocking lifecycle dialogs continue to suppress document shortcuts rather than queueing them behind an identity operation;
+- focus restoration remains owned by the lifecycle flow; the UI primitive must not introduce an automatic focus transition that interferes with a following native Open/Save dialog;
+- existing component/controller tests remain behaviorally equivalent and are not weakened.
+
+Verification:
+
+- `pnpm typecheck`;
+- `pnpm test`;
+- `pnpm build`;
+- real Tauri visual/interaction check for Dialog/Menu styling and the continuous titlebar/editor plane.
+
+No R6 feature work is part of this checkpoint.
+
 ### Remaining R5 scope
 
 - external-change conflict hardening;
@@ -255,7 +283,7 @@ Platform-integration review must additionally verify that:
 
 Before v1 release:
 
-- Windows 11 and macOS 14+ pipelines pass;
+- Windows 11 and macOS 14+ target-platform verification passes at the agreed release matrix;
 - Rust/Vitest/E2E tests pass at the agreed matrix;
 - production Markdown fixture/fidelity tests pass;
 - manual Chinese IME/editor compatibility acceptance passes on both supported platforms;
