@@ -1,26 +1,39 @@
-// Minimal R1 application state.
+// Application-wide managed state (ARCHITECTURE.md §6, FILE_SAFETY.md §7-8).
 //
-// ARCHITECTURE.md §5 / IMPLEMENTATION_PLAN.md (Phase R1): the only managed
-// state today is the allocator for unique editor window labels. The full
-// `Documents` / `PathLanes` / `Preferences` model arrives in later phases - do
-// not pre-build coordinator or service layers around it here.
+// R4A expands R1's label allocator into the approved field-level lock
+// topology. Each field is an INDEPENDENT lock domain:
+//
+// - `next_editor_index` — monotonic window-label allocation (atomic);
+// - `documents` — the short-lived identity/session mutation domain;
+// - `path_lanes` — per-canonical-path serialization (synchronization only,
+//   never document/session authority).
+//
+// There is deliberately no coarse `Mutex<AppState>`, and no R6/R8 state
+// (`FolderContext`, `PreferencesState`) is pre-built. Documents is never
+// held while waiting for a lane or doing I/O, and no guard crosses an await.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+use crate::documents::Documents;
+use crate::files::PathLanes;
 
 /// Application-wide managed state.
-///
-/// R1 responsibility is intentionally narrow: hand out unique, monotonically
-/// numbered editor window labels (`editor-1`, `editor-2`, ...). The statically
-/// configured `main` window is never allocated here.
 pub struct AppState {
     // 1-based so the first dynamically-created editor window is `editor-1`.
     next_editor_index: AtomicU64,
+    /// Document/session identity domain (windows, owners, pending ops).
+    documents: Mutex<Documents>,
+    /// Same-canonical-path serialization.
+    path_lanes: PathLanes,
 }
 
 impl AppState {
     pub fn new() -> Self {
         Self {
             next_editor_index: AtomicU64::new(1),
+            documents: Mutex::new(Documents::new()),
+            path_lanes: PathLanes::new(),
         }
     }
 
@@ -40,6 +53,26 @@ impl AppState {
             .fetch_add(1, Ordering::Relaxed);
         format!("editor-{index}")
     }
+
+    /// Lock the document/session identity domain.
+    ///
+    /// Hold it only for short synchronous validation/mutation sections -
+    /// never across `.await`, dialogs or filesystem work (FILE_SAFETY.md
+    /// §7-8). A panicked holder poisons the std mutex; the domain recovers
+    /// by taking over the poisoned state, consistent with `PathLanes`.
+    pub fn lock_documents(&self) -> MutexGuard<'_, Documents> {
+        self.documents
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The per-canonical-path serialization domain.
+    ///
+    /// Synchronization only - never document/session authority. Lanes may be
+    /// held across awaits; the Documents lock may not.
+    pub fn path_lanes(&self) -> &PathLanes {
+        &self.path_lanes
+    }
 }
 
 impl Default for AppState {
@@ -51,8 +84,11 @@ impl Default for AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use std::sync::Arc;
+    use std::sync::mpsc;
     use std::thread;
+    use std::time::Duration;
 
     #[test]
     fn first_editor_label_is_editor_1() {
@@ -110,5 +146,68 @@ mod tests {
         // The set must be exactly editor-1..editor-{threads}.
         let expected: Vec<String> = (1..=threads).map(|i| format!("editor-{i}")).collect();
         assert_eq!(labels, expected);
+    }
+
+    #[test]
+    fn app_state_has_exactly_the_binding_field_topology() {
+        // Exact destructuring pins the binding shape (ARCHITECTURE.md §6):
+        // exactly next_editor_index / documents / path_lanes and nothing
+        // else - in particular no `Mutex<AppState>` and no R6/R8 state.
+        let AppState {
+            next_editor_index,
+            documents,
+            path_lanes,
+        } = AppState::new();
+
+        assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);
+        let docs = documents.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(docs.windows.is_empty());
+        assert!(docs.path_owners.is_empty());
+        assert!(docs.pending_ops.is_empty());
+        assert_eq!(path_lanes.tracked_lane_count(), 0);
+    }
+
+    #[test]
+    fn documents_and_path_lanes_are_independent_lock_domains() {
+        let state = Arc::new(AppState::new());
+        let lane_path = Path::new("/canonical/independent-domains.md");
+
+        // Direction 1: holding Documents must not serialize PathLanes. A
+        // concurrent thread acquires and holds a path lane while the
+        // Documents lock is held - if AppState were one coarse mutex, this
+        // would deadlock and time out.
+        let _documents_guard = state.lock_documents();
+        let (lane_locked_tx, lane_locked_rx) = mpsc::channel();
+        let state_for_lane = Arc::clone(&state);
+        let lane_thread = thread::spawn(move || {
+            let guard = state_for_lane.path_lanes().acquire(lane_path);
+            let _lock = guard.lock();
+            lane_locked_tx.send(()).unwrap();
+        });
+        lane_locked_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("path lane must be acquirable while Documents is locked");
+        drop(_documents_guard);
+        lane_thread.join().unwrap();
+
+        // Direction 2: holding a path lane must not serialize Documents.
+        // (This is the binding order: lane first, then a short Documents
+        // section - the lane thread never touches Documents, so there is no
+        // cycle.)
+        let (lane_held_tx, lane_held_rx) = mpsc::channel();
+        let (release_lane_tx, release_lane_rx) = mpsc::channel();
+        let state_for_lane = Arc::clone(&state);
+        let lane_thread = thread::spawn(move || {
+            let guard = state_for_lane.path_lanes().acquire(lane_path);
+            let _lock = guard.lock();
+            lane_held_tx.send(()).unwrap();
+            release_lane_rx.recv().unwrap();
+        });
+        lane_held_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("lane is held");
+        let _documents_guard = state.lock_documents();
+        release_lane_tx.send(()).unwrap();
+        lane_thread.join().unwrap();
     }
 }
