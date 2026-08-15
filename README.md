@@ -9,7 +9,7 @@ Local-first, Markdown-first desktop editor for quiet daily writing.
 - Tauri 2 + Rust
 - React + TypeScript + Vite
 - Tailwind CSS + Alizarin semantic design tokens
-- shadcn/ui primitives added on demand for ordinary application UI
+- shadcn/ui as the preferred on-demand source for ordinary application UI primitives
 - Milkdown Kit / ProseMirror WYSIWYG editor
 - CodeMirror 6 planned for Source Mode
 
