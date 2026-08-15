@@ -1,9 +1,6 @@
-name: CI
+name: PR CI
 
 on:
-  push:
-    branches:
-      - rewrite/tauri
   pull_request:
 
 concurrency:
@@ -11,16 +8,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  platform-checks:
-    name: ${{ matrix.os }} checks
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
+  checks:
+    name: ubuntu-latest checks
+    runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
 
       - name: Install pnpm
         uses: pnpm/action-setup@v6
@@ -41,6 +48,9 @@ jobs:
 
       - name: Unit tests (Vitest)
         run: pnpm test
+
+      - name: Frontend build
+        run: pnpm build
 
       - name: Setup Rust
         id: rust-toolchain
