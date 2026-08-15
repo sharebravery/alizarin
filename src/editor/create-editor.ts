@@ -20,8 +20,6 @@
 import { Editor, rootCtx, defaultValueCtx, editorViewOptionsCtx, editorViewCtx } from '@milkdown/kit/core'
 import { indentConfig } from '@milkdown/kit/plugin/indent'
 import { listenerCtx } from '@milkdown/kit/plugin/listener'
-import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state'
-import { $prose } from '@milkdown/kit/utils'
 import {
   configureLinkTooltip,
   linkTooltipConfig,
@@ -36,50 +34,6 @@ export interface EditorHandle {
   /** The Milkdown Editor. The React integration calls `.create()`/`.destroy()`. */
   readonly editor: Editor
 }
-
-/**
- * Narrowest blank-surface click fallback (v6 document-surface contract).
- *
- * The contenteditable is laid out (CSS) to cover the visible writing area, so
- * the large white space below the last block IS ProseMirror's root element.
- * ProseMirror's own click handling covers every click on document content
- * (paragraphs, links, tables, images, lists, task checkboxes) untouched.
- *
- * The ONLY case handled here: a plain left-click whose event target is the
- * contenteditable root itself - the blank area below the content, which maps
- * to the document end. WKWebView's synthesized (WebDriver) events skip the
- * browser's native caret placement there, leaving the editor unfocused; real
- * pointer input produces the same caret/focus outcome natively, so this hook
- * is behavior-neutral for physical users.
- *
- * Inner nodes always return false and keep ProseMirror's native handling.
- */
-const rootBlankKey = new PluginKey('alizarin-root-blank-click')
-
-const rootBlankClickPlugin = $prose(
-  () =>
-    new Plugin({
-      key: rootBlankKey,
-      props: {
-        handleDOMEvents: {
-          mousedown: (view, event) => {
-            // Root element only - never hijack clicks on document content.
-            if (event.button !== 0 || event.shiftKey) return false
-            if (event.target !== view.dom) return false
-            if (!view.editable) return false
-            // Blank surface -> document-end caret (safe, no content mapping).
-            event.preventDefault()
-            view.focus()
-            const end = view.state.doc.content.size
-            view.dispatch(
-              view.state.tr.setSelection(TextSelection.create(view.state.doc, end, end)),
-            )
-            return true
-          },
-        },
-      },
-    }),
-)
 
 export interface CreateEditorOptions {
   /** Initial document content. Defaults to an empty document. */
@@ -159,7 +113,6 @@ export function createEditor(
     .use(R35_EDITOR_PLUGINS)
     .use(selectionToolbarTooltip)
     .use(placeholderPlugin(() => port.isEditable()))
-    .use(rootBlankClickPlugin)
 
   // First-party observer -> onUserEdit(). Must be added before `create()`.
   editor.use(port.userEditPlugin())
