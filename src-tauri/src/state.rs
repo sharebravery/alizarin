@@ -13,7 +13,7 @@
 // held while waiting for a lane or doing I/O, and no guard crosses an await.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{LockResult, Mutex, MutexGuard};
 
 use crate::documents::Documents;
 use crate::files::PathLanes;
@@ -58,12 +58,14 @@ impl AppState {
     ///
     /// Hold it only for short synchronous validation/mutation sections -
     /// never across `.await`, dialogs or filesystem work (FILE_SAFETY.md
-    /// §7-8). A panicked holder poisons the std mutex; the domain recovers
-    /// by taking over the poisoned state, consistent with `PathLanes`.
-    pub fn lock_documents(&self) -> MutexGuard<'_, Documents> {
-        self.documents
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    /// §7-8).
+    ///
+    /// Returns `Err(PoisonError)` when a previous holder panicked while
+    /// holding the lock. Poisoning is surfaced, never swallowed: the caller
+    /// decides how to handle it explicitly, and no transparent recovery or
+    /// `into_inner()` is performed here.
+    pub fn lock_documents(&self) -> LockResult<MutexGuard<'_, Documents>> {
+        self.documents.lock()
     }
 
     /// The per-canonical-path serialization domain.
@@ -160,11 +162,40 @@ mod tests {
         } = AppState::new();
 
         assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);
-        let docs = documents.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let docs = documents.lock().expect("fresh Documents is not poisoned");
         assert!(docs.windows.is_empty());
         assert!(docs.path_owners.is_empty());
         assert!(docs.pending_ops.is_empty());
         assert_eq!(path_lanes.tracked_lane_count(), 0);
+    }
+
+    #[test]
+    fn lock_documents_does_not_swallow_poisoning() {
+        let state = Arc::new(AppState::new());
+
+        // A thread panics while holding the Documents lock, poisoning it.
+        let state_for_panic = Arc::clone(&state);
+        let handle = thread::spawn(move || {
+            let _guard = state_for_panic
+                .lock_documents()
+                .expect("fresh Documents lock");
+            panic!("holder dies while holding Documents");
+        });
+        assert!(handle.join().is_err(), "holder must panic");
+
+        // Subsequent lock_documents() must surface the poison as an error -
+        // never transparently return a usable guard. Explicit recovery is
+        // the caller's decision and is not built into AppState.
+        match state.lock_documents() {
+            Err(_poison) => {}
+            Ok(_guard) => {
+                panic!("poisoned Documents lock must not be transparently acquirable")
+            }
+        }
+
+        // The failure is stable: every later attempt still reports the
+        // poisoned error.
+        assert!(state.lock_documents().is_err());
     }
 
     #[test]
@@ -176,7 +207,7 @@ mod tests {
         // concurrent thread acquires and holds a path lane while the
         // Documents lock is held - if AppState were one coarse mutex, this
         // would deadlock and time out.
-        let _documents_guard = state.lock_documents();
+        let _documents_guard = state.lock_documents().expect("fresh Documents lock");
         let (lane_locked_tx, lane_locked_rx) = mpsc::channel();
         let state_for_lane = Arc::clone(&state);
         let lane_thread = thread::spawn(move || {
@@ -206,7 +237,7 @@ mod tests {
         lane_held_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("lane is held");
-        let _documents_guard = state.lock_documents();
+        let _documents_guard = state.lock_documents().expect("fresh Documents lock");
         release_lane_tx.send(()).unwrap();
         lane_thread.join().unwrap();
     }
