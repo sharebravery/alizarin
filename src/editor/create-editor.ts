@@ -38,52 +38,42 @@ export interface EditorHandle {
 }
 
 /**
- * Document-surface click handling (v6): any plain left-click on the editor
- * surface places the caret through ProseMirror's own coordinate mapping
- * (`posAtCoords`). The contenteditable is stretched (CSS) to cover the visible
- * writing area, so clicks below the last block land inside it and map to the
- * document end.
+ * Narrowest blank-surface click fallback (v6 document-surface contract).
  *
- * Why a formal `handleDOMEvents` hook: WKWebView's synthesized (WebDriver)
- * events skip the browser's native caret placement, and ProseMirror's click
- * fallback is a no-op for plain text, so without this hook the caret never
- * moves and clicks below the content leave the editor unfocused.
+ * The contenteditable is laid out (CSS) to cover the visible writing area, so
+ * the large white space below the last block IS ProseMirror's root element.
+ * ProseMirror's own click handling covers every click on document content
+ * (paragraphs, links, tables, images, lists, task checkboxes) untouched.
  *
- * The handler does NOT `preventDefault()`: the browser's native mousedown
- * default (caret placement, drag-to-select for real user events) still runs.
- * It returns true so ProseMirror's own default mousedown path is skipped -
- * the selection was already placed here. Floating contextual UI and the task
- * checkbox label keep their own click behavior.
+ * The ONLY case handled here: a plain left-click whose event target is the
+ * contenteditable root itself - the blank area below the content, which maps
+ * to the document end. WKWebView's synthesized (WebDriver) events skip the
+ * browser's native caret placement there, leaving the editor unfocused; real
+ * pointer input produces the same caret/focus outcome natively, so this hook
+ * is behavior-neutral for physical users.
+ *
+ * Inner nodes always return false and keep ProseMirror's native handling.
  */
-const surfaceClickKey = new PluginKey('alizarin-surface-click')
+const rootBlankKey = new PluginKey('alizarin-root-blank-click')
 
-const surfaceClickPlugin = $prose(
+const rootBlankClickPlugin = $prose(
   () =>
     new Plugin({
-      key: surfaceClickKey,
+      key: rootBlankKey,
       props: {
         handleDOMEvents: {
           mousedown: (view, event) => {
+            // Root element only - never hijack clicks on document content.
             if (event.button !== 0 || event.shiftKey) return false
+            if (event.target !== view.dom) return false
             if (!view.editable) return false
-            const target = event.target
-            if (
-              target instanceof Element &&
-              target.closest(
-                '.milkdown-toolbar, .milkdown-link-edit, .milkdown-link-preview, .label-wrapper',
-              )
-            ) {
-              return false
-            }
+            // Blank surface -> document-end caret (safe, no content mapping).
+            event.preventDefault()
             view.focus()
-            const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })
-            if (pos) {
-              view.dispatch(
-                view.state.tr.setSelection(
-                  TextSelection.create(view.state.doc, pos.pos, pos.pos),
-                ),
-              )
-            }
+            const end = view.state.doc.content.size
+            view.dispatch(
+              view.state.tr.setSelection(TextSelection.create(view.state.doc, end, end)),
+            )
             return true
           },
         },
@@ -169,7 +159,7 @@ export function createEditor(
     .use(R35_EDITOR_PLUGINS)
     .use(selectionToolbarTooltip)
     .use(placeholderPlugin(() => port.isEditable()))
-    .use(surfaceClickPlugin)
+    .use(rootBlankClickPlugin)
 
   // First-party observer -> onUserEdit(). Must be added before `create()`.
   editor.use(port.userEditPlugin())
