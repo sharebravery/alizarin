@@ -19,12 +19,11 @@ Local-first, Markdown-first desktop editor for quiet daily writing.
 
 ## Current phase
 
-R3.5B production editor and the P0 Windows/macOS platform foundation are complete.
+R3.5B production editor, the P0 Windows/macOS platform foundation, and the R4 Lifecycle UX Gate are complete.
 
-Next:
+Current work:
 
-1. R4 Lifecycle UX Gate;
-2. R4 Document Lifecycle + FileSession.
+1. R4 Document Lifecycle + FileSession.
 
 Do not start implementation from this README alone. Read, in order:
 
