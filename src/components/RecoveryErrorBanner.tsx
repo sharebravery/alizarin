@@ -3,8 +3,10 @@ import { lifecycleCopy } from '@/lifecycle/copy'
 export type RecoveryErrorBannerProps = {
   open: boolean
   /**
-   * Close Window action. R4E4C ships the button UI only; the real Close
-   * command lands in the next step, so callers may omit the handler.
+   * Close Window action. R4E4D wires this to the same
+   * `DocumentLifecycleController.closeWindow()` path as the native close
+   * button - under recovery-error that path destroys the window directly
+   * without a Save attempt or Dirty Guard.
    */
   onCloseWindow?: () => void
 }

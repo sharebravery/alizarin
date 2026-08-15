@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 
 /**
  * Typed wrappers for the R1 window commands (`src-tauri/src/commands.rs`).
@@ -12,6 +13,12 @@ import { invoke } from '@tauri-apps/api/core'
  * - `identity()` asks Rust for the label of the calling window. The caller
  *   passes nothing - identity comes from the real Tauri `WebviewWindow`, so a
  *   renderer cannot pose as a different window.
+ * - `onCloseRequested()` subscribes to the real Tauri close-requested event,
+ *   always `preventDefault()`s it (the renderer decides when the window may
+ *   close) and hands control to the lifecycle controller.
+ * - `destroyCurrent()` force-destroys the current window. `destroy()` is used
+ *   instead of `close()` on purpose: `close()` would re-emit
+ *   `CloseRequested` and re-enter the guard (DOCUMENT_LIFECYCLE.md §11).
  */
 
 /** Rust-assigned label of a freshly created editor window. */
@@ -23,6 +30,12 @@ export interface NewWindowResult {
 export interface WindowIdentity {
   label: string
 }
+
+/** Callback invoked after a native close request has been prevented. */
+export type CloseRequestedHandler = () => void | Promise<void>
+
+/** Removes a registered close-requested listener. Idempotent. */
+export type WindowUnlisten = () => void
 
 /**
  * Create a new editor window. Resolves with the Rust-assigned label; rejects
@@ -39,4 +52,35 @@ export function newWindow(): Promise<NewWindowResult> {
  */
 export function identity(): Promise<WindowIdentity> {
   return invoke<WindowIdentity>('identity')
+}
+
+/**
+ * Subscribe to native close requests (window close button, Cmd/Ctrl+W, …).
+ *
+ * The wrapper always calls `event.preventDefault()` BEFORE handing the request
+ * to the handler, so the default Tauri behavior of destroying the window can
+ * never race the guarded-close flow. Destroying the window after a confirmed
+ * guarded close is the lifecycle controller's job, via `destroyCurrent()`.
+ *
+ * The returned promise resolves with the unlisten function once the native
+ * listener is installed; callers must unlisten when they unmount.
+ */
+export async function onCloseRequested(
+  handler: CloseRequestedHandler,
+): Promise<WindowUnlisten> {
+  return getCurrentWindow().onCloseRequested((event) => {
+    event.preventDefault()
+    return handler()
+  })
+}
+
+/**
+ * Force-destroy the current window without emitting another close request.
+ *
+ * This is the ONLY window-destruction entry in the renderer; the lifecycle
+ * controller calls it after a guarded close has been confirmed. `destroy()`
+ * never re-enters `CloseRequested`, unlike `close()`.
+ */
+export function destroyCurrent(): Promise<void> {
+  return getCurrentWindow().destroy()
 }

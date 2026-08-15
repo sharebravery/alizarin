@@ -162,6 +162,22 @@ export type SaveAsDocumentOutcome =
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
 
+/**
+ * Renderer-owned Guarded Close outcome for R4E4D.
+ *
+ * `destroyed` means the current window was force-destroyed through
+ * `platform.windows.destroyCurrent()`. `canceled` keeps the window open with
+ * the document untouched (dirty guard Cancel/Escape, native Save As dialog
+ * cancel, or a conflict/write error the user chose not to recover).
+ * `recovery-error` keeps the fail-closed readonly recovery state; the window
+ * was NOT destroyed and must not be reported as closed.
+ */
+export type CloseWindowOutcome =
+  | { kind: 'destroyed' }
+  | { kind: 'canceled' }
+  | { kind: 'editor-unavailable' }
+  | { kind: 'recovery-error' }
+
 type IdentityGateOutcome =
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
@@ -195,6 +211,11 @@ const INITIAL_STATE: DocumentLifecycleState = {
  * the guard choice while still holding the lane and keeping the editor
  * readonly, and a guarded Save runs the private save cores (never the public
  * lane entries) before the pending transition may continue.
+ * R4E4D adds Guarded Close on that same identity lane with
+ * `transitionState = 'closing'`: clean windows destroy directly, dirty
+ * windows reuse the Dirty Guard and private save cores, recovery-error
+ * windows destroy without any save attempt, and a failed destroy lands in
+ * the fail-closed recovery state instead of pretending the window closed.
  */
 export class DocumentLifecycleController {
   private state: DocumentLifecycleState = { ...INITIAL_STATE }
@@ -321,6 +342,29 @@ export class DocumentLifecycleController {
       return Promise.resolve({ kind: 'recovery-error' })
     }
     return this.enqueueIdentity(() => this.runSaveAsIdentity())
+  }
+
+  /**
+   * Public Guarded Close entry.
+   *
+   * Close is an identity transition and uses the same identity lane as
+   * New/Open/Save As - there is deliberately no second close queue or close
+   * coordinator (DOCUMENT_LIFECYCLE.md §11, §15). The native close request is
+   * always prevented by the platform wrapper first; this method decides
+   * whether the window may actually be destroyed:
+   *
+   * - recovery-error → destroy directly (no Save attempt, no Dirty Guard);
+   * - clean → destroy directly;
+   * - dirty → Dirty Guard; Save runs the private save cores (Untitled goes
+   *   through the native Save As dialog) and only a successful save or an
+   *   explicit Discard may destroy; Cancel/Escape keeps the window open and
+   *   restores editable + editor focus;
+   * - Save conflict/write error → window stays open; recovery via the
+   *   existing Save As… flow may still continue the close;
+   * - destroy failure → fail-closed recovery-error, never a fake "closed".
+   */
+  closeWindow(): Promise<CloseWindowOutcome> {
+    return this.enqueueIdentity(() => this.runCloseIdentity())
   }
 
   /**
@@ -756,6 +800,121 @@ export class DocumentLifecycleController {
       { kind: 'canceled' },
       (context) => this.runSaveAsCore(context.previousMarkdown),
     )
+  }
+
+  /**
+   * Guarded Close core, run on the existing identity lane.
+   *
+   * Recovery-error windows destroy immediately: there is no Save attempt and
+   * no Dirty Guard. Otherwise the window enters `transitionState = 'closing'`
+   * and a dirty document runs the exact same Dirty Guard + private save cores
+   * used by New/Open - no second close-specific confirmation system
+   * (DESIGN_HANDOFF §23.6). Cancel/Escape and unrecovered conflict/error
+   * outcomes keep the window open and restore editable + editor focus.
+   * A confirmed close uses `platform.windows.destroyCurrent()`; `close()` is
+   * never used because it would re-enter `CloseRequested`.
+   */
+  private async runCloseIdentity(): Promise<CloseWindowOutcome> {
+    if (this.recoveryError) {
+      return this.destroyCurrentWindow()
+    }
+
+    this.identityActive = true
+    this.patchState({ transitionState: 'closing' })
+
+    const port = this.port
+    let outcome: CloseWindowOutcome = { kind: 'canceled' }
+
+    try {
+      outcome = await this.closeGuardedOrClean()
+    } finally {
+      if (outcome.kind === 'canceled' || outcome.kind === 'editor-unavailable') {
+        if (port) {
+          const restoreResult = this.safeSetEditable(port, true)
+          if (!restoreResult.ok) {
+            // Fail closed: a window that cannot become editable again after a
+            // canceled close stays in the recovery state, never silently
+            // editable or falsely closed.
+            this.enterRecoveryError()
+            outcome = { kind: 'recovery-error' }
+          } else {
+            try {
+              port.focus()
+            } catch {
+              // Focus restoration is deliberate and best-effort. It must never
+              // touch the DOM directly or roll back the canceled close.
+            }
+          }
+        }
+        this.patchState({ transitionState: 'idle' })
+      }
+      this.identityActive = false
+    }
+
+    return outcome
+  }
+
+  /**
+   * Decide whether a closing window may be destroyed.
+   *
+   * A clean document destroys directly. A dirty document enters the Dirty
+   * Guard with the editor readonly: `save` runs the private save cores
+   * (Untitled through the native Save As dialog), `discard` authorizes the
+   * close, `cancel` keeps the window open. Recoverable conflict/read/write
+   * outcomes surface through the existing lifecycle error dialog; only a
+   * successful Save As… recovery may continue the close. Every path that
+   * keeps the window open is reported so the caller can restore editing.
+   */
+  private async closeGuardedOrClean(): Promise<CloseWindowOutcome> {
+    const port = this.port
+    if (!this.state.dirty) {
+      return this.destroyCurrentWindow()
+    }
+    if (!port) {
+      return { kind: 'editor-unavailable' }
+    }
+
+    const readonlyResult = this.safeSetEditable(port, false)
+    if (!readonlyResult.ok) {
+      return { kind: 'editor-unavailable' }
+    }
+
+    await this.drainWriteLane()
+    if (this.recoveryError) {
+      return { kind: 'recovery-error' }
+    }
+
+    const read = port.getMarkdown()
+    if (!read.ok) {
+      return { kind: 'editor-unavailable' }
+    }
+
+    const guardResult = await this.runDirtyGuard(read.markdown)
+    if (guardResult === 'canceled') {
+      return { kind: 'canceled' }
+    }
+    if (guardResult === 'recovery-error') {
+      return { kind: 'recovery-error' }
+    }
+    // Discard, or the guarded Save/Save As succeeded.
+    return this.destroyCurrentWindow()
+  }
+
+  /**
+   * Force-destroy the current window after a guarded close was confirmed.
+   *
+   * On explicit failure the controller enters recovery-error: the editor
+   * stays readonly and the recovery surface stays up - the window was not
+   * destroyed and nothing pretends otherwise (DOCUMENT_LIFECYCLE.md §11, §15).
+   */
+  private async destroyCurrentWindow(): Promise<CloseWindowOutcome> {
+    try {
+      await platform.windows.destroyCurrent()
+      return { kind: 'destroyed' }
+    } catch {
+      this.enterRecoveryError()
+      return { kind: 'recovery-error' }
+    }
   }
 
   /**

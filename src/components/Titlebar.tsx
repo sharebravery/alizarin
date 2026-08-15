@@ -1,5 +1,7 @@
 import { useUiStore } from '@/stores/ui-store'
 import { platform } from '@/platform'
+import { lifecycleCopy } from '@/lifecycle/copy'
+import type { DocumentLifecycleState } from '@/lifecycle/document-lifecycle-controller'
 
 /**
  * R1 titlebar: the Alizarin visual frame plus the minimal New Window entry.
@@ -7,17 +9,32 @@ import { platform } from '@/platform'
  * The sidebar toggle is wired to the runtime-independent UI store. The New
  * Window entry is the only window action exposed in R1 - it routes through the
  * `platform.windows` boundary, so Rust allocates the editor label and builds the
- * window. File commands (New/Open/Save/Save As), the live document identity and
- * the overflow menu remain absent - they are reintroduced in later phases on the
- * Tauri platform boundary (R4), not adapted from the archived Electron shell.
+ * window.
+ *
+ * R4E4D replaces the hardcoded product name with the real document identity
+ * derived from `DocumentLifecycleState` props: basename (or `Untitled`), a
+ * quiet dirty dot and a transient Saving… label. Status comes exclusively
+ * from the controller state the App already subscribes to - the titlebar
+ * never builds a second lifecycle state (DESIGN_HANDOFF §23.7).
  *
  * `data-tauri-drag-region` makes the strip draggable in Tauri's webview,
  * replacing the Electron-only `-webkit-app-region` hint (which WKWebView
  * ignores). Interactive children such as the buttons stay clickable.
  */
-export function Titlebar() {
+export type TitlebarProps = {
+  /** Lifecycle snapshot owned by the App's DocumentLifecycleController. */
+  state: DocumentLifecycleState | null
+}
+
+export function Titlebar({ state }: TitlebarProps) {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
   const toggleSidebar = useUiStore((s) => s.toggleSidebar)
+  const displayPath = state?.displayPath ?? null
+  const fileName = displayPath?.trim()
+    ? (displayPath.split(/[\\/]/).pop() ?? lifecycleCopy.untitled)
+    : lifecycleCopy.untitled
+  const saving = state?.saveState === 'saving'
+  const dirty = state?.dirty === true
 
   async function handleNewWindow() {
     // Rust creates the window and assigns its label. R1 has no toast/error UI
@@ -49,7 +66,21 @@ export function Titlebar() {
       </div>
 
       <div className="doc-title">
-        <span className="doc-name">Alizarin</span>
+        {!saving && dirty && (
+          <span
+            className="dirty-dot"
+            data-testid="titlebar-dirty-dot"
+            aria-label="Unsaved changes"
+          />
+        )}
+        <span className="doc-name" data-testid="titlebar-doc-name">
+          {fileName}
+        </span>
+        {saving && (
+          <span className="saving-label" data-testid="titlebar-saving">
+            Saving…
+          </span>
+        )}
       </div>
 
       <div className="title-right">

@@ -14,7 +14,9 @@
  * `abortSaveAs`: the native Save dialog runs on the privileged side, the
  * renderer passes only Markdown and the two-phase continuation only passes
  * the Rust-issued opId. All paths stay inside Rust; these wrappers expose no
- * writable path.
+ * writable path. R4E4D adds the guarded-close window events on the same
+ * boundary: `onCloseRequested` (preventDefault + controller hand-off) and
+ * `destroyCurrent` (force destroy after the guard confirms).
  */
 
 import { smoke } from './smoke'
@@ -30,8 +32,10 @@ export { smoke }
 export type {
   NewWindowResult,
   WindowIdentity,
+  CloseRequestedHandler,
+  WindowUnlisten,
 } from './windows'
-export { newWindow, identity } from './windows'
+export { newWindow, identity, onCloseRequested, destroyCurrent } from './windows'
 
 export type { SaveDocumentResult, SaveDocumentError } from './save-document'
 export { saveDocument } from './save-document'
@@ -68,6 +72,8 @@ export const platform = {
   windows: {
     newWindow: windows.newWindow,
     identity: windows.identity,
+    onCloseRequested: windows.onCloseRequested,
+    destroyCurrent: windows.destroyCurrent,
   },
   documents: {
     saveDocument: saveDocumentModule.saveDocument,
