@@ -1,6 +1,6 @@
 # Alizarin — Design Handoff
 
-Status: **Prototype v6 / R3.5B editor design approved; R4 lifecycle UX gate pending**
+Status: **Prototype v6 / R3.5B editor design approved; R4 lifecycle UX gate approved**
 
 ## 1. Product feeling
 
@@ -215,10 +215,15 @@ Source Mode is a secondary expert capability. Entry stays in menu/shortcuts rath
 
 There is no permanent status bar.
 
-- successful idle state usually shows nothing;
-- `Saving…` may appear transiently;
-- failure/conflict must be unmistakable and actionable;
-- word count is optional/preference-controlled in R8.
+At rest the titlebar shows only the restrained document identity. Lifecycle state may temporarily add a small adjacent signal:
+
+- clean/idle → no extra status;
+- dirty → one unobtrusive dot after/beside the document title;
+- saving → localized transient `Saving…` text; do not animate the document surface;
+- conflict/error → one compact warning indicator beside the title while the actionable condition remains relevant;
+- recovery-error → persistent explicit recovery surface defined below.
+
+Success should normally disappear back into the quiet-writing state. Do not add success toasts for routine saves.
 
 ## 21. R3.5 acceptance result
 
@@ -245,18 +250,189 @@ Editor-sensitive design/behavior changes must be checked on both supported engin
 - native IME/composition behavior;
 - document focus restoration.
 
-## 23. R4 Lifecycle UX Gate — pending
+## 23. R4 Lifecycle UX Gate — approved
 
-R4 introduces lifecycle UI that Prototype v6 did not fully define. Before R4 business implementation starts, ChatGPT/product review must freeze a minimal design for:
+R4 lifecycle UI is intentionally small and application-owned. Native Open/Save file pickers remain OS-native; dirty/conflict/error surfaces use Alizarin UI so semantics, focus and future localization remain consistent.
 
-1. **Dirty guard** — Save / Discard / Cancel hierarchy, keyboard behavior and destructive-action treatment;
-2. **Save conflict** — unmistakable explanation and safe next actions; no hidden force-overwrite shortcut;
-3. **Read/write errors** — concise actionable presentation without permanent status chrome;
-4. **Recovery error** — fail-closed/read-only state with close/restart recovery path;
-5. **Document identity** — title + dirty/saving indication without a permanent status bar;
-6. **Guarded close** — same dirty guard semantics, no second unrelated close UI;
-7. **Focus** — blocking lifecycle UI owns focus while open; native dialogs temporarily own OS focus; editor focus is restored only when the document is again the intended active target.
+### 23.1 One lifecycle dialog language
 
-This gate is intentionally small. It must not redesign the approved v6 writing surface or add new product scope.
+Use one compact centered application dialog surface for dirty guard, save conflict and recoverable read/write errors.
 
-Until this gate is frozen, the execution agent must not invent modal/toast/conflict/recovery interaction policy.
+Rules:
+
+- no permanent modal framework chrome or full-screen dashboard;
+- background document remains visually recognizable;
+- dialog title is short, body explains only what the user must know, actions are at the bottom;
+- destructive actions are visually secondary/destructive, never the default action;
+- `Escape` always takes the safest non-destructive cancel/keep-editing path when one exists;
+- `Enter` activates only the currently focused/default safe action and must never implicitly trigger Discard;
+- Tab/Shift+Tab remains contained within the active dialog;
+- closing the dialog restores editor focus only if no native dialog or other blocking lifecycle surface immediately follows.
+
+### 23.2 Dirty guard
+
+Trigger before New/Open/document switch/guarded Close when the active document is dirty.
+
+Conceptual copy:
+
+- title: `Save changes to “{document}”?`
+- body varies only enough to name the pending action; do not expose session/path/internal-state terminology.
+- actions: **Save**, **Discard**, **Cancel**.
+
+Hierarchy:
+
+- Save = primary/default safe action;
+- Cancel = safe secondary action;
+- Discard = destructive action, visually separated enough to avoid accidental activation but not dramatized.
+
+Keyboard/focus:
+
+- initial focus → Save;
+- Escape → Cancel;
+- Enter on initial state → Save;
+- Discard requires explicit focus/click; no global shortcut.
+
+Semantics:
+
+- Discard authorizes only the currently pending transition; it does not immediately clear dirty state;
+- if a following native Open/Save dialog is canceled, the original document returns unchanged and still dirty;
+- Save failure/conflict cancels the pending transition and leaves the document/window active.
+
+### 23.3 Save conflict
+
+When pre-write validation detects an external change, never offer a hidden or default force-overwrite path in R4.
+
+Conceptual copy:
+
+- title: `This file changed outside Alizarin`
+- body: explain that saving over it could destroy newer disk changes and that the current Alizarin edits are still preserved in the editor.
+- actions: **Save As…** and **Keep Editing**.
+
+Hierarchy/focus:
+
+- Save As… = primary preservation action;
+- Keep Editing = secondary/safe dismiss action;
+- initial focus → Save As…;
+- Escape → Keep Editing.
+
+Behavior:
+
+- Save As… enters the normal Save As identity flow; it is not a force overwrite;
+- Keep Editing closes the dialog, keeps the document dirty and leaves the conflict indicator available beside the title until a later successful identity/save action makes it irrelevant;
+- no Reload/Discard-disk-version action in R4; conflict-resolution expansion belongs to later review/R5 if needed.
+
+### 23.4 Read/write errors
+
+Recoverable failures use the same compact dialog language.
+
+Open/read failure:
+
+- old document/identity remains untouched;
+- title: `Couldn’t open the file`;
+- one **OK** action is sufficient unless a real recovery action exists;
+- dismiss → restore focus to the unchanged document.
+
+Save/write failure:
+
+- document remains dirty;
+- title: `Couldn’t save “{document}”`;
+- body explicitly states that the current edits remain in Alizarin;
+- actions: **Save As…** and **OK** when Save As is a valid recovery path;
+- Save As… is primary; Escape/OK keeps editing.
+
+Do not display raw Rust/OS error strings as the primary user message. Technical detail may be retained for logs/debugging and may later be exposed behind a details affordance, but R4 does not require a details UI.
+
+### 23.5 Recovery error
+
+`recovery-error` means editor content and Rust identity could not be safely reconciled after a failed transition. It is intentionally fail-closed.
+
+Presentation:
+
+- editor becomes readonly;
+- normal New/Open/Save/Save As controls are disabled/rejected;
+- show a persistent compact recovery panel near the top of the document area/titlebar, not a full-screen opaque modal;
+- title: `This window can’t continue safely`;
+- body explains that document operations are disabled and the window should be closed/reopened;
+- primary action: **Close Window**.
+
+Important safety behavior:
+
+- readonly content remains visible and selectable/copyable so the user can manually preserve visible text if needed;
+- the recovery panel cannot be dismissed back into normal editing;
+- no automatic rollback retry loop, force save or identity guessing;
+- closing/reopening is the R4 recovery path; application-wide restart handling remains R8.
+
+### 23.6 Guarded close
+
+Guarded Close reuses the same dirty guard; there is no second close-specific confirmation system.
+
+- clean document → close directly;
+- dirty → Save / Discard / Cancel;
+- Save succeeds → close;
+- Untitled Save opens native Save dialog; cancel returns to the same dirty window;
+- Save conflict/error → close is aborted and the relevant conflict/error UX is shown;
+- Discard → close;
+- Cancel/Escape → keep window open and restore editor focus.
+
+### 23.7 Document title and status
+
+Document identity remains compact:
+
+- Untitled document → localized `Untitled` label;
+- saved document → filename as the primary visible identity; full path may appear only where context requires it, not permanently;
+- dirty → unobtrusive dot;
+- saving → transient localized text;
+- conflict/error → compact warning indicator with accessible label/tooltip and a way to reopen the relevant actionable surface if the condition is still active.
+
+Do not use `*`, translated words, title text parsing, DOM text or CSS state as business-state authority. Renderer lifecycle state remains the authority.
+
+### 23.8 Focus restoration
+
+Focus sequence is explicit:
+
+```text
+editor
+→ lifecycle dialog (if needed)
+→ native Open/Save dialog (if needed)
+→ editor after cancel/success when document is active again
+```
+
+Rules:
+
+- lifecycle dialog initial focus follows the rules above;
+- native dialogs own OS focus while visible;
+- opening a native dialog immediately after a dirty guard must not briefly force-focus the editor in between;
+- after cancel/success, restore editor focus only when no blocking surface remains;
+- conflict/error dialog retains focus until dismissed/actioned;
+- recovery-error does not continuously steal focus from readonly document selection/copy;
+- never restore focus through editor remounts, timers, wrapper click interception or DOM probing.
+
+### 23.9 Lifecycle UX acceptance
+
+R4 UI acceptance must cover at least:
+
+- Dirty Save / Discard / Cancel hierarchy and keyboard behavior;
+- Discard followed by native-dialog cancel leaves the original document dirty;
+- close guard reuses the same dirty dialog;
+- conflict has no force-overwrite action and Save As preserves edits safely;
+- read/write error leaves the correct old/current document state intact;
+- recovery-error is readonly, persistent, non-dismissable into editing, and content remains selectable/copyable;
+- dirty/saving/conflict indicators do not create a permanent status bar;
+- lifecycle/native-dialog focus transitions do not steal focus from the active blocking UI.
+
+## 24. Localization readiness
+
+Alizarin is expected to add first-party internationalization later. R4 must be localization-ready without introducing an i18n library yet.
+
+Rules:
+
+- Rust/Tauri returns stable semantic `kind` / `reason` outcomes plus structured context; Rust display/debug messages are not final UI copy;
+- React lifecycle UI maps semantic outcomes to user-facing copy;
+- components must not branch on rendered/localized strings;
+- filenames/paths are data, not translation keys;
+- native Open/Save picker chrome is provided by the OS;
+- all new app-owned lifecycle copy should live behind one renderer-owned message/copy boundary rather than being scattered through state machines;
+- English literals are acceptable in that single boundary until internationalization lands;
+- exact supported language list is not an R4 decision.
+
+Actual locale resources/language settings belong to R8 or a later explicitly scoped localization phase. Do not add an i18n dependency in R4 merely for future-proofing.
