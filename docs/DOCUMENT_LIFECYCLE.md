@@ -1,10 +1,10 @@
 # Alizarin — Document Lifecycle Contract
 
-Status: **Binding for R4**
+Status: **Binding for R4; Lifecycle UX Gate approved**
 
-This file is the single authority for document identity transitions, renderer lifecycle state, pending operations, dirty protection, rollback, focus ownership and window-close behavior. Filesystem primitives, canonical identity, Save As target resolution, conflict comparison, atomic replacement and lock ordering are defined in `FILE_SAFETY.md`.
+This file is the single authority for document identity transitions, renderer lifecycle state, pending operations, dirty protection, rollback, focus ownership and window-close behavior. Filesystem primitives, canonical identity, Save As target resolution, conflict comparison, atomic replacement and lock ordering are defined in `FILE_SAFETY.md`. Exact lifecycle presentation and keyboard/focus behavior are frozen in `DESIGN_HANDOFF.md §23–24`.
 
-R4 begins only after the Pre-R4 platform foundation and the R4 Lifecycle UX Gate pass.
+R4 is unblocked after the completed Pre-R4 platform foundation and approved Lifecycle UX Gate.
 
 ## 1. Core invariants
 
@@ -19,6 +19,7 @@ R4 begins only after the Pre-R4 platform foundation and the R4 Lifecycle UX Gate
 9. Renderer identity changes only after the corresponding Rust identity commit succeeds.
 10. If editor content and Rust identity cannot be reconciled after a failed transition, fail closed: keep the editor readonly and block document operations until the window is closed/restarted.
 11. Focus changes are deliberate lifecycle/UI outcomes; port registration is not a second focus authority.
+12. Business/lifecycle decisions use stable semantic states/outcomes, never localized display strings.
 
 ## 2. Editor boundary
 
@@ -53,6 +54,8 @@ Rules:
 - `setEditable(false)` must really block editing;
 - Milkdown/ProseMirror/CodeMirror internals stay inside the editor layer.
 
+`DocumentPort` messages are diagnostic editor-adapter failures, not localization/business-state keys.
+
 ## 3. Renderer lifecycle state
 
 ```ts
@@ -79,7 +82,9 @@ Rules:
 - New/Open/Save As to a different final canonical path reset revision to `0` and dirty to false only after Rust identity commit succeeds;
 - Save As to the current final canonical path is Normal Save;
 - stale results never mutate a newer renderer descriptor;
-- `recovery-error` keeps editor readonly and rejects Save/New/Open/Save As until close/restart.
+- `recovery-error` keeps editor readonly and rejects Save/New/Open/Save As until close/restart;
+- `saveState = 'conflict'` may remain after the conflict dialog is dismissed so the titlebar can retain the compact actionable warning until a later successful save/identity action makes it irrelevant;
+- routine successful Save returns to quiet `idle`; no success toast/state is required.
 
 ## 4. Renderer serialization
 
@@ -128,6 +133,8 @@ acquire identity lane
 
 Dirty-guard Save/Save As uses private non-reentrant cores and never calls public lane-entry methods while identity owns the lane.
 
+The finally-focus step must not run between a lifecycle dialog and an immediately-following native Open/Save dialog. A still-open blocking UI remains the focus owner.
+
 ## 5. Dirty guard
 
 Choices:
@@ -153,7 +160,14 @@ Dirty X
 
 Only successful identity commit makes the old dirty document cease to be active.
 
-The exact visual prompt and keyboard/focus behavior are frozen by the R4 Lifecycle UX Gate in `DESIGN_HANDOFF.md` before implementation.
+Binding UX from `DESIGN_HANDOFF.md`:
+
+- one compact Alizarin dialog;
+- initial/default focus is Save;
+- Escape is Cancel;
+- Enter on initial state is Save;
+- Discard is destructive and requires explicit focus/click; it is never an implicit Enter action;
+- Save conflict/error aborts the pending transition and leaves the current document/window active.
 
 ## 6. R4 Rust document state
 
@@ -282,6 +296,8 @@ capture previous Markdown via getMarkdown()
 
 A reservation survives prepare→commit. If an external process changes the file after prepare, the committed baseline still describes the content shown; a later Save sees the mismatch at pre-write validation.
 
+Open/read failure shows the R4 recoverable error UI; the old document remains unchanged and receives focus again after dismissal.
+
 ## 9. Save As
 
 Public Save As enters the identity wrapper and does not run a separate dirty guard merely because Save As was explicitly chosen.
@@ -308,6 +324,8 @@ Important outcomes:
 - if the disk write succeeds but final identity commit cannot proceed, old active session stays active and the written target remains a valid saved copy; do not delete/restore it.
 
 Do not implement filename identity by lowercasing strings or guessing filesystem case-sensitivity.
+
+Save As is also the only R4 preservation action offered from a Save conflict; it never means force overwrite.
 
 ## 10. New
 
@@ -349,6 +367,15 @@ WindowEvent::CloseRequested for registered document window
 
 Use `destroy()` after guard because `close()` would re-enter `CloseRequested`.
 
+UX semantics:
+
+- clean → close directly;
+- dirty → same Save / Discard / Cancel guard used by other identity transitions;
+- Untitled Save → native Save dialog; cancel returns to the same dirty window;
+- Save conflict/error → close is aborted and the relevant actionable UI is shown;
+- Discard → close;
+- Cancel/Escape → keep window open and restore editor focus.
+
 Destroyed cleanup:
 
 - remove active `path_owners` entry;
@@ -361,19 +388,32 @@ Application-wide quit remains R8.
 
 ## 12. Focus ownership during lifecycle
 
+Normal sequence:
+
+```text
+editor
+→ lifecycle dialog (if needed)
+→ native Open/Save dialog (if needed)
+→ editor after cancel/success when the document is active again
+```
+
+Rules:
+
 - the mounted editor owns initial caret-ready focus;
 - `onReady` / `onDocumentPort` only registers the current port;
+- dirty dialog initially focuses Save;
+- conflict dialog initially focuses Save As…;
+- recoverable read/write error uses its safe primary action;
 - native dialogs own OS focus while visible;
-- dirty/conflict/error/recovery UI owns focus while it blocks interaction;
-- after cancel/success, restore editor focus only when the document is again the intended active target;
-- do not use editor remount, wrapper click interception, timers or DOM probing as focus restoration;
-- a lifecycle focus rule must not overwrite a still-open blocking UI or contextual input.
+- do not restore editor focus between a lifecycle dialog and an immediately-following native dialog;
+- after cancel/success, restore editor focus only when no blocking surface remains and the document is again the intended active target;
+- conflict/error dialog retains focus until dismissed/actioned;
+- recovery-error is persistent/read-only but must not continuously steal focus from readonly document selection/copy;
+- do not use editor remount, wrapper click interception, timers or DOM probing as focus restoration.
 
-Exact prompt/popover focus order is finalized in the R4 Lifecycle UX Gate.
+## 13. Typed outcomes and localization boundary
 
-## 13. Typed outcomes
-
-Keep meanings explicit:
+Keep semantic meanings explicit:
 
 - `canceled`
 - `already-open`
@@ -388,7 +428,31 @@ Keep meanings explicit:
 
 Do not collapse them into one generic failure.
 
-## 14. R4 acceptance
+R4 localization-readiness rules:
+
+- Rust/Tauri returns stable semantic `kind` / `reason` values and structured context required by renderer decisions;
+- technical `message` strings may exist for diagnostics but are not final user-facing copy;
+- renderer UI maps semantic outcomes to one renderer-owned lifecycle message/copy boundary;
+- components/state machines never branch on rendered/localized strings;
+- filenames/paths remain structured data;
+- no i18n dependency/language selector is added in R4 solely for future-proofing.
+
+`already-open`, `busy` and `superseded` are operational outcomes, not automatically modal errors. Surface UI only when the user needs an action/explanation. `canceled` normally produces no extra feedback.
+
+## 14. Recovery-error UX
+
+When rollback cannot reconcile editor content with Rust identity:
+
+- set `transitionState = 'recovery-error'`;
+- editor remains readonly;
+- reject Save/New/Open/Save As;
+- show the persistent recovery surface from `DESIGN_HANDOFF.md` with Close Window as the R4 recovery action;
+- do not dismiss back into writable editing;
+- do not auto-retry rollback, guess identity or force-save;
+- keep visible document content selectable/copyable where the editor/runtime supports readonly selection;
+- Close Window routes through the typed close/destroy path without pretending the mismatched window recovered.
+
+## 15. R4 acceptance
 
 R4 is blocked unless tests cover at least:
 
@@ -397,6 +461,7 @@ R4 is blocked unless tests cover at least:
 - public Save blocked while identity owns the window;
 - already-enqueued Save drains before identity work;
 - dirty guard Save/Discard/Cancel for active and Untitled docs;
+- Dirty default focus/Enter → Save, Escape → Cancel, Discard never implicit;
 - Discard + later native-dialog cancel leaves original doc dirty;
 - no dirty-guard lane re-entry deadlock;
 - New/Open/Save As success/cancel/failure;
@@ -405,13 +470,17 @@ R4 is blocked unless tests cover at least:
 - Save As case/spelling aliases on the same filesystem cannot create competing Alizarin owners;
 - Save As final identity is re-canonicalized after creating a previously missing target;
 - stale epoch/op and foreign-op protection;
+- Save conflict offers no force-overwrite route and preserves dirty edits;
+- read/write failure preserves the correct current/old identity and dirty state;
 - rollback restoration and rollback-failure fail-closed behavior;
-- guarded close cannot bypass dirty guard;
+- recovery-error keeps editor readonly, blocks document operations and preserves visible selection/copy access;
+- guarded close cannot bypass/reimplement dirty guard;
 - Destroyed cleanup is window-local;
-- lifecycle focus restoration does not steal focus from active blocking UI;
+- lifecycle focus restoration does not steal focus from active blocking/native UI;
+- user-facing lifecycle components do not render/branch on raw Rust diagnostic messages;
 - no second session/reservation/candidate registry.
 
-## 15. Framework support
+## 16. Framework support
 
 Use supported/current primitives:
 
