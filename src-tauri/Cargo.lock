@@ -28,6 +28,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-wdio",
  "tauri-plugin-wdio-webdriver",
+ "uuid",
 ]
 
 [[package]]

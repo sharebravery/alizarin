@@ -8,17 +8,21 @@
 // Phase R3 adds the pure filesystem primitives under `files/`: canonical
 // paths, `DiskSnapshot`, `TextEnvelope`, raw Markdown reads, atomic writes
 // and `PathLanes` serialization. These primitives carry no document
-// lifecycle semantics; `FileSession`, dirty guard, `PendingDocumentOp` and
-// the Open/Save/Save As lifecycle arrive in R4
-// (ARCHITECTURE.md, STATE_AND_LIFECYCLE.md, IMPLEMENTATION_PLAN.md).
+// lifecycle semantics. Phase R4A adds the document/session state foundation
+// (`documents.rs` + `state.rs`): `Documents`, `WindowState`, `FileSession`,
+// `PendingDocumentOp` and the minimal registration/query/cleanup/validation
+// helpers - no lifecycle flows yet. Dirty guard, `PendingDocumentOp`
+// advancement and the Open/Save/Save As lifecycle arrive in R4B+
+// (ARCHITECTURE.md §6, DOCUMENT_LIFECYCLE.md, IMPLEMENTATION_PLAN.md).
 //
 // Do not add a generic filesystem bridge, a command dispatcher, or
 // coordinator services here.
 
 mod commands;
+pub mod documents;
 mod error;
 pub mod files;
-mod state;
+pub mod state;
 
 use serde::Serialize;
 
