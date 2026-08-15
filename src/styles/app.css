@@ -300,6 +300,10 @@
   overflow: hidden;
   background: var(--paper);
 }
+/* The scroll container (block, definite height) lets the page cover its
+   visible height via min-height, and the page lays its editor chain out as a
+   column so the contenteditable reaches the visible writing area bottom. The
+   column grows naturally with the document and the container scrolls. */
 .editor-scroll {
   height: 100%;
   overflow: auto;
@@ -307,6 +311,9 @@
   scrollbar-width: thin;
 }
 .page {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
   max-width: calc(var(--content-width) + var(--focus-gutter));
   margin: 0 auto;
   position: relative;
@@ -349,10 +356,18 @@
 }
 
 /* ---------- R3.5B editor mount ---------- */
-/* The Milkdown editor (with its wrapper) mounts inside `.page`; content
-   typography lives in src/editor/editor-theme.css (the Alizarin theme bridge).
-   A min-height keeps the empty editor a large clickable/focusable surface. */
-.page .alizarin-editor [data-milkdown-root],
-.page .alizarin-editor .milkdown {
-  min-height: 50vh;
+/* The Milkdown editor mounts inside `.page` (which also carries the
+   `.alizarin-editor` class - the compound selector is required). The root and
+   wrapper follow the page's height (flex chain: editor-scroll -> page -> root
+   -> wrapper -> ProseMirror) so the contenteditable covers the visible writing
+   area; the chain grows naturally with the document and the scroll container
+   scrolls. Content typography lives in src/editor/editor-theme.css (the
+   Alizarin theme bridge). */
+.page.alizarin-editor [data-milkdown-root] {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+.page.alizarin-editor .milkdown {
+  flex: 1 0 auto;
 }

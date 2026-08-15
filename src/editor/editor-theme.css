@@ -27,8 +27,18 @@
   font-size: 16px;
   line-height: 1.78;
   letter-spacing: -0.006em;
-  min-height: 100%;
   caret-color: var(--accent);
+  /* Part of the continuous height chain (editor-scroll -> page -> root ->
+     wrapper -> ProseMirror): the wrapper fills its parent so the
+     contenteditable can cover the visible writing area. */
+  display: flex;
+  flex-direction: column;
+}
+/* The contenteditable itself fills the wrapper: clicking the large white
+   space below the last block still hits ProseMirror, whose coordinate mapping
+   puts the caret at the document end instead of dropping focus. */
+.alizarin-editor .milkdown .ProseMirror {
+  flex: 1 0 auto;
 }
 .alizarin-editor .milkdown .ProseMirror:focus {
   outline: none;
@@ -152,6 +162,9 @@
 .alizarin-editor .milkdown .milkdown-list-item-block > .list-item {
   display: flex;
   align-items: flex-start;
+  /* Breathable, consistent rhythm between the marker and the content
+     (bullet / ordered number / task checkbox all share it). */
+  column-gap: 6px;
 }
 .alizarin-editor .milkdown .milkdown-list-item-block > .list-item > .children {
   min-width: 0;

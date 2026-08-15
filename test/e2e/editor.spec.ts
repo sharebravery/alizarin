@@ -368,7 +368,7 @@ describe('Alizarin R2 editor', () => {
           '.milkdown-toolbar .toolbar-item[data-toolbar-item="link"]',
         ) as HTMLElement | null
         button?.dispatchEvent(
-          new PointerEvent('pointerdown', { bubbles: true, cancelable: true }),
+          new MouseEvent('mousedown', { bubbles: true, cancelable: true }),
         )
       },
       withExecuteOptions({ windowLabel: 'main' }),
@@ -407,39 +407,57 @@ describe('Alizarin R2 editor', () => {
     )
   })
 
-  it('keeps focus when clicking the blank editor area (document surface contract)', async () => {
-    await replaceMarkdown('main', 'short document')
+  it('keeps focus when clicking the blank editor area (real click)', async () => {
+    // A short document leaves the contenteditable (stretched to cover the
+    // writing surface) mostly blank below the content.
+    await replaceMarkdown('main', 'short')
     await browser.pause(300)
 
-    // Move focus out of the editor entirely.
-    await browser.tauri.execute(
-      (_tauri: unknown) => {
-        const btn = document.querySelector('[aria-label="Toggle sidebar"]') as HTMLElement | null
-        btn?.focus()
-      },
-      withExecuteOptions({ windowLabel: 'main' }),
-    )
+    // Move focus to the titlebar with a real click.
+    const toggle = await $('[aria-label="Toggle sidebar"]')
+    await toggle.click()
     await browser.pause(200)
 
-    // Click the blank area below the content: the caret comes back instead of
-    // the editor dropping focus (v6 "document surface" interaction).
-    await browser.tauri.execute(
+    // Real mouse events (WebDriver pointer action - element clicks synthesize
+    // no mouse events in WKWebView) on the large white area below the content:
+    // ProseMirror's coordinate mapping must take the caret to the document end
+    // and focus the editor. The point is inside the contenteditable's bounding
+    // rect (the stretched editable covers the visible writing area), and the
+    // real hit target there is ProseMirror itself.
+    const blankPoint = await browser.tauri.execute(
       (_tauri: unknown) => {
         const ed = document.querySelector('.milkdown [contenteditable]') as HTMLElement | null
-        const surface = ed?.parentElement?.parentElement as HTMLElement | null
-        if (!surface) return
-        const rect = surface.getBoundingClientRect()
-        surface.dispatchEvent(
-          new MouseEvent('mousedown', {
-            bubbles: true,
-            cancelable: true,
-            clientX: rect.left + rect.width / 2,
-            clientY: rect.bottom - 8,
-          }),
-        )
+        if (!ed) return null
+        const r = ed.getBoundingClientRect()
+        const x = Math.round(r.left + 100)
+        const y = Math.round(r.bottom - 24)
+        const hit = document.elementFromPoint(x, y)
+        return {
+          x,
+          y,
+          inRect: x >= r.left && x <= r.right && y >= r.top && y <= r.bottom,
+          hitIsProseMirror: hit === ed || ed.contains(hit),
+        }
       },
       withExecuteOptions({ windowLabel: 'main' }),
     )
+    assert.ok(blankPoint, 'editor surface must be mounted')
+    assert.equal(
+      blankPoint.inRect,
+      true,
+      'the clicked point must lie inside the ProseMirror bounding rect',
+    )
+    assert.equal(
+      blankPoint.hitIsProseMirror,
+      true,
+      'the real hit target must be the ProseMirror contenteditable',
+    )
+    await browser
+      .action('pointer')
+      .move({ x: blankPoint.x, y: blankPoint.y })
+      .down()
+      .up()
+      .perform()
     await browser.pause(300)
 
     const focused = await browser.tauri.execute(
@@ -449,6 +467,15 @@ describe('Alizarin R2 editor', () => {
       withExecuteOptions({ windowLabel: 'main' }),
     )
     assert.equal(focused, true, 'clicking the blank editor area must refocus the editor')
+
+    // A real typed character must land at the document end (the caret went
+    // there with the blank-area click).
+    await typeText('main', 'X')
+    const md = await getMarkdown('main')
+    assert.ok(
+      md.trimEnd().endsWith('X'),
+      `the typed character must append at the document end, got: ${md}`,
+    )
   })
 
   it('applies programmatic replacement through DocumentPort', async () => {

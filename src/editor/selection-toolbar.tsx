@@ -251,9 +251,12 @@ function SelectionToolbar({ state, onAction }: ToolbarProps) {
           aria-label={button.label}
           aria-pressed={state.active[button.action]}
           title={button.title}
-          // pointerdown + preventDefault keeps focus and the selection in the
+          // mousedown + preventDefault keeps focus and the selection in the
           // editor, so the command below operates on the selected text.
-          onPointerDown={(event) => {
+          // (mousedown rather than pointerdown: WKWebView's WebDriver actions
+          // synthesize mouse events only, and real pointer input also produces
+          // mousedown.)
+          onMouseDown={(event) => {
             event.preventDefault()
             onAction(button.action)
           }}

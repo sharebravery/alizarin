@@ -267,7 +267,7 @@ describe('selection toolbar actions', () => {
     ) as HTMLElement
     expect(button, `${action} button must be present`).not.toBeNull()
     button.dispatchEvent(
-      new PointerEvent('pointerdown', { bubbles: true, cancelable: true }),
+      new MouseEvent('mousedown', { bubbles: true, cancelable: true }),
     )
     await tick()
   }

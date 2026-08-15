@@ -20,7 +20,8 @@
 import { Editor, rootCtx, defaultValueCtx, editorViewOptionsCtx, editorViewCtx } from '@milkdown/kit/core'
 import { indentConfig } from '@milkdown/kit/plugin/indent'
 import { listenerCtx } from '@milkdown/kit/plugin/listener'
-import { TextSelection } from '@milkdown/kit/prose/state'
+import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state'
+import { $prose } from '@milkdown/kit/utils'
 import {
   configureLinkTooltip,
   linkTooltipConfig,
@@ -35,6 +36,60 @@ export interface EditorHandle {
   /** The Milkdown Editor. The React integration calls `.create()`/`.destroy()`. */
   readonly editor: Editor
 }
+
+/**
+ * Document-surface click handling (v6): any plain left-click on the editor
+ * surface places the caret through ProseMirror's own coordinate mapping
+ * (`posAtCoords`). The contenteditable is stretched (CSS) to cover the visible
+ * writing area, so clicks below the last block land inside it and map to the
+ * document end.
+ *
+ * Why a formal `handleDOMEvents` hook: WKWebView's synthesized (WebDriver)
+ * events skip the browser's native caret placement, and ProseMirror's click
+ * fallback is a no-op for plain text, so without this hook the caret never
+ * moves and clicks below the content leave the editor unfocused.
+ *
+ * The handler does NOT `preventDefault()`: the browser's native mousedown
+ * default (caret placement, drag-to-select for real user events) still runs.
+ * It returns true so ProseMirror's own default mousedown path is skipped -
+ * the selection was already placed here. Floating contextual UI and the task
+ * checkbox label keep their own click behavior.
+ */
+const surfaceClickKey = new PluginKey('alizarin-surface-click')
+
+const surfaceClickPlugin = $prose(
+  () =>
+    new Plugin({
+      key: surfaceClickKey,
+      props: {
+        handleDOMEvents: {
+          mousedown: (view, event) => {
+            if (event.button !== 0 || event.shiftKey) return false
+            if (!view.editable) return false
+            const target = event.target
+            if (
+              target instanceof Element &&
+              target.closest(
+                '.milkdown-toolbar, .milkdown-link-edit, .milkdown-link-preview, .label-wrapper',
+              )
+            ) {
+              return false
+            }
+            view.focus()
+            const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })
+            if (pos) {
+              view.dispatch(
+                view.state.tr.setSelection(
+                  TextSelection.create(view.state.doc, pos.pos, pos.pos),
+                ),
+              )
+            }
+            return true
+          },
+        },
+      },
+    }),
+)
 
 export interface CreateEditorOptions {
   /** Initial document content. Defaults to an empty document. */
@@ -65,7 +120,20 @@ export function createEditor(
     .config((ctx) => {
       ctx.set(rootCtx, root)
       ctx.set(defaultValueCtx, options.defaultValue ?? '')
-      ctx.set(editorViewOptionsCtx, { editable: () => port.isEditable() })
+      ctx.set(editorViewOptionsCtx, {
+        // Real readonly behavior, set through the formal editor options.
+        editable: () => port.isEditable(),
+        // Formal EditorProps attributes on the contenteditable: keep the
+        // native WKWebView text assistants (spellcheck/autocorrect/
+        // autocapitalize/autocomplete suggestions) from surfacing as floating
+        // candidate popups while typing (macOS/WKWebView).
+        attributes: {
+          spellcheck: 'false',
+          autocorrect: 'off',
+          autocapitalize: 'off',
+          autocomplete: 'off',
+        },
+      })
       // Tab indentation matches the accepted R2 runtime.
       ctx.update(indentConfig.key, (value) => ({ ...value, size: 4 }))
 
@@ -92,57 +160,16 @@ export function createEditor(
       const listener = ctx.get(listenerCtx)
       listener.mounted((readyCtx) => {
         options.onReady?.(port)
-        const view = readyCtx.get(editorViewCtx)
         // v6 "open -> caret ready" (DESIGN_HANDOFF §6): the editor takes focus
         // as soon as it mounts so the first keystroke lands in the document
         // without a click.
-        view.focus()
-        // The document surface is the primary interaction area: clicking the
-        // blank editor space (outside the text, e.g. below the last paragraph)
-        // brings the caret back instead of dropping focus. Floating contextual
-        // UI lives on the same surface and is never hijacked.
-        //
-        // The listener lives on the `[data-milkdown-root]` container, NOT the
-        // `.milkdown` wrapper: `replaceMarkdown(flush)` rebuilds the wrapper
-        // (and all plugin views) with a fresh element, which would silently
-        // drop a wrapper-scoped listener.
-        const attachSurface = (attempt: number) => {
-          const surface = view.dom.parentElement?.parentElement
-          if (!surface) {
-            if (attempt < 20) setTimeout(() => attachSurface(attempt + 1), 50)
-            return
-          }
-          if (surface.dataset.alizarinSurface === 'ready') return
-          surface.dataset.alizarinSurface = 'ready'
-          const onSurfacePointerDown = (event: MouseEvent) => {
-            const target = event.target
-            if (!(target instanceof Node)) return
-            if (view.dom.contains(target)) return
-            if (
-              target instanceof Element &&
-              target.closest(
-                '.milkdown-toolbar, .milkdown-link-edit, .milkdown-link-preview',
-              )
-            ) {
-              return
-            }
-            event.preventDefault()
-            view.focus()
-            const end = view.state.doc.content.size
-            view.dispatch(
-              view.state.tr.setSelection(TextSelection.create(view.state.doc, end, end)),
-            )
-          }
-          // The root is removed with the editor on destroy, taking the
-          // listener with it - no explicit teardown needed.
-          surface.addEventListener('mousedown', onSurfacePointerDown)
-        }
-        attachSurface(0)
+        readyCtx.get(editorViewCtx).focus()
       })
     })
     .use(R35_EDITOR_PLUGINS)
     .use(selectionToolbarTooltip)
     .use(placeholderPlugin(() => port.isEditable()))
+    .use(surfaceClickPlugin)
 
   // First-party observer -> onUserEdit(). Must be added before `create()`.
   editor.use(port.userEditPlugin())
