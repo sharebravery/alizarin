@@ -89,7 +89,7 @@ describe('DirtyGuardDialog', () => {
     renderDialog(props)
 
     expect(container.querySelector('[role="dialog"]')).toBeNull()
-    expect(container.querySelector('.dirty-guard-backdrop')).toBeNull()
+    expect(container.querySelector('.lifecycle-backdrop')).toBeNull()
     expect(container.textContent).toBe('')
     expect(mockedInvoke).not.toHaveBeenCalled()
   })
@@ -222,7 +222,7 @@ describe('DirtyGuardDialog', () => {
     const props = dialogProps()
     renderDialog(props)
 
-    const backdrop = container.querySelector('.dirty-guard-backdrop') as HTMLElement
+    const backdrop = container.querySelector('.lifecycle-backdrop') as HTMLElement
     backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     dialogElement().dispatchEvent(new MouseEvent('click', { bubbles: true }))
 
@@ -235,19 +235,19 @@ describe('DirtyGuardDialog', () => {
     const props = dialogProps({ displayPath: '/Users/alizarin/Notes/Draft Note.md' })
     renderDialog(props)
 
-    const docName = container.querySelector('.dirty-guard-doc-name')
+    const docName = container.querySelector('.lifecycle-doc-name')
     expect(docName?.textContent).toBe('Draft Note.md')
     expect(container.textContent).not.toContain('/Users/alizarin')
   })
 
   it('handles Windows-style displayPath and hides the file line when null', () => {
     renderDialog(dialogProps())
-    expect(container.querySelector('.dirty-guard-doc-name')).toBeNull()
+    expect(container.querySelector('.lifecycle-doc-name')).toBeNull()
 
     renderDialog(
       dialogProps({ displayPath: 'C:\\Users\\alizarin\\Docs\\journal.md' }),
     )
-    expect(container.querySelector('.dirty-guard-doc-name')?.textContent).toBe('journal.md')
+    expect(container.querySelector('.lifecycle-doc-name')?.textContent).toBe('journal.md')
     expect(container.textContent).not.toContain('C:\\Users')
   })
 
