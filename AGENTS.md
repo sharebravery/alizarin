@@ -12,9 +12,10 @@ Read in this order:
 4. `docs/FILE_SAFETY.md`
 5. `docs/DESIGN_HANDOFF.md`
 6. `docs/IMPLEMENTATION_PLAN.md`
-7. the current phase/checkpoint specification, when one exists (currently `docs/UI_FOUNDATION.md`)
+7. `docs/E2E_TESTING.md` for desktop E2E viewport/focus rules
+8. the current phase/checkpoint specification, when one exists (currently `docs/UI_FOUNDATION.md`)
 
-If binding documents conflict, stop implementation and surface the conflict. Do not invent policy.
+If binding documents conflict, stop implementation and surface the conflict. Do not invent policy. For E2E viewport/focus semantics, `docs/E2E_TESTING.md` is authoritative over older checkpoint-specific viewport lists.
 
 ## Architecture invariants
 
@@ -69,6 +70,17 @@ pnpm build
 ```
 
 Run `pnpm test:e2e` for desktop interaction/editor/lifecycle/UI changes when the local environment supports it.
+
+Desktop E2E rules:
+
+- canonical ordinary E2E viewport is `1000 × 700` logical/CSS px;
+- ordinary E2E must not depend on the current product first-launch window size;
+- responsive acceptance uses `1260 × 824`, `1000 × 700`, and `720 × 480`;
+- startup-window geometry is tested separately;
+- DPR/physical-pixel conversion, if a driver requires it, stays inside the shared E2E driver adapter and is not product semantics;
+- autofocus acceptance must not click or call `focus()` before asserting the writing surface owns focus.
+
+See `docs/E2E_TESTING.md` for the binding details.
 
 Run Rust tests when Rust/file/platform code is changed.
 
