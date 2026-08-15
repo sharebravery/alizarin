@@ -1,4 +1,4 @@
-import type { DocumentPort, Unsubscribe } from '@/editor'
+import type { DocumentPort, EditorResult, Unsubscribe } from '@/editor'
 import { platform } from '@/platform'
 import type { SaveDocumentError, SaveDocumentResult } from '@/platform'
 
@@ -38,11 +38,25 @@ export type DocumentLifecycleListener = (state: DocumentLifecycleState) => void
 export type NormalSaveOutcome =
   | { kind: 'saved' }
   | { kind: 'conflict' }
+  | { kind: 'busy' }
   | { kind: 'needs-save-as' }
   | { kind: 'editor-unavailable' }
   | { kind: 'invalid-session'; sessionId: string }
   | { kind: 'read-failed'; message: string }
   | { kind: 'write-failed'; message: string }
+  | { kind: 'recovery-error' }
+
+/**
+ * Renderer-owned New outcome for R4E3A.
+ *
+ * New has no Rust/platform semantic errors: the platform surface only exposes
+ * `cleared` and `recovery-error`, and all editor/rollback decisions are owned
+ * by the renderer lifecycle layer.
+ */
+export type NewDocumentOutcome =
+  | { kind: 'completed' }
+  | { kind: 'needs-dirty-guard' }
+  | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
 
 const INITIAL_STATE: DocumentLifecycleState = {
@@ -59,8 +73,8 @@ const INITIAL_STATE: DocumentLifecycleState = {
  *
  * R4E1 established the state shell and `DocumentPort` dirty/revision wiring.
  * R4E2 adds the single Normal Save write lane and state-only identity seam.
- * New/Open/Save As/Close orchestration, dirty guard UI and identity-lane
- * work land in later R4 slices.
+ * R4E3A adds the serialized identity lane and the first identity operation:
+ * New.
  */
 export class DocumentLifecycleController {
   private state: DocumentLifecycleState = { ...INITIAL_STATE }
@@ -68,6 +82,8 @@ export class DocumentLifecycleController {
   private port: DocumentPort | null = null
   private unsubscribeUserEdit: Unsubscribe | null = null
   private writeTail: Promise<void> = Promise.resolve()
+  private identityTail: Promise<void> = Promise.resolve()
+  private identityActive = false
   private recoveryError = false
 
   /**
@@ -117,6 +133,20 @@ export class DocumentLifecycleController {
   }
 
   /**
+   * Public New entry.
+   *
+   * New is an identity transition, so it is serialized on the separate identity
+   * lane. Unlike public Save, it does not return `busy`; identity operations
+   * queue behind whichever identity transition currently owns the window.
+   */
+  newDocument(): Promise<NewDocumentOutcome> {
+    if (this.recoveryError) {
+      return Promise.resolve({ kind: 'recovery-error' })
+    }
+    return this.enqueueIdentity(() => this.runNewIdentity())
+  }
+
+  /**
    * Bind this controller to the current window's `DocumentPort`.
    *
    * Registration only observes real user edits. It does not focus the editor,
@@ -149,6 +179,9 @@ export class DocumentLifecycleController {
     if (this.state.sessionId === null) {
       return Promise.resolve({ kind: 'needs-save-as' })
     }
+    if (this.identityActive) {
+      return Promise.resolve({ kind: 'busy' })
+    }
     return this.enqueueWrite(() => this.runSaveCore())
   }
 
@@ -159,6 +192,130 @@ export class DocumentLifecycleController {
       () => undefined,
     )
     return result
+  }
+
+  private enqueueIdentity<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.identityTail.then(operation)
+    this.identityTail = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
+  }
+
+  /**
+   * The single R4E3A identity operation: New.
+   *
+   * `identityActive` is set only when this queued task actually starts, before
+   * the editor becomes readonly and before the already-enqueued write lane is
+   * drained. `previousMarkdown` is local rollback data and is never copied into
+   * controller state.
+   */
+  private async runNewIdentity(): Promise<NewDocumentOutcome> {
+    if (this.recoveryError) {
+      return { kind: 'recovery-error' }
+    }
+
+    this.identityActive = true
+    this.patchState({ transitionState: 'new' })
+
+    const port = this.port
+    let previousMarkdown: string | null = null
+    let readonlyEstablished = false
+
+    try {
+      if (!port) {
+        return { kind: 'editor-unavailable' }
+      }
+
+      const readonlyResult = this.safeSetEditable(port, false)
+      if (!readonlyResult.ok) {
+        return { kind: 'editor-unavailable' }
+      }
+      readonlyEstablished = true
+
+      await this.drainWriteLane()
+      if (this.recoveryError) {
+        return { kind: 'recovery-error' }
+      }
+
+      if (this.state.dirty) {
+        return { kind: 'needs-dirty-guard' }
+      }
+
+      const read = port.getMarkdown()
+      if (!read.ok) {
+        return { kind: 'editor-unavailable' }
+      }
+      previousMarkdown = read.markdown
+
+      const replacement = port.replaceMarkdown('')
+      if (!replacement.ok) {
+        return { kind: 'editor-unavailable' }
+      }
+
+      try {
+        await platform.documents.clearActive()
+      } catch {
+        this.failClosedAfterClearActiveFailure(port, previousMarkdown)
+        return { kind: 'recovery-error' }
+      }
+
+      this.applyCommittedFileIdentity(null, null)
+      return { kind: 'completed' }
+    } finally {
+      if (this.recoveryError) {
+        this.identityActive = false
+      } else {
+        if (readonlyEstablished && port) {
+          const restoreResult = this.safeSetEditable(port, true)
+          if (!restoreResult.ok) {
+            this.enterRecoveryError()
+            this.identityActive = false
+            return { kind: 'recovery-error' }
+          }
+
+          try {
+            port.focus()
+          } catch {
+            // Focus restoration is deliberate and best-effort. It must never
+            // roll back an already-committed identity or touch the DOM directly.
+          }
+        }
+
+        this.patchState({ transitionState: 'idle' })
+        this.identityActive = false
+      }
+    }
+  }
+
+  private safeSetEditable(
+    port: DocumentPort,
+    editable: boolean,
+  ): EditorResult {
+    try {
+      return port.setEditable(editable)
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  private failClosedAfterClearActiveFailure(
+    port: DocumentPort,
+    previousMarkdown: string,
+  ): void {
+    this.enterRecoveryError()
+
+    // Best-effort rollback. If the rollback itself fails, recovery-error is
+    // already latched and the editor stays readonly.
+    try {
+      port.replaceMarkdown(previousMarkdown)
+    } catch {
+      /* recovery-error remains authoritative */
+    }
   }
 
   /**

@@ -42,6 +42,12 @@ export interface DocumentPort {
   replaceMarkdown(markdown: string): EditorResult
   /** Map to real editor readonly behavior. `setEditable(false)` must block input. */
   setEditable(editable: boolean): EditorResult
+  /**
+   * Restore the editor focus through the underlying editor view API. Failure
+   * is explicit when the editor is unavailable/destroyed. Lifecycle code never
+   * queries the contenteditable DOM or reaches into ProseMirror internals.
+   */
+  focus(): EditorResult
   /** `'wysiwyg'` in R3.5B. `'source'` arrives with the R7 CodeMirror adapter. */
   getMode(): 'wysiwyg' | 'source'
   /**

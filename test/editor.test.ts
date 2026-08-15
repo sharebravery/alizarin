@@ -224,6 +224,12 @@ describe('DocumentPort adapter', () => {
     expect(viewOf(handle).editable).toBe(true)
   })
 
+  it('focus returns ok and focuses the ProseMirror view through the formal API', () => {
+    const view = viewOf(handle)
+    expect(port.focus()).toEqual({ ok: true })
+    expect(document.activeElement).toBe(view.dom)
+  })
+
   it('real content change emits onUserEdit', () => {
     let calls = 0
     port.onUserEdit(() => {
@@ -309,6 +315,7 @@ describe('DocumentPort adapter', () => {
     expect(port.replaceMarkdown('x')).toEqual({ ok: false, message: 'editor unavailable' })
     expect(port.setEditable(true)).toEqual({ ok: false, message: 'editor unavailable' })
     expect(port.getMarkdown()).toEqual({ ok: false, message: 'editor unavailable' })
+    expect(port.focus()).toEqual({ ok: false, message: 'editor unavailable' })
   })
 
   it('onUserEdit does not fire after the editor is destroyed', async () => {
