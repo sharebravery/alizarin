@@ -3,6 +3,9 @@ import {
   platform,
   type CommitOpenResult,
   type OpenDocumentResult,
+  type SaveAsCommitError,
+  type SaveAsCommitResult,
+  type SaveAsDocumentResult,
   type SaveDocumentResult,
 } from '@/platform'
 import type {
@@ -16,6 +19,7 @@ import {
   type DocumentLifecycleState,
   type NewDocumentOutcome,
   type OpenDocumentOutcome,
+  type SaveAsDocumentOutcome,
 } from '../src/lifecycle/document-lifecycle-controller'
 
 vi.mock('@/platform', () => ({
@@ -26,6 +30,9 @@ vi.mock('@/platform', () => ({
       openDocument: vi.fn(),
       commitOpen: vi.fn(),
       abortOpen: vi.fn(),
+      saveAsDocument: vi.fn(),
+      commitSaveAs: vi.fn(),
+      abortSaveAs: vi.fn(),
     },
   },
 }))
@@ -35,6 +42,9 @@ const mockedClearActive = vi.mocked(platform.documents.clearActive)
 const mockedOpenDocument = vi.mocked(platform.documents.openDocument)
 const mockedCommitOpen = vi.mocked(platform.documents.commitOpen)
 const mockedAbortOpen = vi.mocked(platform.documents.abortOpen)
+const mockedSaveAsDocument = vi.mocked(platform.documents.saveAsDocument)
+const mockedCommitSaveAs = vi.mocked(platform.documents.commitSaveAs)
+const mockedAbortSaveAs = vi.mocked(platform.documents.abortSaveAs)
 
 const INITIAL_STATE: DocumentLifecycleState = {
   sessionId: null,
@@ -1591,6 +1601,666 @@ describe('DocumentLifecycleController Open orchestration', () => {
     })
 
     await controller.openDocument()
+
+    expect(controller.getState()).not.toHaveProperty('markdown')
+    expect(controller.getState()).not.toHaveProperty('previousMarkdown')
+    expect(Object.keys(controller.getState()).sort()).toEqual([
+      'dirty',
+      'displayPath',
+      'editRevision',
+      'saveState',
+      'sessionId',
+      'transitionState',
+    ])
+  })
+})
+
+describe('DocumentLifecycleController Save As orchestration', () => {
+  beforeEach(() => {
+    mockedSaveDocument.mockReset()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedClearActive.mockReset()
+    mockedClearActive.mockResolvedValue({ kind: 'cleared' })
+    mockedOpenDocument.mockReset()
+    mockedCommitOpen.mockReset()
+    mockedAbortOpen.mockReset()
+    mockedSaveAsDocument.mockReset()
+    mockedCommitSaveAs.mockReset()
+    mockedAbortSaveAs.mockReset()
+  })
+
+  function makeActiveController(initialMarkdown = '') {
+    const controller = new DocumentLifecycleController()
+    const portHarness = makePort(initialMarkdown)
+    controller.bindDocumentPort(portHarness.port)
+    controller.applyCommittedFileIdentity('session-1', '/tmp/old.md')
+    return { controller, ...portHarness }
+  }
+
+  it('shares the same identity lane as New/Open and serializes New/Save As', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const clear = deferred<{ kind: 'cleared' }>()
+    mockedClearActive.mockReturnValueOnce(clear.promise)
+
+    const newPromise = controller.newDocument()
+    await flush()
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+
+    mockedSaveAsDocument.mockResolvedValue({ kind: 'canceled' })
+    const saveAsPromise = controller.saveAsDocument()
+    await flush()
+
+    // The Save As is queued behind New, not started while New owns the lane.
+    expect(mockedSaveAsDocument).not.toHaveBeenCalled()
+
+    clear.resolve({ kind: 'cleared' })
+    await newPromise
+    await saveAsPromise
+
+    expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+  })
+
+  it('serializes Open behind an active Save As on the same identity lane', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const saveAs = deferred<SaveAsDocumentResult>()
+    mockedSaveAsDocument.mockReturnValueOnce(saveAs.promise)
+
+    const saveAsPromise = controller.saveAsDocument()
+    await flush()
+    expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
+
+    mockedOpenDocument.mockResolvedValue({ kind: 'canceled' })
+    const openPromise = controller.openDocument()
+    await flush()
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+
+    saveAs.resolve({ kind: 'canceled' })
+    await saveAsPromise
+    await openPromise
+
+    expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+  })
+
+  it('sets transitionState=save-as while the native dialog is pending', async () => {
+    const { controller } = makeActiveController('old content')
+    const saveAs = deferred<SaveAsDocumentResult>()
+    mockedSaveAsDocument.mockReturnValueOnce(saveAs.promise)
+
+    const saveAsPromise = controller.saveAsDocument()
+    await flush()
+
+    expect(controller.getState().transitionState).toBe('save-as')
+
+    saveAs.resolve({ kind: 'canceled' })
+    await saveAsPromise
+    expect(controller.getState().transitionState).toBe('idle')
+  })
+
+  it('returns busy for public Save while Save As owns the identity lane', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const saveAs = deferred<SaveAsDocumentResult>()
+    mockedSaveAsDocument.mockReturnValueOnce(saveAs.promise)
+
+    const saveAsPromise = controller.saveAsDocument()
+    await flush()
+    expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
+
+    const getMarkdownCalls = port.getMarkdown.mock.calls.length
+    await expect(controller.save()).resolves.toEqual({ kind: 'busy' })
+    expect(port.getMarkdown).toHaveBeenCalledTimes(getMarkdownCalls)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    saveAs.resolve({ kind: 'canceled' })
+    await saveAsPromise
+  })
+
+  it('drains already-enqueued Save before the Save As native dialog', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('dirty before save-as')
+    setMarkdown('save me first')
+    emitUserEdit()
+
+    const save = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(save.promise)
+
+    const savePromise = controller.save()
+    await flush()
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+
+    mockedSaveAsDocument.mockResolvedValue({ kind: 'canceled' })
+    const saveAsPromise = controller.saveAsDocument()
+    await flush()
+    expect(mockedSaveAsDocument).not.toHaveBeenCalled()
+
+    save.resolve({ kind: 'saved' })
+    await savePromise
+    await saveAsPromise
+
+    expect(mockedSaveDocument.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedSaveAsDocument.mock.invocationCallOrder[0],
+    )
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: false,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('does not return needs-dirty-guard for a dirty document on explicit Save As', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+
+    mockedSaveAsDocument.mockResolvedValue({ kind: 'canceled' })
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'canceled',
+    })
+
+    expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(port.setEditable).toHaveBeenCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('canceled changes neither editor content nor identity/dirty/revision', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('edited content')
+    emitUserEdit()
+    mockedSaveAsDocument.mockResolvedValue({ kind: 'canceled' })
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'canceled',
+    })
+
+    expect(mockedSaveAsDocument).toHaveBeenCalledWith('edited content')
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedCommitSaveAs).not.toHaveBeenCalled()
+    expect(mockedAbortSaveAs).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('saved-current clears dirty and returns completed without changing identity or revision', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('edited content')
+    emitUserEdit()
+    mockedSaveAsDocument.mockResolvedValue({ kind: 'saved-current' })
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'completed',
+    })
+
+    expect(mockedSaveAsDocument).toHaveBeenCalledWith('edited content')
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+    expect(mockedCommitSaveAs).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: false,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('does not clear dirty on saved-current when the revision moved during Save As', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('edited content')
+    emitUserEdit()
+
+    const savedCurrent = deferred<SaveAsDocumentResult>()
+    mockedSaveAsDocument.mockReturnValueOnce(savedCurrent.promise)
+
+    const saveAsPromise = controller.saveAsDocument()
+    await flush()
+    expect(mockedSaveAsDocument).toHaveBeenCalledWith('edited content')
+
+    // The readonly admission normally blocks this; the stale guard must still
+    // refuse to clear dirty from a captured revision that is no longer current.
+    setMarkdown('edited again')
+    emitUserEdit()
+
+    savedCurrent.resolve({ kind: 'saved-current' })
+    await expect(saveAsPromise).resolves.toEqual({ kind: 'completed' })
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: true,
+      editRevision: 2,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('keeps dirty and sets saveState=conflict on Save As conflict', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('local edits')
+    emitUserEdit()
+    mockedSaveAsDocument.mockResolvedValue({ kind: 'conflict' })
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'conflict',
+    })
+
+    expect(mockedCommitSaveAs).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'conflict',
+      transitionState: 'idle',
+    })
+  })
+
+  it.each([
+    [
+      'already-open',
+      { kind: 'already-open', window: 'editor-2', displayPath: 'taken.md' } as const,
+      { kind: 'already-open', window: 'editor-2', displayPath: 'taken.md' },
+    ],
+    [
+      'busy',
+      { kind: 'busy', displayPath: 'busy.md' } as const,
+      { kind: 'busy', displayPath: 'busy.md' },
+    ],
+  ] as const)(
+    'returns %s without changing identity or dirty state',
+    async (_label, result, expected) => {
+      const { controller, port, setMarkdown, emitUserEdit } =
+        makeActiveController('old content')
+      setMarkdown('edited')
+      emitUserEdit()
+      mockedSaveAsDocument.mockResolvedValue(result)
+
+      await expect(controller.saveAsDocument()).resolves.toEqual(expected)
+
+      expect(port.replaceMarkdown).not.toHaveBeenCalled()
+      expect(mockedCommitSaveAs).not.toHaveBeenCalled()
+      expect(controller.getState()).toMatchObject({
+        sessionId: 'session-1',
+        displayPath: '/tmp/old.md',
+        dirty: true,
+        editRevision: 1,
+        transitionState: 'idle',
+      })
+    },
+  )
+
+  it('commits a Written Save As and applies the new identity', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'new.md',
+    })
+    mockedCommitSaveAs.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-2',
+      displayPath: 'new.md',
+    })
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'completed',
+    })
+
+    expect(mockedCommitSaveAs).toHaveBeenCalledWith('op-1')
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-2',
+      displayPath: 'new.md',
+      dirty: false,
+      editRevision: 0,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps old identity and editor content when commit resolves already-open', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'new.md',
+    })
+    mockedCommitSaveAs.mockResolvedValue({
+      kind: 'already-open',
+      window: 'editor-2',
+      displayPath: 'new.md',
+    })
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'already-open',
+      window: 'editor-2',
+      displayPath: 'new.md',
+    })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedAbortSaveAs).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('keeps old identity and editor content when commit returns superseded', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'new.md',
+    })
+    mockedCommitSaveAs.mockRejectedValueOnce({ kind: 'superseded' })
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'superseded',
+    })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedAbortSaveAs).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('returns superseded from saveAsDocument while preserving identity and content', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('edited')
+    emitUserEdit()
+    mockedSaveAsDocument.mockRejectedValueOnce({ kind: 'superseded' })
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'superseded',
+    })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('keeps dirty and identity on saveAsDocument read-failed', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('edits')
+    emitUserEdit()
+    mockedSaveAsDocument.mockRejectedValueOnce({
+      kind: 'read-failed',
+      message: 'file gone',
+    })
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'read-failed',
+      message: 'file gone',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('keeps dirty and sets saveState=error on saveAsDocument write-failed', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('edits')
+    emitUserEdit()
+    mockedSaveAsDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'error',
+      transitionState: 'idle',
+    })
+  })
+
+  it.each([
+    [
+      'recovery-error',
+      { kind: 'recovery-error', message: 'poisoned lock' } as const,
+    ],
+    ['unknown transport rejection', new Error('transport failed')],
+  ])('fails closed on %s from saveAsDocument', async (_label, rejection) => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('edits')
+    emitUserEdit()
+    mockedSaveAsDocument.mockRejectedValueOnce(rejection)
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+
+    // Fail-closed: a later public Save As returns recovery-error without
+    // another editor read or Rust call.
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+    expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed on commit recovery-error or unknown rejection without touching identity or editor', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'new.md',
+    })
+    mockedCommitSaveAs.mockRejectedValueOnce(
+      { kind: 'recovery-error', message: 'poisoned lock' } as SaveAsCommitError,
+    )
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedAbortSaveAs).not.toHaveBeenCalled()
+  })
+
+  it('fails closed on unknown commit rejection without touching identity or editor', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'new.md',
+    })
+    mockedCommitSaveAs.mockRejectedValueOnce(new Error('transport failed'))
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedAbortSaveAs).not.toHaveBeenCalled()
+  })
+
+  it('never issues abortSaveAs across the written -> commit lifecycle', async () => {
+    const { controller } = makeActiveController('old content')
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'new.md',
+    })
+    mockedCommitSaveAs.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-2',
+      displayPath: 'new.md',
+    })
+
+    await controller.saveAsDocument()
+
+    // The written target is never aborted/deleted by the renderer: there is no
+    // renderer-side failure point between written and commit, so no abort is
+    // ever issued for insurance.
+    expect(mockedAbortSaveAs).not.toHaveBeenCalled()
+  })
+
+  it('returns editor-unavailable without calling Rust when getMarkdown fails', async () => {
+    const { controller, setReadFailure } = makeActiveController('old content')
+    setReadFailure(true)
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'editor-unavailable',
+    })
+
+    expect(mockedSaveAsDocument).not.toHaveBeenCalled()
+    expect(mockedCommitSaveAs).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('returns editor-unavailable without calling Rust when no port is bound', async () => {
+    const controller = new DocumentLifecycleController()
+    controller.applyCommittedFileIdentity('session-1', '/tmp/old.md')
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'editor-unavailable',
+    })
+
+    expect(mockedSaveAsDocument).not.toHaveBeenCalled()
+    expect(mockedCommitSaveAs).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('returns recovery-error from a queued Save As before touching editor or Rust', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const clear = deferred<{ kind: 'cleared' }>()
+    mockedClearActive.mockReturnValueOnce(clear.promise)
+
+    const firstPromise = controller.newDocument()
+    await flush()
+    const secondPromise = controller.saveAsDocument()
+    await flush()
+    expect(mockedSaveAsDocument).not.toHaveBeenCalled()
+
+    clear.reject({ kind: 'recovery-error', message: 'poisoned lock' })
+    await expect(firstPromise).resolves.toEqual({ kind: 'recovery-error' })
+    await expect(secondPromise).resolves.toEqual({ kind: 'recovery-error' })
+
+    expect(mockedSaveAsDocument).not.toHaveBeenCalled()
+    expect(mockedCommitSaveAs).not.toHaveBeenCalled()
+    expect(mockedAbortSaveAs).not.toHaveBeenCalled()
+    expect(port.getMarkdown).toHaveBeenCalledTimes(1)
+    expect(port.setEditable).toHaveBeenCalledTimes(2)
+    expect(port.setEditable).toHaveBeenNthCalledWith(1, false)
+    expect(port.setEditable).toHaveBeenNthCalledWith(2, false)
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('stops Save As when a drained Save enters recovery-error', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('dirty')
+    setMarkdown('save failure')
+    emitUserEdit()
+
+    const save = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(save.promise)
+
+    const savePromise = controller.save()
+    await flush()
+
+    const saveAsPromise = controller.saveAsDocument()
+    await flush()
+
+    save.reject({ kind: 'recovery-error', message: 'cannot reconcile' })
+    await expect(savePromise).resolves.toEqual({ kind: 'recovery-error' })
+    await expect(saveAsPromise).resolves.toEqual({ kind: 'recovery-error' })
+
+    expect(mockedSaveAsDocument).not.toHaveBeenCalled()
+    expect(mockedCommitSaveAs).not.toHaveBeenCalled()
+    expect(mockedAbortSaveAs).not.toHaveBeenCalled()
+    expect(port.getMarkdown).toHaveBeenCalledTimes(1)
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('never stores Markdown in controller state after Save As', async () => {
+    const { controller } = makeActiveController('content stays in the editor')
+    mockedSaveAsDocument.mockResolvedValue({ kind: 'canceled' })
+
+    await controller.saveAsDocument()
 
     expect(controller.getState()).not.toHaveProperty('markdown')
     expect(controller.getState()).not.toHaveProperty('previousMarkdown')

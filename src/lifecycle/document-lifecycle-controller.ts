@@ -5,6 +5,10 @@ import type {
   CommitOpenError,
   OpenDocumentError,
   OpenDocumentResult,
+  SaveAsCommitError,
+  SaveAsCommitResult,
+  SaveAsDocumentError,
+  SaveAsDocumentResult,
   SaveDocumentError,
   SaveDocumentResult,
 } from '@/platform'
@@ -83,6 +87,30 @@ export type OpenDocumentOutcome =
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
 
+/**
+ * Renderer-owned Save As outcome for R4E3C.
+ *
+ * `needs-dirty-guard` is retained only as the shared identity wrapper's
+ * hand-off capability: explicit Save As is itself a preservation action and
+ * never returns it. `saved-current` is kept as the wrapper's typed surface
+ * for the future dirty-guard private Save As core; the explicit flow folds
+ * it into `completed` (the selected target was the current canonical file,
+ * which is a successful Save As, not an identity switch).
+ */
+export type SaveAsDocumentOutcome =
+  | { kind: 'completed' }
+  | { kind: 'needs-dirty-guard' }
+  | { kind: 'canceled' }
+  | { kind: 'saved-current' }
+  | { kind: 'conflict' }
+  | { kind: 'already-open'; window: string; displayPath: string }
+  | { kind: 'busy'; displayPath: string }
+  | { kind: 'superseded' }
+  | { kind: 'read-failed'; message: string }
+  | { kind: 'write-failed'; message: string }
+  | { kind: 'editor-unavailable' }
+  | { kind: 'recovery-error' }
+
 type IdentityGateOutcome =
   | { kind: 'needs-dirty-guard' }
   | { kind: 'editor-unavailable' }
@@ -109,6 +137,8 @@ const INITIAL_STATE: DocumentLifecycleState = {
  * R4E2 adds the single Normal Save write lane and state-only identity seam.
  * R4E3A adds the serialized identity lane and the first identity operation:
  * New. R4E3B adds Open orchestration behind the same minimal identity wrapper.
+ * R4E3C adds Save As orchestration behind that same wrapper, skipping the
+ * dirty-guard hand-off because explicit Save As is a preservation action.
  */
 export class DocumentLifecycleController {
   private state: DocumentLifecycleState = { ...INITIAL_STATE }
@@ -195,6 +225,23 @@ export class DocumentLifecycleController {
   }
 
   /**
+   * Public Save As entry.
+   *
+   * Save As is an identity transition (unless Rust routes it back to the
+   * current canonical file), so it uses the same identity lane as New/Open.
+   * Unlike New/Open it never needs a dirty-guard hand-off: Save As is itself
+   * the preservation action and always preserves the current editor content.
+   * The renderer passes ONLY logical Markdown; the native dialog and the
+   * writable target stay inside `platform.documents`.
+   */
+  saveAsDocument(): Promise<SaveAsDocumentOutcome> {
+    if (this.recoveryError) {
+      return Promise.resolve({ kind: 'recovery-error' })
+    }
+    return this.enqueueIdentity(() => this.runSaveAsIdentity())
+  }
+
+  /**
    * Bind this controller to the current window's `DocumentPort`.
    *
    * Registration only observes real user edits. It does not focus the editor,
@@ -252,15 +299,17 @@ export class DocumentLifecycleController {
   }
 
   /**
-   * Minimal shared identity wrapper used by both New and Open.
+   * Minimal shared identity wrapper used by New, Open and Save As.
    *
    * It owns only the common admission/cleanup sequence. Each operation's
    * file/editor core is supplied as a callback. `previousMarkdown` is captured
    * after the dirty-guard hand-off and is local to this operation; it is never
-   * copied into controller state.
+   * copied into controller state. New/Open run the dirty-guard hand-off;
+   * Save As skips it because it never discards content.
    */
   private async runIdentityOperation<T extends { kind: string }>(
-    transitionState: 'new' | 'opening',
+    transitionState: 'new' | 'opening' | 'save-as',
+    guardDirty: boolean,
     core: (context: IdentityOperationContext) => Promise<T>,
   ): Promise<T | IdentityGateOutcome> {
     if (this.recoveryError) {
@@ -289,7 +338,7 @@ export class DocumentLifecycleController {
         return { kind: 'recovery-error' }
       }
 
-      if (this.state.dirty) {
+      if (guardDirty && this.state.dirty) {
         return { kind: 'needs-dirty-guard' }
       }
 
@@ -329,8 +378,10 @@ export class DocumentLifecycleController {
   }
 
   private runNewIdentity(): Promise<NewDocumentOutcome> {
-    return this.runIdentityOperation<NewDocumentOutcome>('new', (context) =>
-      this.runNewCore(context.port, context.previousMarkdown),
+    return this.runIdentityOperation<NewDocumentOutcome>(
+      'new',
+      true,
+      (context) => this.runNewCore(context.port, context.previousMarkdown),
     )
   }
 
@@ -355,8 +406,10 @@ export class DocumentLifecycleController {
   }
 
   private runOpenIdentity(): Promise<OpenDocumentOutcome> {
-    return this.runIdentityOperation<OpenDocumentOutcome>('opening', (context) =>
-      this.runOpenCore(context.port, context.previousMarkdown),
+    return this.runIdentityOperation<OpenDocumentOutcome>(
+      'opening',
+      true,
+      (context) => this.runOpenCore(context.port, context.previousMarkdown),
     )
   }
 
@@ -466,6 +519,159 @@ export class DocumentLifecycleController {
 
     if (rollbackOk) {
       return outcome
+    }
+
+    this.enterRecoveryError()
+    return { kind: 'recovery-error' }
+  }
+
+  private runSaveAsIdentity(): Promise<SaveAsDocumentOutcome> {
+    return this.runIdentityOperation<SaveAsDocumentOutcome>(
+      'save-as',
+      false,
+      (context) => this.runSaveAsCore(context.previousMarkdown),
+    )
+  }
+
+  /**
+   * Save As core, run inside the identity wrapper after the editor is
+   * readonly, the write lane is drained and recovery was re-checked.
+   *
+   * The Markdown read comes from the wrapper and stays a local variable: it
+   * is never copied into controller state. The native dialog and the writable
+   * target are entirely Rust-side; the renderer sends only the logical
+   * Markdown and later commits with the Rust-issued `opId`.
+   */
+  private async runSaveAsCore(
+    markdown: string,
+  ): Promise<SaveAsDocumentOutcome> {
+    // Capture the current identity/revision up front for the saved-current
+    // stale guard. The readonly admission makes concurrent edits impossible,
+    // but a stale result must never mutate a newer renderer descriptor.
+    const capture = {
+      sessionId: this.state.sessionId,
+      revision: this.state.editRevision,
+    }
+
+    let result: SaveAsDocumentResult
+    try {
+      result = await platform.documents.saveAsDocument(markdown)
+    } catch (error) {
+      return this.handleSaveAsDocumentError(error, capture)
+    }
+
+    switch (result.kind) {
+      case 'canceled':
+        return { kind: 'canceled' }
+      case 'already-open':
+        return {
+          kind: 'already-open',
+          window: result.window,
+          displayPath: result.displayPath,
+        }
+      case 'busy':
+        return { kind: 'busy', displayPath: result.displayPath }
+      case 'conflict':
+        if (this.state.sessionId === capture.sessionId) {
+          this.patchState({ saveState: 'conflict' })
+        }
+        return { kind: 'conflict' }
+      case 'saved-current':
+        return this.handleSaveAsSavedCurrent(capture)
+      case 'written':
+        return this.runSaveAsCommit(result)
+    }
+  }
+
+  /**
+   * `saved-current` means Rust ran the Normal Save core against the active
+   * canonical file. Save As never force-overwrites and never re-enters the
+   * public Save lane: this is a completed Save As with the identity unchanged.
+   */
+  private handleSaveAsSavedCurrent(capture: {
+    sessionId: string | null
+    revision: number
+  }): SaveAsDocumentOutcome {
+    if (this.state.sessionId === capture.sessionId) {
+      this.patchState({
+        saveState: 'idle',
+        dirty:
+          this.state.editRevision === capture.revision
+            ? false
+            : this.state.dirty,
+      })
+    }
+    return { kind: 'completed' }
+  }
+
+  /**
+   * Commit a Written Save As. On success the Rust-issued session/display
+   * identity is applied; the editor content is not replaced because it is
+   * exactly what was saved. `already-open` and `superseded` keep the old
+   * identity, keep the current editor content, and never delete or abort the
+   * already-written target.
+   */
+  private async runSaveAsCommit(
+    written: Extract<SaveAsDocumentResult, { kind: 'written' }>,
+  ): Promise<SaveAsDocumentOutcome> {
+    let committed: SaveAsCommitResult
+    try {
+      committed = await platform.documents.commitSaveAs(written.opId)
+    } catch (error) {
+      return this.handleSaveAsCommitError(error)
+    }
+
+    if (committed.kind === 'committed') {
+      this.applyCommittedFileIdentity(
+        committed.sessionId,
+        committed.displayPath,
+      )
+      return { kind: 'completed' }
+    }
+
+    return {
+      kind: 'already-open',
+      window: committed.window,
+      displayPath: committed.displayPath,
+    }
+  }
+
+  private handleSaveAsDocumentError(
+    error: unknown,
+    capture: { sessionId: string | null },
+  ): SaveAsDocumentOutcome {
+    if (isSaveAsDocumentError(error)) {
+      if (error.kind === 'recovery-error') {
+        this.enterRecoveryError()
+        return { kind: 'recovery-error' }
+      }
+      if (error.kind === 'superseded') {
+        return { kind: 'superseded' }
+      }
+      if (error.kind === 'read-failed') {
+        return { kind: 'read-failed', message: error.message }
+      }
+
+      if (this.state.sessionId === capture.sessionId) {
+        this.patchState({ saveState: 'error' })
+      }
+      return { kind: 'write-failed', message: error.message }
+    }
+
+    this.enterRecoveryError()
+    return { kind: 'recovery-error' }
+  }
+
+  private handleSaveAsCommitError(error: unknown): SaveAsDocumentOutcome {
+    if (isSaveAsCommitError(error)) {
+      if (error.kind === 'recovery-error') {
+        this.enterRecoveryError()
+        return { kind: 'recovery-error' }
+      }
+
+      // superseded: old identity and editor content stay; the written target
+      // remains a valid saved copy and no abort is issued.
+      return { kind: 'superseded' }
     }
 
     this.enterRecoveryError()
@@ -678,5 +884,26 @@ function isAbortOpenError(error: unknown): error is AbortOpenError {
     'kind' in error &&
     (error.kind === 'superseded' ||
       error.kind === 'recovery-error')
+  )
+}
+
+function isSaveAsDocumentError(error: unknown): error is SaveAsDocumentError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    (error.kind === 'superseded' ||
+      error.kind === 'read-failed' ||
+      error.kind === 'write-failed' ||
+      error.kind === 'recovery-error')
+  )
+}
+
+function isSaveAsCommitError(error: unknown): error is SaveAsCommitError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    (error.kind === 'superseded' || error.kind === 'recovery-error')
   )
 }
