@@ -1,21 +1,34 @@
 // R1 Tauri commands: multi-window creation + caller identity. R4B adds the
 // Normal Save command (`save_document`) on top of the approved save core.
+// R4C adds the Open + New identity commands (`open_document`, `commit_open`,
+// `abort_open`, `clear_active`) on top of `open.rs` / `new.rs`.
 //
 // ARCHITECTURE.md §4 / §8: privileged commands derive the caller from the
 // Tauri `WebviewWindow` context. `identity` takes no window id/label argument -
 // it returns the label of the `WebviewWindow` that invoked it, which is the
 // only proof of caller identity the renderer can never forge. `new_window`
-// is an async Tauri command that allocates a fresh editor label from `AppState`
-// and builds a new Alizarin `WebviewWindow` from the configured `main` window
-// config (ARCHITECTURE.md §12). `save_document` derives its caller the same
-// way and never accepts a renderer-supplied label/path/baseline
-// (FILE_SAFETY.md §9).
+// is an async Tauri command that allocates a fresh editor label from
+// `AppState`, builds a new Alizarin `WebviewWindow` from the configured `main`
+// window config (ARCHITECTURE.md §12) and registers the label as a document
+// window. `save_document` derives its caller the same way and never accepts a
+// renderer-supplied label/path/baseline (FILE_SAFETY.md §9). The Open/New
+// commands derive caller identity from the invoking `WebviewWindow` too; the
+// native Open dialog runs here on the privileged side and the renderer never
+// supplies a path (DOCUMENT_LIFECYCLE.md §8, §10).
+
+use std::path::PathBuf;
 
 use serde::Serialize;
 use tauri::{AppHandle, State, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, FilePath};
 use uuid::Uuid;
 
 use crate::error::{CommandError, CommandResult};
+use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
+use crate::open::{
+    abort_open_core, commit_open_core, open_flow, AbortOpenResult, OpenCommitResult,
+    OpenDocumentError, OpenDocumentResult,
+};
 use crate::save::{save_document_core, SaveDocumentError, SaveDocumentResult};
 use crate::state::AppState;
 
@@ -43,7 +56,23 @@ pub async fn new_window(
     state: State<'_, AppState>,
 ) -> CommandResult<NewWindowResult> {
     let label = state.next_editor_label();
-    build_editor_window(&app, &label)?;
+    let window = build_editor_window(&app, &label)?;
+    state
+        .lock_documents()
+        .map_err(|_| {
+            CommandError::window_create(
+                "Documents lock is poisoned while registering a new editor window",
+            )
+        })?
+        .register_window(label.clone())
+        .map_err(|err| {
+            // A window must never live unregistered: without a WindowState no
+            // identity command can validate it. Destroy it best-effort.
+            let _ = window.destroy();
+            CommandError::window_create(format!(
+                "failed to register editor window {label}: {err:?}"
+            ))
+        })?;
     Ok(NewWindowResult { label })
 }
 
@@ -56,6 +85,57 @@ pub fn identity(window: WebviewWindow) -> WindowIdentity {
     WindowIdentity {
         label: window.label().to_owned(),
     }
+}
+
+/// Open a Markdown file through the native Open dialog and prepare the
+/// two-phase identity transition.
+///
+/// The dialog runs on the privileged Rust side; the renderer never supplies a
+/// path (DOCUMENT_LIFECYCLE.md §8). Cancel returns `canceled` without any
+/// state change; already-owned targets return `already-open` with the owner
+/// window; conflicting pending reservations return `busy`; otherwise the
+/// result carries `opId` + prepared Markdown + `displayPath` for the renderer
+/// to replace editor content and then commit.
+#[tauri::command]
+pub async fn open_document(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<OpenDocumentResult, OpenDocumentError> {
+    let picked = pick_open_target(&app).await?;
+    open_flow(&state, window.label(), picked)
+}
+
+/// Commit a Prepared Open: attach the new `FileSession`, move path ownership,
+/// increment the epoch and remove the pending op.
+#[tauri::command]
+pub fn commit_open(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    op_id: Uuid,
+) -> Result<OpenCommitResult, OpenDocumentError> {
+    commit_open_core(&state, window.label(), op_id)
+}
+
+/// Abort the caller's own pending Open op. Idempotent.
+#[tauri::command]
+pub fn abort_open(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    op_id: Uuid,
+) -> Result<AbortOpenResult, OpenDocumentError> {
+    abort_open_core(&state, window.label(), op_id)
+}
+
+/// New: clear the caller's active identity (session + path owner), making the
+/// window Untitled and advancing its epoch. The renderer replaces the editor
+/// content before/after this core; Rust never receives or stores Markdown.
+#[tauri::command]
+pub fn clear_active(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<ClearActiveResult, ClearActiveError> {
+    clear_active_core(&state, window.label())
 }
 
 /// Normal Save for the caller's active document.
@@ -75,6 +155,27 @@ pub async fn save_document(
     markdown: String,
 ) -> Result<SaveDocumentResult, SaveDocumentError> {
     save_document_core(&state, window.label(), session_id, &markdown)
+}
+
+/// Resolve the native Open dialog to a filesystem path.
+///
+/// `None` means the user canceled. Only file paths are accepted; a URL result
+/// (possible on some platforms for scoped/storage flows) is a typed read
+/// failure - Alizarin opens regular files only.
+async fn pick_open_target(app: &AppHandle) -> Result<Option<PathBuf>, OpenDocumentError> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Open Markdown")
+        .add_filter("Markdown", &["md", "markdown"])
+        .blocking_pick_file();
+    match picked {
+        Some(FilePath::Path(path)) => Ok(Some(path)),
+        Some(FilePath::Url(url)) => Err(OpenDocumentError::read_failed_message(format!(
+            "native Open dialog returned a non-file result: {url}"
+        ))),
+        None => Ok(None),
+    }
 }
 
 /// Build an editor `WebviewWindow` from the configured `main` window.

@@ -1,0 +1,88 @@
+import { invoke } from '@tauri-apps/api/core'
+
+/**
+ * Typed wrappers for the R4C Open identity commands
+ * (`src-tauri/src/commands.rs`, core in `src-tauri/src/open.rs`).
+ *
+ * The native Open dialog runs entirely on the Rust side; these wrappers
+ * cannot and do not pass a path (DOCUMENT_LIFECYCLE.md §8). `openDocument()`
+ * resolves to `prepared` (with the Rust-issued `opId`, prepared Markdown and
+ * a display-only file name), `already-open` (with the owner window label the
+ * renderer can focus), `busy`, or `canceled`. `commitOpen(opId)` finishes the
+ * identity transition and returns the new Rust-issued `sessionId`;
+ * `abortOpen(opId)` drops the caller's own reservation and is idempotent.
+ *
+ * No writable path or baseline is ever exposed to the renderer
+ * (ARCHITECTURE.md §4, FILE_SAFETY.md §9).
+ */
+
+/** Typed outcome of `openDocument()`. */
+export type OpenDocumentResult =
+  | {
+      kind: 'prepared'
+      opId: string
+      markdown: string
+      displayPath: string
+    }
+  | {
+      kind: 'already-open'
+      window: string
+      displayPath: string
+    }
+  | {
+      kind: 'busy'
+      displayPath: string
+    }
+  | { kind: 'canceled' }
+
+/** Stable semantic Open errors, mirroring the Rust `OpenDocumentError`. */
+export type OpenDocumentError =
+  | { kind: 'read-failed'; message: string }
+  | { kind: 'recovery-error'; message: string }
+
+/** Typed outcome of `commitOpen()`. */
+export type CommitOpenResult = {
+  kind: 'committed'
+  sessionId: string
+  displayPath: string
+}
+
+/** Stable semantic commit errors. */
+export type CommitOpenError =
+  | { kind: 'superseded'; opId: string }
+  | { kind: 'foreign-op'; opId: string; window: string }
+  | { kind: 'already-open'; window: string; displayPath: string }
+  | { kind: 'recovery-error'; message: string }
+
+/** Typed outcome of `abortOpen()`; always `aborted`, even when idempotent. */
+export type AbortOpenResult = { kind: 'aborted' }
+
+/** Stable semantic abort errors. */
+export type AbortOpenError =
+  | { kind: 'foreign-op'; opId: string; window: string }
+  | { kind: 'recovery-error'; message: string }
+
+/**
+ * Open a Markdown file through the native dialog and prepare the identity
+ * transition. Takes no arguments: the path is resolved on the privileged
+ * side, so a canceled dialog changes nothing.
+ */
+export function openDocument(): Promise<OpenDocumentResult> {
+  return invoke<OpenDocumentResult>('open_document')
+}
+
+/**
+ * Commit a Prepared Open for `opId`, attaching the new session and advancing
+ * the window epoch.
+ */
+export function commitOpen(opId: string): Promise<CommitOpenResult> {
+  return invoke<CommitOpenResult>('commit_open', { opId })
+}
+
+/**
+ * Abort the caller's own pending Open op. Idempotent; a foreign op is
+ * rejected and never removed.
+ */
+export function abortOpen(opId: string): Promise<AbortOpenResult> {
+  return invoke<AbortOpenResult>('abort_open', { opId })
+}

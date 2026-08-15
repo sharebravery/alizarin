@@ -163,6 +163,13 @@ impl Documents {
         self.pending_ops.get_mut(id)
     }
 
+    /// Any pending op that reserves `path` as its final target. Used by the
+    /// Open/Save As owner/pending validation to reject duplicate final-target
+    /// reservations with `busy` (DOCUMENT_LIFECYCLE.md §7).
+    pub fn pending_op_targeting(&self, path: &Path) -> Option<&PendingDocumentOp> {
+        self.pending_ops.values().find(|op| op.target_path == path)
+    }
+
     /// All pending ops belonging to one window. Other windows' ops are never
     /// returned.
     pub fn pending_ops_for_window<'a>(
@@ -641,6 +648,44 @@ mod tests {
             docs.validate_op_advance(op_id, &ghost, DocumentOpKind::Open, DocumentOpPhase::Reserved),
             Err(DocumentsError::WindowNotFound { window: ghost })
         );
+    }
+
+    #[test]
+    fn pending_op_targeting_finds_only_the_matching_final_target() {
+        let (mut docs, w1, w2) = two_windows();
+        let a = path("a.md");
+        let b = path("b.md");
+
+        let op_a = op(
+            Uuid::new_v4(),
+            &w1,
+            0,
+            &a,
+            DocumentOpKind::Open,
+            DocumentOpPhase::Prepared,
+        );
+        let op_b = op(
+            Uuid::new_v4(),
+            &w2,
+            0,
+            &b,
+            DocumentOpKind::Open,
+            DocumentOpPhase::Reserved,
+        );
+        docs.insert_pending_op(op_a.clone()).unwrap();
+        docs.insert_pending_op(op_b.clone()).unwrap();
+
+        assert_eq!(docs.pending_op_targeting(&a).unwrap().id, op_a.id);
+        assert_eq!(docs.pending_op_targeting(&b).unwrap().id, op_b.id);
+        assert!(
+            docs.pending_op_targeting(&path("c.md")).is_none(),
+            "an unreserved final target has no pending conflict"
+        );
+
+        // After removal the target is free again.
+        docs.remove_pending_op(op_a.id).unwrap();
+        assert!(docs.pending_op_targeting(&a).is_none());
+        assert_eq!(docs.pending_op_targeting(&b).unwrap().id, op_b.id);
     }
 
     #[test]

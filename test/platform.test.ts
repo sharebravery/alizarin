@@ -15,6 +15,10 @@ import {
   newWindow,
   identity,
   saveDocument,
+  openDocument,
+  commitOpen,
+  abortOpen,
+  clearActive,
   toCommandError,
 } from '../src/platform'
 
@@ -163,5 +167,199 @@ describe('platform.documents saveDocument boundary (R4B)', () => {
     // The public API is exactly (sessionId, markdown); a renderer cannot
     // supply a path or baseline through it (FILE_SAFETY.md §9).
     expect(saveDocument.length).toBe(2)
+  })
+})
+
+describe('platform.documents Open identity boundary (R4C)', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset()
+    mockedInvoke.mockImplementation(() => Promise.resolve({ kind: 'canceled' }))
+  })
+
+  it('exposes typed openDocument/commitOpen/abortOpen entries', () => {
+    expect(typeof platform.documents.openDocument).toBe('function')
+    expect(typeof platform.documents.commitOpen).toBe('function')
+    expect(typeof platform.documents.abortOpen).toBe('function')
+    expect(platform.documents.openDocument).toBe(openDocument)
+    expect(platform.documents.commitOpen).toBe(commitOpen)
+    expect(platform.documents.abortOpen).toBe(abortOpen)
+  })
+
+  it('openDocument invokes open_document with no renderer path or args', async () => {
+    mockedInvoke.mockResolvedValueOnce({ kind: 'canceled' })
+    const result = await platform.documents.openDocument()
+    expect(mockedInvoke).toHaveBeenCalledWith('open_document')
+    expect(result).toEqual({ kind: 'canceled' })
+  })
+
+  it('openDocument resolves typed prepared/already-open/busy results', async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: '11111111-1111-4111-8111-111111111111',
+      markdown: '# hello\n',
+      displayPath: 'hello.md',
+    })
+    await expect(platform.documents.openDocument()).resolves.toEqual({
+      kind: 'prepared',
+      opId: '11111111-1111-4111-8111-111111111111',
+      markdown: '# hello\n',
+      displayPath: 'hello.md',
+    })
+
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'already-open',
+      window: 'editor-1',
+      displayPath: 'hello.md',
+    })
+    await expect(platform.documents.openDocument()).resolves.toEqual({
+      kind: 'already-open',
+      window: 'editor-1',
+      displayPath: 'hello.md',
+    })
+
+    mockedInvoke.mockResolvedValueOnce({ kind: 'busy', displayPath: 'hello.md' })
+    await expect(platform.documents.openDocument()).resolves.toEqual({
+      kind: 'busy',
+      displayPath: 'hello.md',
+    })
+  })
+
+  it('openDocument rejects with read-failed / recovery-error', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'boom' })
+    await expect(platform.documents.openDocument()).rejects.toEqual({
+      kind: 'read-failed',
+      message: 'boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
+    await expect(platform.documents.openDocument()).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'boom',
+    })
+  })
+
+  it('commitOpen invokes commit_open with exactly opId', async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: '22222222-2222-4222-8222-222222222222',
+      displayPath: 'hello.md',
+    })
+    const result = await platform.documents.commitOpen(
+      '11111111-1111-4111-8111-111111111111',
+    )
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('commit_open')
+    expect(Object.keys(args).sort()).toEqual(['opId'])
+    expect(args.opId).toBe('11111111-1111-4111-8111-111111111111')
+    expect(result).toEqual({
+      kind: 'committed',
+      sessionId: '22222222-2222-4222-8222-222222222222',
+      displayPath: 'hello.md',
+    })
+  })
+
+  it('commitOpen rejects with the stable semantic error kinds', async () => {
+    mockedInvoke.mockRejectedValueOnce({
+      kind: 'superseded',
+      opId: '11111111-1111-4111-8111-111111111111',
+    })
+    await expect(
+      platform.documents.commitOpen('11111111-1111-4111-8111-111111111111'),
+    ).rejects.toEqual({
+      kind: 'superseded',
+      opId: '11111111-1111-4111-8111-111111111111',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({
+      kind: 'foreign-op',
+      opId: '11111111-1111-4111-8111-111111111111',
+      window: 'editor-2',
+    })
+    await expect(
+      platform.documents.commitOpen('11111111-1111-4111-8111-111111111111'),
+    ).rejects.toEqual({
+      kind: 'foreign-op',
+      opId: '11111111-1111-4111-8111-111111111111',
+      window: 'editor-2',
+    })
+  })
+
+  it('abortOpen invokes abort_open with exactly opId', async () => {
+    mockedInvoke.mockResolvedValueOnce({ kind: 'aborted' })
+    const result = await platform.documents.abortOpen(
+      '11111111-1111-4111-8111-111111111111',
+    )
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('abort_open')
+    expect(Object.keys(args).sort()).toEqual(['opId'])
+    expect(result).toEqual({ kind: 'aborted' })
+  })
+
+  it('abortOpen rejects foreign-op / recovery-error without removing', async () => {
+    mockedInvoke.mockRejectedValueOnce({
+      kind: 'foreign-op',
+      opId: '11111111-1111-4111-8111-111111111111',
+      window: 'editor-2',
+    })
+    await expect(
+      platform.documents.abortOpen('11111111-1111-4111-8111-111111111111'),
+    ).rejects.toEqual({
+      kind: 'foreign-op',
+      opId: '11111111-1111-4111-8111-111111111111',
+      window: 'editor-2',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
+    await expect(
+      platform.documents.abortOpen('11111111-1111-4111-8111-111111111111'),
+    ).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'boom',
+    })
+  })
+
+  it('exposes no path parameter on any Open wrapper', () => {
+    // The renderer can never supply a path: the native dialog is Rust-side
+    // and the two-phase continuation only passes the Rust-issued opId.
+    expect(openDocument.length).toBe(0)
+    expect(commitOpen.length).toBe(1)
+    expect(abortOpen.length).toBe(1)
+  })
+})
+
+describe('platform.documents New identity boundary (R4C)', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset()
+    mockedInvoke.mockImplementation(() => Promise.resolve({ kind: 'cleared' }))
+  })
+
+  it('exposes a typed clearActive entry on platform.documents', () => {
+    expect(typeof platform.documents.clearActive).toBe('function')
+    expect(platform.documents.clearActive).toBe(clearActive)
+  })
+
+  it('clearActive invokes clear_active with no args and no Markdown', async () => {
+    const result = await platform.documents.clearActive()
+    expect(mockedInvoke).toHaveBeenCalledWith('clear_active')
+    expect(result).toEqual({ kind: 'cleared' })
+    expect(clearActive.length).toBe(0)
+  })
+
+  it('clearActive rejects with recovery-error', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
+    await expect(platform.documents.clearActive()).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'boom',
+    })
   })
 })
