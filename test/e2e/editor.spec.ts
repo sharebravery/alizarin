@@ -45,18 +45,27 @@ async function getMarkdown(label = 'main'): Promise<string> {
       (window as unknown as {
         __alizarinEditor?: {
           getDocumentPort: () => {
-            getMarkdown: () => { ok: boolean; markdown?: string } | string | null
+            getMarkdown: () =>
+              | { ok: true; markdown: string }
+              | { ok: false; message: string }
+              | null
           } | null
         }
-      }).__alizarinEditor?.getDocumentPort()?.getMarkdown() ?? '',
+      }).__alizarinEditor?.getDocumentPort()?.getMarkdown() ?? null,
     withExecuteOptions({ windowLabel: label }),
   )
-  // R3.5B: the port returns an explicit result ({ ok, markdown }) - unwrap it
-  // for the assertions below; unavailable reads become ''.
-  if (result && typeof result === 'object' && 'markdown' in result) {
-    return result.markdown ?? ''
+  // R3.5B: the port returns an explicit EditorReadResult. An unavailable or
+  // failed read must fail the test loudly - it must never masquerade as an
+  // empty document.
+  if (result && typeof result === 'object' && 'ok' in result) {
+    if (result.ok === true && typeof result.markdown === 'string') {
+      return result.markdown
+    }
+    throw new Error(`editor read failed: ${JSON.stringify(result)}`)
   }
-  return ''
+  throw new Error(
+    `editor unavailable: expected { ok: true, markdown }, got ${JSON.stringify(result)}`,
+  )
 }
 
 /** Programmatic replacement through DocumentPort (no switch needed). */
