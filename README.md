@@ -8,6 +8,8 @@ Local-first, Markdown-first desktop editor for quiet daily writing.
 
 - Tauri 2 + Rust
 - React + TypeScript + Vite
+- Tailwind CSS + Alizarin semantic design tokens
+- shadcn/ui primitives added on demand for ordinary application UI
 - Milkdown Kit / ProseMirror WYSIWYG editor
 - CodeMirror 6 planned for Source Mode
 
@@ -19,9 +21,11 @@ Local-first, Markdown-first desktop editor for quiet daily writing.
 
 ## Current phase
 
-R4 — Document lifecycle + FileSession is complete: Save/Open/Save As/New, dirty guard, guarded close, fail-closed recovery, the document command menu + keyboard shortcuts, and the minimal titlebar status.
+R4 — Document lifecycle + FileSession is complete.
 
-Next phase: R5 — Markdown fidelity + conflict hardening.
+R5A/R5B Markdown fidelity work is complete: the production round-trip corpus is characterized, YAML frontmatter is preserved, inline attribute-less `<br>` is normalized safely, and no requested fixture remains LOSSY.
+
+Current R5 work continues with external-change conflict hardening and the agreed Windows/macOS compatibility acceptance before moving to R6 folder/sidebar work.
 
 Do not start implementation from this README alone. Read, in order:
 
