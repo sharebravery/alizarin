@@ -50,6 +50,10 @@ use crate::open::{
     abort_open_core, commit_open_core, open_flow, AbortOpenResult, OpenCommitResult,
     OpenDocumentError, OpenDocumentResult,
 };
+use crate::recovery::{
+    checkpoint_recovery_flow, clear_recovery_flow, CheckpointRecoveryResult, ClearRecoveryResult,
+    RecoveryError,
+};
 use crate::save::{save_document_core, SaveDocumentError, SaveDocumentResult};
 use crate::save_as::{
     abort_save_as_core, commit_save_as_core, save_as_default_file_name, save_as_flow,
@@ -274,6 +278,48 @@ pub async fn materialize_untitled(
     markdown: String,
 ) -> Result<MaterializeUntitledResult, MaterializeUntitledError> {
     materialize_untitled_flow(&state, &app, window.label(), &markdown)
+}
+
+/// Checkpoint the current document revision into the app-private Recovery Journal
+/// (R6_5B2_RECOVERY_JOURNAL.md §5.1).
+///
+/// Caller identity is derived from the invoking `WebviewWindow`; the renderer
+/// sends ONLY `recoveryId` (null for a new lineage), `editRevision`, and `markdown`.
+/// Rust captures active `FileSession` provenance (or untitled), serializes the record,
+/// and atomically writes it to `<app-local-data>/recovery/v1/<recoveryId>.json`.
+#[tauri::command]
+pub async fn checkpoint_recovery(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    recovery_id: Option<Uuid>,
+    edit_revision: u64,
+    markdown: String,
+) -> Result<CheckpointRecoveryResult, RecoveryError> {
+    checkpoint_recovery_flow(
+        &state,
+        &app,
+        window.label(),
+        recovery_id,
+        edit_revision,
+        &markdown,
+    )
+}
+
+/// Clear a durable recovery record from the app-private Recovery Journal
+/// (R6_5B2_RECOVERY_JOURNAL.md §5.2).
+///
+/// Caller identity is derived from the invoking `WebviewWindow`; the renderer
+/// sends ONLY `recoveryId`. Idempotent: missing records return `cleared`.
+/// Never deletes or modifies user/source Markdown.
+#[tauri::command]
+pub async fn clear_recovery(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    recovery_id: Uuid,
+) -> Result<ClearRecoveryResult, RecoveryError> {
+    clear_recovery_flow(&state, &app, window.label(), recovery_id)
 }
 
 /// E2E-only failure injection: poison `AppState.documents` so the next normal

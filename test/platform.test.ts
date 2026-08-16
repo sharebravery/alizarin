@@ -30,6 +30,8 @@ import {
   commitSaveAs,
   abortSaveAs,
   materializeUntitled,
+  checkpointRecovery,
+  clearRecovery,
   openFolder,
   listFolderChildren,
   snapshot,
@@ -701,6 +703,127 @@ describe('platform.documents materializeUntitled boundary (R6.5B1)', () => {
 
     mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'lock boom' })
     await expect(platform.documents.materializeUntitled('# text')).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'lock boom',
+    })
+  })
+})
+
+describe('platform.recovery boundary (R6.5B2)', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset()
+    mockedInvoke.mockImplementation(() =>
+      Promise.resolve({
+        kind: 'checkpointed',
+        recoveryId: '11111111-1111-4111-8111-111111111111',
+      }),
+    )
+  })
+
+  it('exposes typed checkpoint and clear entries on platform.recovery', () => {
+    expect(typeof platform.recovery.checkpoint).toBe('function')
+    expect(typeof platform.recovery.clear).toBe('function')
+    expect(platform.recovery.checkpoint).toBe(checkpointRecovery)
+    expect(platform.recovery.clear).toBe(clearRecovery)
+  })
+
+  it('checkpoint invokes checkpoint_recovery with exact args (recoveryId, editRevision, markdown)', async () => {
+    const result = await platform.recovery.checkpoint(
+      '11111111-1111-4111-8111-111111111111',
+      5,
+      '# Markdown Content\n',
+    )
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('checkpoint_recovery')
+    expect(Object.keys(args).sort()).toEqual(['editRevision', 'markdown', 'recoveryId'])
+    expect(args.recoveryId).toBe('11111111-1111-4111-8111-111111111111')
+    expect(args.editRevision).toBe(5)
+    expect(args.markdown).toBe('# Markdown Content\n')
+    expect(result).toEqual({
+      kind: 'checkpointed',
+      recoveryId: '11111111-1111-4111-8111-111111111111',
+    })
+    expect(checkpointRecovery.length).toBe(3)
+  })
+
+  it('checkpoint passes null recoveryId for new lineages', async () => {
+    const result = await platform.recovery.checkpoint(null, 0, '# New doc\n')
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('checkpoint_recovery')
+    expect(args.recoveryId).toBeNull()
+    expect(args.editRevision).toBe(0)
+    expect(args.markdown).toBe('# New doc\n')
+    expect(result).toEqual({
+      kind: 'checkpointed',
+      recoveryId: '11111111-1111-4111-8111-111111111111',
+    })
+  })
+
+  it('clear invokes clear_recovery with exact args (recoveryId only)', async () => {
+    mockedInvoke.mockResolvedValueOnce({ kind: 'cleared' })
+    const result = await platform.recovery.clear('11111111-1111-4111-8111-111111111111')
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('clear_recovery')
+    expect(Object.keys(args).sort()).toEqual(['recoveryId'])
+    expect(args.recoveryId).toBe('11111111-1111-4111-8111-111111111111')
+    expect(result).toEqual({ kind: 'cleared' })
+    expect(clearRecovery.length).toBe(1)
+  })
+
+  it('checkpoint rejects read-failed / write-failed / recovery-error', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'read boom' })
+    await expect(
+      platform.recovery.checkpoint('11111111-1111-4111-8111-111111111111', 1, '# text'),
+    ).rejects.toEqual({
+      kind: 'read-failed',
+      message: 'read boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'write-failed', message: 'write boom' })
+    await expect(
+      platform.recovery.checkpoint('11111111-1111-4111-8111-111111111111', 1, '# text'),
+    ).rejects.toEqual({
+      kind: 'write-failed',
+      message: 'write boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'lock boom' })
+    await expect(
+      platform.recovery.checkpoint('11111111-1111-4111-8111-111111111111', 1, '# text'),
+    ).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'lock boom',
+    })
+  })
+
+  it('clear rejects write-failed / recovery-error', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'write-failed', message: 'write boom' })
+    await expect(
+      platform.recovery.clear('11111111-1111-4111-8111-111111111111'),
+    ).rejects.toEqual({
+      kind: 'write-failed',
+      message: 'write boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'lock boom' })
+    await expect(
+      platform.recovery.clear('11111111-1111-4111-8111-111111111111'),
+    ).rejects.toEqual({
       kind: 'recovery-error',
       message: 'lock boom',
     })

@@ -49,6 +49,7 @@ pub mod files;
 mod materialize;
 mod new;
 mod open;
+mod recovery;
 mod save;
 mod save_as;
 pub mod state;
@@ -57,9 +58,10 @@ use serde::Serialize;
 use tauri::Manager;
 
 use commands::{
-    abort_open, abort_save_as, clear_active, commit_open, commit_save_as, folder_snapshot,
-    identity, list_folder_children, materialize_untitled, new_window, open_document, open_folder,
-    prepare_open_folder_entry, save_as_document, save_document,
+    abort_open, abort_save_as, checkpoint_recovery, clear_active, clear_recovery, commit_open,
+    commit_save_as, folder_snapshot, identity, list_folder_children, materialize_untitled,
+    new_window, open_document, open_folder, prepare_open_folder_entry, save_as_document,
+    save_document,
 };
 #[cfg(feature = "e2e")]
 use commands::{open_file_for_e2e, open_folder_for_e2e, poison_documents};
@@ -126,6 +128,8 @@ pub fn run() {
             identity,
             save_document,
             materialize_untitled,
+            checkpoint_recovery,
+            clear_recovery,
             open_document,
             commit_open,
             abort_open,
@@ -151,6 +155,8 @@ pub fn run() {
             identity,
             save_document,
             materialize_untitled,
+            checkpoint_recovery,
+            clear_recovery,
             open_document,
             commit_open,
             abort_open,
