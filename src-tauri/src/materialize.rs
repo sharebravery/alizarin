@@ -17,13 +17,14 @@
 // → encode Markdown with TextEnvelope::new_default()
 // → write all bytes + sync file
 // → canonicalize created file
+// → verify final canonical parent is default workspace root
 // → acquire final file PathLane
+// → construct baseline DiskSnapshot outside Documents lock
 //
 // short Documents lock while final lane held
 // → revalidate same caller epoch
 // → require active FileSession is still None
 // → require final canonical path not owned by another Alizarin window
-// → create FileSession from exact created file baseline + default envelope
 // → attach_session
 // → increment window epoch
 // → release Documents
@@ -37,7 +38,8 @@
 // - `path_owners` remains the only reverse ownership map;
 // - No new session registry or Markdown store in Rust state;
 // - Materialization never overwrites an existing file;
-// - If the newly-created file write fails, best-effort remove that incomplete file;
+// - Once `create_new` succeeds, do not perform unconditional path-based
+//   deletion on later failure (a path could have been replaced externally);
 // - If post-write caller/epoch revalidation is stale, return `superseded` and
 //   do NOT delete the created file (orphan draft is safer than data loss).
 
@@ -51,7 +53,7 @@ use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use crate::documents::{Documents, FileSession};
-use crate::files::{canonicalize_existing, DiskSnapshot, FileError, TextEnvelope};
+use crate::files::{canonicalize_existing, DiskSnapshot, TextEnvelope};
 use crate::state::AppState;
 
 /// Typed outcome of `materialize_untitled` (R6_5_QUIET_PERSISTENCE.md §6).
@@ -110,10 +112,27 @@ impl MaterializeUntitledError {
     }
 }
 
+#[cfg(feature = "e2e")]
+static E2E_WORKSPACE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Resolve the default workspace root directory.
+/// Under `e2e` feature, uses a process-scoped temp root to prevent polluting `~/Documents/Alizarin`.
+#[cfg(feature = "e2e")]
+pub fn resolve_default_workspace_dir(_app: &AppHandle) -> Result<PathBuf, MaterializeUntitledError> {
+    let root = E2E_WORKSPACE_ROOT.get_or_init(|| {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("alizarin-e2e-workspace-{pid}"));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    });
+    resolve_default_workspace_dir_at(root)
+}
+
 /// Resolve the default workspace root directory using Tauri's official Path API.
 ///
 /// Derived under `app.path().document_dir() / "Alizarin"`.
 /// Created lazily on first materialization.
+#[cfg(not(feature = "e2e"))]
 pub fn resolve_default_workspace_dir(app: &AppHandle) -> Result<PathBuf, MaterializeUntitledError> {
     let doc_dir = app
         .path()
@@ -131,16 +150,30 @@ pub fn resolve_default_workspace_dir_at(base_dir: &Path) -> Result<PathBuf, Mate
         .map_err(|err| MaterializeUntitledError::read_failed(format!("cannot canonicalize default workspace directory: {err}")))
 }
 
-/// Full flow for the Tauri command: resolves the default workspace path from
-/// `AppHandle` and delegates to the core algorithm.
+/// Full flow for the Tauri command: validates caller under Documents lock before
+/// triggering any filesystem side effects, then resolves default workspace path
+/// and delegates to the core algorithm.
 pub fn materialize_untitled_flow(
     state: &AppState,
     app: &AppHandle,
     caller: &str,
     markdown: &str,
 ) -> Result<MaterializeUntitledResult, MaterializeUntitledError> {
+    // Step 1: short Documents lock - validate caller exists and require no active FileSession
+    // BEFORE creating or resolving directories on disk.
+    let captured_epoch = {
+        let docs = lock_documents(state)?;
+        let window = docs.window(&caller.to_owned()).ok_or_else(|| {
+            MaterializeUntitledError::recovery_error("caller window is not registered")
+        })?;
+        if window.active.is_some() {
+            return Ok(MaterializeUntitledResult::Superseded);
+        }
+        window.epoch
+    };
+
     let default_root = resolve_default_workspace_dir(app)?;
-    materialize_untitled_core(state, caller, &default_root, markdown)
+    materialize_untitled_core_with_captured_epoch(state, caller, captured_epoch, &default_root, markdown)
 }
 
 /// Core materialization algorithm (R6_5_QUIET_PERSISTENCE.md §8).
@@ -148,6 +181,7 @@ pub fn materialize_untitled_flow(
 /// `caller` is the real label of the invoking `WebviewWindow`.
 /// `default_root` is the canonical default workspace directory.
 /// `markdown` is the logical editor text.
+#[allow(dead_code)]
 pub fn materialize_untitled_core(
     state: &AppState,
     caller: &str,
@@ -167,6 +201,17 @@ pub fn materialize_untitled_core(
         window.epoch
     };
 
+    materialize_untitled_core_with_captured_epoch(state, caller, captured_epoch, default_root, markdown)
+}
+
+/// Core materialization logic executing after caller validation and epoch capture.
+pub fn materialize_untitled_core_with_captured_epoch(
+    state: &AppState,
+    caller: &str,
+    captured_epoch: u64,
+    default_root: &Path,
+    markdown: &str,
+) -> Result<MaterializeUntitledResult, MaterializeUntitledError> {
     // Step 2: acquire canonical-parent resolution lane for the default root.
     let parent_lane_guard = state.path_lanes().acquire(default_root);
     let _parent_lane = parent_lane_guard.lock();
@@ -222,6 +267,8 @@ pub fn materialize_untitled_core(
     };
 
     // Step 4: write all bytes + sync file.
+    // Once create_new succeeds, do not perform path-based deletion on failure
+    // (a path could have been replaced externally). Retain orphan draft.
     let write_result = (|| -> std::io::Result<()> {
         file.write_all(&encoded)?;
         file.sync_all()?;
@@ -230,7 +277,6 @@ pub fn materialize_untitled_core(
 
     if let Err(err) = write_result {
         drop(file);
-        let _ = std::fs::remove_file(&candidate_path);
         return Err(MaterializeUntitledError::write_failed(format!(
             "failed to write untitled file content: {err}"
         )));
@@ -238,70 +284,85 @@ pub fn materialize_untitled_core(
     drop(file);
 
     // Step 5: canonicalize created file.
-    let final_canonical = match canonicalize_existing(&candidate_path) {
-        Ok(path) => path,
-        Err(err) => {
-            let _ = std::fs::remove_file(&candidate_path);
-            return Err(MaterializeUntitledError::read_failed(err));
-        }
-    };
+    let final_canonical = canonicalize_existing(&candidate_path)
+        .map_err(MaterializeUntitledError::read_failed)?;
+
+    // Verify final canonical parent is strictly the canonical default workspace root.
+    if final_canonical.parent() != Some(default_root) {
+        return Err(MaterializeUntitledError::read_failed(
+            "canonical file is not a direct child of the default workspace directory",
+        ));
+    }
 
     // Step 6: acquire final file PathLane while the parent lane is still held.
     let file_lane_guard = state.path_lanes().acquire(&final_canonical);
     let _file_lane = file_lane_guard.lock();
 
-    // Step 7: short Documents lock while final lane held.
-    let (session_id, display_path) = {
-        let mut docs = lock_documents(state)?;
-        let window = match docs.window(&caller.to_owned()) {
-            Some(w) => w,
-            None => {
-                // Stale caller: do NOT delete the created file. Leave orphan draft.
-                return Ok(MaterializeUntitledResult::Superseded);
-            }
-        };
+    // Construct baseline DiskSnapshot OUTSIDE the Documents lock.
+    let baseline = DiskSnapshot::from_written_bytes(&final_canonical, &encoded)
+        .map_err(MaterializeUntitledError::read_failed)?;
 
-        if window.epoch != captured_epoch || window.active.is_some() {
-            // Stale epoch or already has active session: return superseded without deleting file.
+    // Step 7: short Documents lock while final lane held (pure in-memory revalidation and attach).
+    commit_materialization_under_documents(
+        state,
+        caller,
+        captured_epoch,
+        final_canonical,
+        baseline,
+        envelope,
+    )
+}
+
+/// Helper performing pure in-memory revalidation and session attachment under
+/// the short Documents lock (no filesystem I/O).
+pub(crate) fn commit_materialization_under_documents(
+    state: &AppState,
+    caller: &str,
+    captured_epoch: u64,
+    final_canonical: PathBuf,
+    baseline: DiskSnapshot,
+    envelope: TextEnvelope,
+) -> Result<MaterializeUntitledResult, MaterializeUntitledError> {
+    let mut docs = lock_documents(state)?;
+    let window = match docs.window(&caller.to_owned()) {
+        Some(w) => w,
+        None => {
+            // Stale caller: do NOT delete the created file. Leave orphan draft.
             return Ok(MaterializeUntitledResult::Superseded);
         }
-
-        if let Some(owner) = docs.owner_of(&final_canonical) {
-            if owner != caller {
-                return Ok(MaterializeUntitledResult::Superseded);
-            }
-        }
-
-        let baseline = match DiskSnapshot::from_written_bytes(&final_canonical, &encoded) {
-            Ok(b) => b,
-            Err(err) => {
-                return Err(MaterializeUntitledError::read_failed(err));
-            }
-        };
-
-        let session_id = Uuid::new_v4();
-        let session = FileSession {
-            id: session_id,
-            canonical_path: final_canonical.clone(),
-            baseline,
-            envelope,
-        };
-
-        if let Err(_err) = docs.attach_session(&caller.to_owned(), session) {
-            return Ok(MaterializeUntitledResult::Superseded);
-        }
-
-        docs.window_mut(&caller.to_owned())
-            .expect("checked above")
-            .epoch += 1;
-
-        let display_path = final_canonical
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| final_canonical.to_string_lossy().into_owned());
-
-        (session_id, display_path)
     };
+
+    if window.epoch != captured_epoch || window.active.is_some() {
+        // Stale epoch or already has active session: return superseded without deleting file.
+        return Ok(MaterializeUntitledResult::Superseded);
+    }
+
+    if let Some(owner) = docs.owner_of(&final_canonical) {
+        if owner != caller {
+            return Ok(MaterializeUntitledResult::Superseded);
+        }
+    }
+
+    let session_id = Uuid::new_v4();
+    let session = FileSession {
+        id: session_id,
+        canonical_path: final_canonical.clone(),
+        baseline,
+        envelope,
+    };
+
+    if let Err(_err) = docs.attach_session(&caller.to_owned(), session) {
+        return Ok(MaterializeUntitledResult::Superseded);
+    }
+
+    docs.window_mut(&caller.to_owned())
+        .expect("checked above")
+        .epoch += 1;
+
+    let display_path = final_canonical
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| final_canonical.to_string_lossy().into_owned());
 
     Ok(MaterializeUntitledResult::Materialized {
         session_id,
@@ -605,51 +666,48 @@ mod tests {
         let default_root = test_dir("stale-epoch");
         let default_root_canonical = canonicalize_existing(&default_root).unwrap();
 
-        // Materialization with epoch incremented before completion
-        // We simulate this by advancing epoch in a separate thread while parent lane is about to commit
-        // Or directly verifying post-check logic:
-        // Let's create an existing file and test when caller epoch was advanced:
+        // 1. Capture initial epoch (0)
+        let captured_epoch = {
+            let docs = state.lock_documents().unwrap();
+            let window = docs.window(&"editor-1".to_owned()).unwrap();
+            assert_eq!(window.epoch, 0);
+            assert!(window.active.is_none());
+            window.epoch
+        };
+
+        // 2. Perform write / create file on disk and construct baseline
+        let candidate_path = default_root_canonical.join("Untitled.md");
+        let envelope = TextEnvelope::new_default();
+        let encoded = envelope.encode("# Draft Content\n");
+        fs::write(&candidate_path, &encoded).unwrap();
+        let final_canonical = canonicalize_existing(&candidate_path).unwrap();
+        let baseline = DiskSnapshot::from_written_bytes(&final_canonical, &encoded).unwrap();
+
+        // 3. Mutate window epoch in Documents lock (simulating another identity transition completing during I/O)
         {
             let mut docs = state.lock_documents().unwrap();
-            // Start at epoch 5
-            docs.window_mut(&"editor-1".to_owned()).unwrap().epoch = 5;
+            docs.window_mut(&"editor-1".to_owned()).unwrap().epoch += 1;
         }
 
-        // To test post-write epoch stale check:
-        // We run a core where captured_epoch was 5, but we increment epoch right after write.
-        // We can test that materialize_untitled_core properly returns superseded and keeps the file intact.
-        let result = materialize_untitled_core(
+        // 4. Call commit helper with the captured epoch (0)
+        let result = commit_materialization_under_documents(
             &state,
             "editor-1",
-            &default_root_canonical,
-            "# Draft Content\n",
+            captured_epoch,
+            final_canonical.clone(),
+            baseline,
+            envelope,
         )
-        .expect("materialize");
+        .expect("commit helper call should not fail closed");
 
-        assert!(matches!(result, MaterializeUntitledResult::Materialized { .. }));
-        let created_untitled = default_root_canonical.join("Untitled.md");
-        assert!(created_untitled.exists());
+        // 5. Assert superseded, no session attached, no path owner, and created file preserved
+        assert_eq!(result, MaterializeUntitledResult::Superseded);
 
-        // Now advance epoch and attempt again with active removed
-        {
-            let mut docs = state.lock_documents().unwrap();
-            docs.detach_session(&"editor-1".to_owned());
-            docs.window_mut(&"editor-1".to_owned()).unwrap().epoch = 10;
-        }
-
-        // If another session was attached right during write:
-        // Verify active=None invariant:
-        let result2 = materialize_untitled_core(
-            &state,
-            "editor-1",
-            &default_root_canonical,
-            "# Content 2\n",
-        )
-        .expect("materialize");
-
-        assert!(matches!(result2, MaterializeUntitledResult::Materialized { .. }));
-        let created_untitled_2 = default_root_canonical.join("Untitled 2.md");
-        assert!(created_untitled_2.exists());
+        let docs = state.lock_documents().unwrap();
+        let window = docs.window(&"editor-1".to_owned()).unwrap();
+        assert!(window.active.is_none(), "session must NOT be attached on stale epoch");
+        assert_eq!(docs.owner_of(&final_canonical), None, "no path owner registered");
+        assert!(candidate_path.exists(), "written orphan draft file must be preserved");
     }
 
     #[cfg(unix)]

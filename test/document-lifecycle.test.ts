@@ -46,9 +46,12 @@ vi.mock('@/platform', () => ({
     },
     windows: {
       focusByLabel: vi.fn(),
+      destroyCurrent: vi.fn(),
     },
   },
 }))
+
+const mockedDestroyCurrent = vi.mocked(platform.windows.destroyCurrent)
 
 const mockedSaveDocument = vi.mocked(platform.documents.saveDocument)
 const mockedClearActive = vi.mocked(platform.documents.clearActive)
@@ -3690,5 +3693,52 @@ describe('DocumentLifecycleController default workspace first-edit materializati
       dirty: true,
       editRevision: 1,
     })
+  })
+
+  it('first edit enqueued materialization is not skipped by immediate New and drains properly', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, emitUserEdit } = makePort('# Enqueued Text\n')
+    controller.bindDocumentPort(port)
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+
+    // First edit enqueues materialization on the write queue
+    emitUserEdit()
+
+    // Immediately trigger New (which sets transitionState='new' on identity lane and drains write queue)
+    const newPromise = controller.newDocument()
+    await flush()
+
+    // Materialization must have executed and was NOT skipped by transitionState!
+    expect(mockedMaterializeUntitled).toHaveBeenCalledTimes(1)
+    expect(mockedMaterializeUntitled).toHaveBeenCalledWith('# Enqueued Text\n')
+
+    // Since materialization completed cleanly (dirty=false), New proceeded to clearActive directly
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+  })
+
+  it('first edit enqueued materialization is not skipped by immediate Close and drains properly', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, emitUserEdit } = makePort('# Enqueued Text Close\n')
+    controller.bindDocumentPort(port)
+    mockedDestroyCurrent.mockResolvedValue(undefined)
+
+    // First edit enqueues materialization on the write queue
+    emitUserEdit()
+
+    // Immediately trigger Close (which sets transitionState='closing' on identity lane and drains write queue)
+    const closePromise = controller.closeWindow()
+    await flush()
+
+    // Materialization must have executed and was NOT skipped by transitionState!
+    expect(mockedMaterializeUntitled).toHaveBeenCalledTimes(1)
+    expect(mockedMaterializeUntitled).toHaveBeenCalledWith(
+      '# Enqueued Text Close\n',
+    )
+
+    // Since materialization completed cleanly (dirty=false), Close proceeded to destroy directly
+    await expect(closePromise).resolves.toEqual({ kind: 'destroyed' })
+    expect(mockedDestroyCurrent).toHaveBeenCalledTimes(1)
   })
 })

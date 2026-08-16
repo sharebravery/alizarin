@@ -1446,11 +1446,7 @@ export class DocumentLifecycleController {
   }
 
   private async runMaterializeUntitled(): Promise<void> {
-    if (
-      this.state.sessionId !== null ||
-      this.recoveryError ||
-      this.state.transitionState !== 'idle'
-    ) {
+    if (this.state.sessionId !== null || this.recoveryError) {
       return
     }
 
