@@ -47,12 +47,13 @@ import {
  * sit over the Sidebar's full-height background instead, and no clearance is
  * needed.
  *
- * `data-tauri-drag-region="deep"` makes the whole titlebar strip draggable in
- * Tauri's webview (replacing the Electron-only `-webkit-app-region` hint,
- * which WKWebView ignores). Deep semantics mean every non-interactive child -
- * document identity, status labels, empty chrome - is a drag surface, while
- * Tauri's own clickable-element guard keeps buttons/menus clickable (they are
- * never drag regions).
+ * `data-tauri-drag-region` (bare, self-only per Tauri's official semantics:
+ * drag regions do not inherit to children) is applied to the titlebar chrome
+ * and to every non-interactive pointer target - document identity, status
+ * labels and empty chrome containers. Buttons and the DropdownMenu trigger
+ * carry no marker, so they stay normal click targets and never drag. This
+ * replaces the Electron-only `-webkit-app-region` hint (which WKWebView
+ * ignores).
  */
 export type TitlebarProps = {
   /** Lifecycle snapshot owned by the App's DocumentLifecycleController. */
@@ -114,9 +115,9 @@ export function Titlebar({
       className={`titlebar relative z-[8] grid h-[var(--titlebar-height)] grid-cols-[1fr_auto_1fr] items-center bg-background px-[11px] ${
         isMac && !sidebarOpen ? 'pl-[78px]' : ''
       }`}
-      data-tauri-drag-region="deep"
+      data-tauri-drag-region
     >
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3" data-tauri-drag-region>
         <Button
           type="button"
           variant="ghost"
@@ -132,20 +133,29 @@ export function Titlebar({
         </Button>
       </div>
 
-      <div className="flex min-w-0 max-w-full items-center justify-self-center truncate text-[11px] font-[520] tracking-[0.002em] text-muted-foreground">
+      <div
+        className="flex min-w-0 max-w-full items-center justify-self-center truncate text-[11px] font-[520] tracking-[0.002em] text-muted-foreground"
+        data-tauri-drag-region
+      >
         {!saving && !conflictOrError && dirty && (
           <span
             className="mr-1.5 size-1 shrink-0 rounded-full bg-faint"
+            data-tauri-drag-region
             data-testid="titlebar-dirty-dot"
             aria-label={lifecycleCopy.titlebarStatus.dirty}
           />
         )}
-        <span className="min-w-0 truncate" data-testid="titlebar-doc-name">
+        <span
+          className="min-w-0 truncate"
+          data-tauri-drag-region
+          data-testid="titlebar-doc-name"
+        >
           {fileName}
         </span>
         {saving && (
           <span
             className="ml-[7px] font-[450] text-faint"
+            data-tauri-drag-region
             data-testid="titlebar-saving"
           >
             {lifecycleCopy.titlebarStatus.saving}
@@ -168,7 +178,7 @@ export function Titlebar({
       </div>
 
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-        <div className="flex items-center justify-self-end">
+        <div className="flex items-center justify-self-end" data-tauri-drag-region>
           <DropdownMenuTrigger
             render={
               <Button
