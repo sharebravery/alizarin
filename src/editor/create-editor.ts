@@ -25,10 +25,11 @@ import {
   linkTooltipConfig,
 } from '@milkdown/kit/component/link-tooltip'
 import { MilkdownDocumentPort } from './document-port'
+import { MilkdownOutlinePort } from './outline-port'
 import { R35_EDITOR_PLUGINS } from './editor-plugins'
 import { selectionToolbarTooltip, configureSelectionToolbar } from './selection-toolbar'
 import { placeholderPlugin } from './placeholder'
-import type { DocumentPort } from './types'
+import type { DocumentPort, OutlinePort } from './types'
 
 export interface EditorHandle {
   /** The Milkdown Editor. The React integration calls `.create()`/`.destroy()`. */
@@ -46,6 +47,14 @@ export interface CreateEditorOptions {
    * per created instance, and the earlier port is destroyed with its editor.
    */
   onReady?: (port: DocumentPort) => void
+  /**
+   * Called exactly once, after the editor is Created/mounted, with the only
+   * externally-usable `OutlinePort` for this instance (R6C_OUTLINE.md §2, §5).
+   * Delivered alongside - but separate from - `DocumentPort`; lifecycle/file
+   * code never sees it. The initial heading projection is already published
+   * by the time this fires.
+   */
+  onOutlineReady?: (port: OutlinePort) => void
 }
 
 /**
@@ -60,6 +69,7 @@ export function createEditor(
   options: CreateEditorOptions = {},
 ): EditorHandle {
   const port = new MilkdownDocumentPort()
+  const outlinePort = new MilkdownOutlinePort()
   const editor = Editor.make()
     .config((ctx) => {
       ctx.set(rootCtx, root)
@@ -104,6 +114,7 @@ export function createEditor(
       const listener = ctx.get(listenerCtx)
       listener.mounted((readyCtx) => {
         options.onReady?.(port)
+        options.onOutlineReady?.(outlinePort)
         // v6 "open -> caret ready" (DESIGN_HANDOFF §6): the editor takes focus
         // as soon as it mounts so the first keystroke lands in the document
         // without a click.
@@ -116,6 +127,9 @@ export function createEditor(
 
   // First-party observer -> onUserEdit(). Must be added before `create()`.
   editor.use(port.userEditPlugin())
+  // First-party heading projection -> OutlinePort. Must be added before
+  // `create()` so the initial EditorView carries the plugin.
+  editor.use(outlinePort.outlinePlugin())
 
   // Editor-level teardown: a Milkdown plugin whose CLEANUP (the function the
   // handler returns) runs only when the Editor itself is destroyed - Milkdown
@@ -125,7 +139,9 @@ export function createEditor(
   // ALL plugin views on that path, which would fire the view-destroy callback
   // spuriously and kill the port mid-session.
   editor.use(() => () => () => port.destroy())
+  editor.use(() => () => () => outlinePort.destroy())
   port.attach(editor)
+  outlinePort.attach(editor)
 
   return { editor }
 }

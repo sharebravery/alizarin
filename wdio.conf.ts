@@ -28,6 +28,7 @@ export const config = {
     './test/e2e/conflict.spec.ts',
     './test/e2e/recovery-acceptance.spec.ts',
     './test/e2e/files-sidebar.spec.ts',
+    './test/e2e/outline.spec.ts',
   ],
   maxInstances: 1,
 

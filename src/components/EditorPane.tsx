@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
-import { createEditor, type DocumentPort } from '@/editor'
+import { createEditor, type DocumentPort, type OutlinePort } from '@/editor'
 import '@/editor/styles'
 
 /**
@@ -21,8 +21,10 @@ import '@/editor/styles'
  */
 export function EditorPane({
   onDocumentPort,
+  onOutlineReady,
 }: {
   onDocumentPort?: (port: DocumentPort) => void
+  onOutlineReady?: (port: OutlinePort) => void
 }) {
   return (
     <main
@@ -36,7 +38,10 @@ export function EditorPane({
           data-testid="editor-root"
         >
           <MilkdownProvider>
-            <EditorMount onDocumentPort={onDocumentPort} />
+            <EditorMount
+              onDocumentPort={onDocumentPort}
+              onOutlineReady={onOutlineReady}
+            />
           </MilkdownProvider>
         </div>
       </div>
@@ -46,13 +51,17 @@ export function EditorPane({
 
 function EditorMount({
   onDocumentPort,
+  onOutlineReady,
 }: {
   onDocumentPort?: (port: DocumentPort) => void
+  onOutlineReady?: (port: OutlinePort) => void
 }) {
   // Hold the latest callbacks in refs so the `useEditor` factory stays stable
   // (deps=[]); changing them must not recreate the editor.
   const cbRef = useRef(onDocumentPort)
   cbRef.current = onDocumentPort
+  const outlineCbRef = useRef(onOutlineReady)
+  outlineCbRef.current = onOutlineReady
   const portRef = useRef<DocumentPort | null>(null)
 
   useEditor((root) => {
@@ -71,6 +80,9 @@ function EditorMount({
             getDocumentPort: () => portRef.current,
           }
         }
+      },
+      onOutlineReady: (outlinePort) => {
+        outlineCbRef.current?.(outlinePort)
       },
     })
 

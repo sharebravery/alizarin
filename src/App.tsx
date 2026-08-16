@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { DocumentPort } from '@/editor'
+import type { DocumentPort, OutlinePort } from '@/editor'
 import { useUiStore } from '@/stores/ui-store'
 import { Titlebar } from '@/components/Titlebar'
 import { Sidebar } from '@/components/Sidebar'
@@ -77,6 +77,11 @@ function App() {
   if (controllerRef.current === null) {
     controllerRef.current = new DocumentLifecycleController()
   }
+  // R6C: the editor-owned OutlinePort is shell presentation state only - it is
+  // delivered once per editor mount (destroyed with the editor) and passed
+  // straight down to the Outline tab. Zustand keeps owning shared shell UI
+  // state only (sidebarOpen / sidebarView).
+  const [outlinePort, setOutlinePort] = useState<OutlinePort | null>(null)
   const dirtyGuardResolverRef = useRef<((choice: DirtyGuardChoice) => void) | null>(null)
   const [dirtyGuard, setDirtyGuard] = useState<{ displayPath: string | null } | null>(null)
   const lifecycleErrorResolverRef = useRef<((choice: LifecycleErrorChoice) => void) | null>(null)
@@ -331,6 +336,10 @@ function App() {
     controllerRef.current?.bindDocumentPort(port)
   }, [])
 
+  const bindOutlinePort = useCallback((port: OutlinePort) => {
+    setOutlinePort(port)
+  }, [])
+
   const resolveDirtyGuard = useCallback((choice: DirtyGuardChoice) => {
     dirtyGuardResolverRef.current?.(choice)
     dirtyGuardResolverRef.current = null
@@ -355,6 +364,7 @@ function App() {
           sessionId={lifecycleState?.sessionId ?? null}
           onOpenFolderEntry={handleOpenFolderEntry}
           onRecoveryError={handleReportRecoveryError}
+          outlinePort={outlinePort}
         />
         <div className="flex min-w-0 flex-1 flex-col">
           <Titlebar
@@ -366,14 +376,21 @@ function App() {
             onNewWindow={handleNewWindow}
             onOpenError={handleOpenError}
           />
-          <div className="flex min-w-0 flex-1 flex-col">
+          {/* min-h-0 keeps the editor pane height-constrained inside the
+              flex column: without it the pane grows to the document height
+              (flex min-height:auto) and the editor scroll container has
+              nothing to scroll - required by R6C outline navigation. */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <RecoveryErrorBanner
               open={lifecycleState?.transitionState === 'recovery-error'}
               onCloseWindow={() => {
                 void controllerRef.current?.closeWindow()
               }}
             />
-            <EditorPane onDocumentPort={bindDocumentPort} />
+            <EditorPane
+              onDocumentPort={bindDocumentPort}
+              onOutlineReady={bindOutlinePort}
+            />
           </div>
         </div>
         <DirtyGuardDialog

@@ -2,18 +2,27 @@
  * Editor layer public surface.
  *
  * The ONLY editor seam. Exports the `DocumentPort` boundary (for lifecycle/file
- * code) and {@link createEditor} (for the React mount). Milkdown/ProseMirror
- * imports stay inside this directory (ARCHITECTURE.md §7).
+ * code), the `OutlinePort` boundary (for the Outline sidebar; R6C_OUTLINE.md
+ * §2, §5) and {@link createEditor} (for the React mount).
+ * Milkdown/ProseMirror imports stay inside this directory (ARCHITECTURE.md §7).
  *
  * R8 will add theme switching through the Alizarin token bridge established by
  * `editor-theme.css`; R7 will add a Source-Mode adapter behind the same
  * `DocumentPort` contract.
  */
 
-export type { DocumentPort, EditorResult, EditorReadResult, Unsubscribe } from './types'
+export type {
+  DocumentPort,
+  EditorResult,
+  EditorReadResult,
+  OutlineItem,
+  OutlinePort,
+  Unsubscribe,
+} from './types'
 export { createEditor } from './create-editor'
 export type { EditorHandle, CreateEditorOptions } from './create-editor'
 export { MilkdownDocumentPort } from './document-port'
+export { MilkdownOutlinePort, UNTITLED_HEADING } from './outline-port'
 export { R35_EDITOR_PLUGINS } from './editor-plugins'
 export {
   selectionToolbarTooltip,
