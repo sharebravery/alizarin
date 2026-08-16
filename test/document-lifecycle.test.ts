@@ -520,6 +520,36 @@ describe('DocumentLifecycleController Normal Save write lane', () => {
     })
   })
 
+  it('a repeated Save after a conflict still conflicts and keeps dirty/identity', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController()
+    setMarkdown('local edits')
+    emitUserEdit()
+    mockedSaveDocument.mockResolvedValue({ kind: 'conflict' })
+
+    await expect(controller.save()).resolves.toEqual({ kind: 'conflict' })
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'conflict',
+    })
+
+    // Dismissing the conflict UI (Keep Editing) absorbs nothing on the
+    // renderer side: conflict/dirty stay, and the next Save must ask Rust
+    // again, which still sees the external change and conflicts (R5C §3A).
+    await expect(controller.save()).resolves.toEqual({ kind: 'conflict' })
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(2)
+    expect(mockedSaveDocument).toHaveBeenLastCalledWith('session-1', 'local edits')
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/doc.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'conflict',
+      transitionState: 'idle',
+    })
+  })
+
   it.each([
     [
       'invalid-session',

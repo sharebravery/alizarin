@@ -746,6 +746,58 @@ mod tests {
     }
 
     #[test]
+    fn external_change_between_prepare_and_commit_is_detected_by_the_next_save() {
+        use crate::save::{save_document_core, SaveDocumentResult};
+
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("prepare-commit-race");
+        let old_file = fixture(&dir, "old.md", b"# old\n");
+        let new_file = fixture(&dir, "new.md", b"# prepared content\n");
+        attach(&state, "editor-1", &old_file);
+
+        let OpenDocumentResult::Prepared { op_id, markdown, .. } =
+            open_prepare_core(&state, "editor-1", &new_file).expect("prepare")
+        else {
+            panic!("expected Prepared")
+        };
+        assert_eq!(markdown, "# prepared content\n");
+
+        // The file changes externally between Open preparation and identity
+        // commit. The committed baseline must still describe the content that
+        // was prepared and placed in the editor - it is NEVER refreshed with
+        // a second path snapshot (FILE_SAFETY.md §5, DOCUMENT_LIFECYCLE.md §8).
+        fs::write(&new_file, b"# external replacement\n").unwrap();
+
+        let OpenCommitResult::Committed { session_id, .. } =
+            commit_open_core(&state, "editor-1", op_id).expect("commit")
+        else {
+            panic!("expected committed")
+        };
+
+        let session = active(&state, "editor-1").expect("committed session active");
+        assert_eq!(session.id, session_id);
+        assert_eq!(
+            session.baseline.raw_fingerprint,
+            Some(DiskSnapshot::raw_fingerprint(b"# prepared content\n")),
+            "the committed baseline must be the exact prepared snapshot"
+        );
+
+        // The next Normal Save sees the disk mismatch against that baseline
+        // and conflicts without overwriting the external bytes.
+        assert_eq!(
+            save_document_core(&state, "editor-1", session_id, "# my edit\n"),
+            Ok(SaveDocumentResult::Conflict)
+        );
+        assert_eq!(fs::read(&new_file).unwrap(), b"# external replacement\n");
+        assert_eq!(
+            active(&state, "editor-1").expect("session").baseline.raw_fingerprint,
+            Some(DiskSnapshot::raw_fingerprint(b"# prepared content\n")),
+            "the conflict must leave the committed baseline untouched"
+        );
+    }
+
+    #[test]
     fn abort_open_preserves_the_old_identity() {
         let state = AppState::new();
         register(&state, "editor-1");

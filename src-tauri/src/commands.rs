@@ -183,6 +183,27 @@ pub fn poison_documents(state: State<'_, AppState>) -> Result<(), String> {
     state.poison_documents()
 }
 
+/// E2E-only dialog bypass: prepare an Open identity transition for a real
+/// file path without the native Open dialog.
+///
+/// Compiled only under the `e2e` Cargo feature; never part of normal/release
+/// builds. It delegates to the unchanged `open_flow` core (caller identity is
+/// still derived from the invoking `WebviewWindow`, the exact single-read
+/// snapshot baseline and all owner/reservation checks stay authoritative), so
+/// it is a test harness seam - the same category as `poison_documents` - not
+/// a second Open authority and not a renderer-controllable writable path.
+/// The R5C conflict E2E uses it to open a real fixture file, then drives the
+/// real `commit_open` command and renderer identity adoption from the spec.
+#[cfg(feature = "e2e")]
+#[tauri::command]
+pub fn open_file_for_e2e(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<OpenDocumentResult, OpenDocumentError> {
+    open_flow(&state, window.label(), Some(PathBuf::from(path)))
+}
+
 /// Save As for the caller's document through the native Save dialog.
 ///
 /// The dialog runs on the privileged Rust side and is parented to the

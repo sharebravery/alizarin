@@ -1194,6 +1194,83 @@ mod tests {
     }
 
     #[test]
+    fn conflict_then_save_as_preserves_external_file_and_switches_identity() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("conflict-preserve");
+        let original = fixture(&dir, "original.md", b"# original\n");
+        let new_target = dir.join("copy.md");
+        attach(&state, "editor-1", &original);
+        let baseline_before = active_baseline_fingerprint(&state, "editor-1");
+
+        // External material change on the active file.
+        fs::write(&original, b"# external\n").unwrap();
+
+        // Save As resolving to the active path is Normal Save and must
+        // conflict - it is never a force-overwrite shortcut (R5C §3C).
+        assert_eq!(
+            save_as_core(&state, "editor-1", &original, "# my edit\n"),
+            Ok(SaveAsDocumentResult::Conflict)
+        );
+        assert_eq!(
+            fs::read(&original).unwrap(),
+            b"# external\n",
+            "a conflicting Save As must not overwrite the active file"
+        );
+        assert_eq!(
+            active_baseline_fingerprint(&state, "editor-1"),
+            baseline_before,
+            "the conflict must leave the original baseline untouched"
+        );
+
+        // Conflict → Save As to a DIFFERENT target is the preservation path:
+        // the externally changed original stays byte-for-byte intact, the new
+        // target receives the editor content, and the identity commit moves
+        // the active session to the new canonical file (R5C §3D).
+        let (op_id, _display_path) = expect_written(
+            save_as_core(&state, "editor-1", &new_target, "# my edit\n").expect("written"),
+        );
+        assert_eq!(
+            fs::read(&original).unwrap(),
+            b"# external\n",
+            "the original externally changed file must never be overwritten"
+        );
+        assert_eq!(
+            fs::read(&new_target).unwrap(),
+            b"# my edit\n",
+            "the new target must receive the editor content"
+        );
+        assert_eq!(
+            active_baseline_fingerprint(&state, "editor-1"),
+            baseline_before,
+            "no baseline adoption on the original before commit"
+        );
+
+        let (new_session_id, _display_path) = expect_committed(
+            commit_save_as_core(&state, "editor-1", op_id).expect("commit"),
+        );
+        let new_canonical = canonicalize_existing(&new_target).expect("canonicalize new target");
+        let session = active(&state, "editor-1").expect("new session active");
+        assert_eq!(session.id, new_session_id);
+        assert_eq!(session.canonical_path, new_canonical);
+        assert_eq!(epoch_of(&state, "editor-1"), 1);
+        assert_eq!(
+            owner_of(&state, &new_canonical),
+            Some("editor-1".to_owned())
+        );
+        assert_eq!(
+            owner_of(&state, &canonicalize_existing(&original).expect("canonicalize original")),
+            None,
+            "ownership moves away from the original without touching its bytes"
+        );
+        assert_eq!(
+            session.baseline.raw_fingerprint,
+            Some(DiskSnapshot::raw_fingerprint(b"# my edit\n")),
+            "the committed baseline fingerprints the exact new written bytes"
+        );
+    }
+
+    #[test]
     fn existing_target_owned_by_another_window_is_already_open_without_write() {
         let state = AppState::new();
         register(&state, "editor-1");

@@ -400,6 +400,37 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
       'This file changed outside Alizarin',
     )
   })
+
+  it('Keep Editing then Save again still surfaces the conflict dialog', async () => {
+    renderApp()
+    await openActiveFile()
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+    mockedSaveDocument.mockResolvedValue({ kind: 'conflict' })
+    await pressShortcut('s', { metaKey: true })
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+
+    act(() => {
+      ;(
+        document.querySelector(
+          '[data-testid="lifecycle-error-keep-editing"]',
+        ) as HTMLButtonElement
+      ).click()
+    })
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+
+    // Dismissal must not absorb the external change: a fresh Save still asks
+    // Rust and still surfaces the conflict dialog (R5C §3A).
+    await pressShortcut('s', { metaKey: true })
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(2)
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    const titleId = dialog?.getAttribute('aria-labelledby') ?? ''
+    expect(document.getElementById(titleId)?.textContent).toBe(
+      'This file changed outside Alizarin',
+    )
+  })
 })
 
 describe('R4F blocking dialogs disable document shortcuts', () => {
