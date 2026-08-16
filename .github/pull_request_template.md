@@ -16,9 +16,11 @@ Explicit non-goals / out of scope:
 
 ## Risk level
 
-- [ ] Low — docs/copy/isolated styles/test-only
+- [ ] Low — docs/copy/isolated styles/isolated test-only changes with no shared-harness impact
 - [ ] Normal — localized product behavior
-- [ ] High — shared/core boundary, Native/WebView, lifecycle/file/editor authority, cross-platform
+- [ ] High — shared/core boundary, shared E2E infrastructure, Native/WebView, lifecycle/file/editor authority, cross-platform
+
+Risk is determined by impact, not file type.
 
 Why:
 
