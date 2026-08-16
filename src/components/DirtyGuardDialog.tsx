@@ -69,7 +69,7 @@ export function DirtyGuardDialog({
     >
       <DialogContent
         className="lifecycle-dialog w-[320px] max-w-[calc(100vw_-_48px)] rounded-lg border border-border bg-background p-[18px_18px_16px] shadow-dialog"
-        overlayClassName="lifecycle-backdrop fixed inset-0 z-[60] grid place-items-center bg-scrim"
+        overlayClassName="lifecycle-backdrop fixed inset-0 grid place-items-center bg-scrim"
         initialFocus={saveRef}
         finalFocus={false}
       >

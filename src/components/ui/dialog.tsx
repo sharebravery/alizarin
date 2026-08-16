@@ -45,14 +45,14 @@ const DialogContent = React.forwardRef<
 >(({ className, overlayClassName, children, ...props }, ref) => (
   <DialogPortal>
     <DialogOverlay className={overlayClassName} />
-  <DialogPrimitive.Popup
-    ref={ref}
-    data-slot="dialog-content"
-    aria-modal="true"
-    className={cn(
-      'fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2 bg-background',
-      className,
-    )}
+    <DialogPrimitive.Popup
+      ref={ref}
+      data-slot="dialog-content"
+      aria-modal="true"
+      className={cn(
+        'fixed left-1/2 top-1/2 z-60 -translate-x-1/2 -translate-y-1/2 bg-background',
+        className,
+      )}
       {...props}
     >
       {children}

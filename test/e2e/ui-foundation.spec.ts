@@ -377,6 +377,14 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
     ])
     assert.equal(saveStyle['background-color'], 'rgb(29, 29, 31)', 'Save must be ink-primary')
     assert.equal(saveStyle.color, 'rgb(255, 255, 255)', 'Save text must be paper')
+    // The content must stack above the backdrop so real pointer clicks reach
+    // the buttons (regression: backdrop z-60 used to cover the z-50 content).
+    const backdropZ = await computedStyles('.lifecycle-backdrop', ['z-index'])
+    const dialogZ = await computedStyles('.lifecycle-dialog', ['z-index'])
+    assert.ok(
+      parseInt(dialogZ['z-index'], 10) > parseInt(backdropZ['z-index'], 10),
+      'dialog content must stack above its backdrop',
+    )
     await browser.saveScreenshot('/tmp/alizarin-ui-dirty-guard.png')
 
     // Escape cancels; the document and its dirty content are untouched.
