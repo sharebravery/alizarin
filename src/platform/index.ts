@@ -32,6 +32,7 @@ import * as openDocumentModule from './open-document'
 import * as newDocumentModule from './new-document'
 import * as saveAsDocumentModule from './save-as-document'
 import * as materializeDocumentModule from './materialize-document'
+import * as recoveryModule from './recovery'
 import * as folderModule from './folder'
 
 export type { SmokeResult } from './smoke'
@@ -78,6 +79,13 @@ export type {
 export { materializeUntitled } from './materialize-document'
 
 export type {
+  CheckpointRecoveryResult,
+  ClearRecoveryResult,
+  RecoveryError,
+} from './recovery'
+export { checkpoint as checkpointRecovery, clear as clearRecovery } from './recovery'
+
+export type {
   FolderChild,
   FolderChildKind,
   OpenFolderResult,
@@ -114,6 +122,10 @@ export const platform = {
     commitSaveAs: saveAsDocumentModule.commitSaveAs,
     abortSaveAs: saveAsDocumentModule.abortSaveAs,
     materializeUntitled: materializeDocumentModule.materializeUntitled,
+  },
+  recovery: {
+    checkpoint: recoveryModule.checkpoint,
+    clear: recoveryModule.clear,
   },
   folders: {
     openFolder: folderModule.openFolder,
