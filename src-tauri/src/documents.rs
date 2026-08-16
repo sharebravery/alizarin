@@ -11,8 +11,9 @@
 //
 // Shape rules are pinned field-for-field by the `state_shape_*` tests below:
 // - `Documents` has exactly windows / path_owners / pending_ops;
-// - `WindowState` has exactly epoch / active;
+// - `WindowState` has exactly epoch / active / folder;
 // - `FileSession` has exactly id / canonical_path / baseline / envelope;
+// - `FolderContext` has exactly canonical_root / display_name;
 // - `PendingDocumentOp` has exactly id / window / epoch / target_path /
 //   kind / phase / candidate;
 // - no stored type carries decoded Markdown text.
@@ -266,11 +267,15 @@ impl Default for Documents {
 ///
 /// `epoch` is the window's monotonic identity counter; every identity commit
 /// increments it. `active` is the window's current `FileSession`, which
-/// exists ONLY here - there is no second FileSession registry.
+/// exists ONLY here - there is no second FileSession registry. `folder` is
+/// the window's navigation context (R6, ARCHITECTURE.md §6 /
+/// R6_FOLDER_SIDEBAR.md §3): zero or one `FolderContext` per window,
+/// independent per window and never writable-file authority.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WindowState {
     pub epoch: u64,
     pub active: Option<FileSession>,
+    pub folder: Option<FolderContext>,
 }
 
 impl WindowState {
@@ -278,6 +283,7 @@ impl WindowState {
         WindowState {
             epoch: 0,
             active: None,
+            folder: None,
         }
     }
 }
@@ -292,6 +298,20 @@ pub struct FileSession {
     pub canonical_path: PathBuf,
     pub baseline: DiskSnapshot,
     pub envelope: TextEnvelope,
+}
+
+/// Per-window folder navigation context (R6_FOLDER_SIDEBAR.md §3).
+///
+/// A `FolderContext` is navigation state only: it does NOT own files, does
+/// not replace `path_owners`, stores no Markdown and never affects the
+/// active `FileSession` or dirty state. `canonical_root` is the canonical
+/// path of the folder the user opened; `display_name` is the renderer-facing
+/// folder name. Multiple windows may browse the same folder independently;
+/// closing a window removes only its own folder context.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FolderContext {
+    pub canonical_root: PathBuf,
+    pub display_name: String,
 }
 
 /// Candidate captured from the single Open read (DOCUMENT_LIFECYCLE.md §6-8):
@@ -743,9 +763,10 @@ mod tests {
         assert!(path_owners.is_empty());
         assert!(pending_ops.is_empty());
 
-        let WindowState { epoch, active } = WindowState::new();
+        let WindowState { epoch, active, folder } = WindowState::new();
         assert_eq!(epoch, 0);
         assert!(active.is_none());
+        assert!(folder.is_none());
 
         let a = path("a.md");
         let FileSession {
@@ -758,6 +779,16 @@ mod tests {
         assert_eq!(canonical_path, a);
         assert!(!baseline.exists);
         assert!(!envelope.bom);
+
+        let FolderContext {
+            canonical_root,
+            display_name,
+        } = FolderContext {
+            canonical_root: PathBuf::from("/canonical/docs"),
+            display_name: "docs".to_owned(),
+        };
+        assert_eq!(canonical_root, PathBuf::from("/canonical/docs"));
+        assert_eq!(display_name, "docs");
 
         let PendingFileCandidate {
             baseline: candidate_baseline,

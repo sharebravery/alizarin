@@ -16,7 +16,10 @@
  * the Rust-issued opId. All paths stay inside Rust; these wrappers expose no
  * writable path. R4E4D adds the guarded-close window events on the same
  * boundary: `onCloseRequested` (preventDefault + controller hand-off) and
- * `destroyCurrent` (force destroy after the guard confirms).
+ * `destroyCurrent` (force destroy after the guard confirms). R6A adds the
+ * narrow folder boundary: `openFolder` / `listFolderChildren` /
+ * `prepareOpenFolderEntry` - the renderer passes only relative navigation
+ * ids, never absolute paths (R6_FOLDER_SIDEBAR.md §4).
  */
 
 import { smoke } from './smoke'
@@ -25,6 +28,7 @@ import * as saveDocumentModule from './save-document'
 import * as openDocumentModule from './open-document'
 import * as newDocumentModule from './new-document'
 import * as saveAsDocumentModule from './save-as-document'
+import * as folderModule from './folder'
 
 export type { SmokeResult } from './smoke'
 export { smoke }
@@ -63,6 +67,18 @@ export type {
 } from './save-as-document'
 export { saveAsDocument, commitSaveAs, abortSaveAs } from './save-as-document'
 
+export type {
+  FolderChild,
+  FolderChildKind,
+  OpenFolderResult,
+  OpenFolderError,
+  ListFolderChildrenResult,
+  ListFolderChildrenError,
+  PrepareFolderEntryResult,
+  PrepareFolderEntryError,
+} from './folder'
+export { openFolder, listFolderChildren, prepareOpenFolderEntry } from './folder'
+
 export type { CommandError } from './errors'
 export { toCommandError } from './errors'
 
@@ -84,5 +100,10 @@ export const platform = {
     saveAsDocument: saveAsDocumentModule.saveAsDocument,
     commitSaveAs: saveAsDocumentModule.commitSaveAs,
     abortSaveAs: saveAsDocumentModule.abortSaveAs,
+  },
+  folders: {
+    openFolder: folderModule.openFolder,
+    listFolderChildren: folderModule.listFolderChildren,
+    prepareOpenFolderEntry: folderModule.prepareOpenFolderEntry,
   },
 }
