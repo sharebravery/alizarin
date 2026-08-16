@@ -32,7 +32,9 @@ behavior and the binding docs.
 The full `pnpm test:e2e` suite is timing/focus-sensitive. Intermittent failures
 have been traced to the app window losing OS focus mid-run (in a background
 WKWebView, rAF is throttled, so Base UI popup unmount and focus-dependent
-assertions can stall). Treat "the app stays the foreground window during the
-run" as a host precondition: keep the desktop otherwise idle, and if needed
-re-activate the app between spec files. Do not add retries/pauses or production
-workarounds to paper over focus contention.
+assertions can stall). The confirmed trigger is another window taking OS focus
+during the run - e.g. clicking into another application - which deactivates the
+Alizarin window. Treat "the Alizarin window stays foreground for the whole run"
+as a host precondition: do not click/switch to other windows while the suite is
+running. Do not add retries/pauses or production workarounds to paper over focus
+contention.
