@@ -8,6 +8,7 @@ import {
   SidebarGroupContent,
   SidebarHeader,
 } from '@/components/ui/sidebar'
+import { cn } from '@/lib/utils'
 
 const TABS: { id: SidebarView; label: string }[] = [
   { id: 'files', label: 'Files' },
@@ -92,6 +93,7 @@ function FloralWatermark() {
 export function Sidebar({
   sessionId,
   onOpenFolderEntry,
+  onRecoveryError,
 }: FilesSidebarProps) {
   const sidebarView = useUiStore((s) => s.sidebarView)
   const setSidebarView = useUiStore((s) => s.setSidebarView)
@@ -129,18 +131,31 @@ export function Sidebar({
       <SidebarContent className="overflow-y-auto pb-2">
         <SidebarGroup className="p-0">
           <SidebarGroupContent>
-          {sidebarView === 'files' ? (
-            <FilesSidebar
-              sessionId={sessionId}
-              onOpenFolderEntry={onOpenFolderEntry}
-            />
-          ) : (
-            <div className="px-2 py-1.5">
+            {/* Both panels stay mounted so FilesSidebar keeps its folder/tree
+                state while the Outline tab is active; only the inactive panel
+                is hidden (R6B review blocker: Open Folder → expand → Outline
+                → Files must preserve the tree). */}
+            <div
+              data-testid="sidebar-files-panel"
+              className={cn(sidebarView !== 'files' && 'hidden')}
+            >
+              <FilesSidebar
+                sessionId={sessionId}
+                onOpenFolderEntry={onOpenFolderEntry}
+                onRecoveryError={onRecoveryError}
+              />
+            </div>
+            <div
+              data-testid="sidebar-outline-panel"
+              className={cn(
+                'px-2 py-1.5',
+                sidebarView !== 'outline' && 'hidden',
+              )}
+            >
               <p className="m-0 text-[10.5px] leading-[1.5] text-faint">
                 No document open.
               </p>
             </div>
-          )}
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>

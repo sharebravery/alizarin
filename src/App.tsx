@@ -182,6 +182,10 @@ function App() {
     [],
   )
 
+  const handleReportRecoveryError = useCallback(() => {
+    controllerRef.current?.reportRecoveryError()
+  }, [])
+
   const presentRecoverableError = useCallback(
     (controller: DocumentLifecycleController, surface: LifecycleErrorSurface) => {
       lifecycleErrorResolverRef.current = (choice) => {
@@ -350,6 +354,7 @@ function App() {
         <Sidebar
           sessionId={lifecycleState?.sessionId ?? null}
           onOpenFolderEntry={handleOpenFolderEntry}
+          onRecoveryError={handleReportRecoveryError}
         />
         <div className="flex min-w-0 flex-1 flex-col">
           <Titlebar

@@ -56,6 +56,13 @@ export type FilesSidebarProps = {
   /** Current renderer session identity; changes trigger an active-row refresh. */
   sessionId: string | null
   onOpenFolderEntry: (entryId: string) => Promise<FolderEntryOpenOutcome>
+  /**
+   * Narrow lifecycle recovery entry (R6B review blocker): called ONLY for
+   * typed `recovery-error` from snapshot / openFolder / listFolderChildren.
+   * Folder read/entry errors stay folder-UI errors and never enter document
+   * recovery.
+   */
+  onRecoveryError: () => void
 }
 
 /** Renderer-owned compact copy for typed folder failures (never raw Rust/OS
@@ -78,6 +85,7 @@ function compactFolderCopy(kind: string): string {
 export function FilesSidebar({
   sessionId,
   onOpenFolderEntry,
+  onRecoveryError,
 }: FilesSidebarProps) {
   const [folder, setFolder] = useState<OpenedFolder | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
@@ -94,18 +102,41 @@ export function FilesSidebar({
   const [entryError, setEntryError] = useState<string | null>(null)
   const [activeEntryId, setActiveEntryId] = useState<string | null>(null)
   const generationRef = useRef(0)
+  // Latest-request token for folder_snapshot: only the most recent request may
+  // apply its result (review blocker - stale snapshot responses must never
+  // update the active row).
+  const snapshotRequestRef = useRef(0)
 
   const refreshActiveEntry = useCallback(async () => {
+    const requestToken = snapshotRequestRef.current + 1
+    snapshotRequestRef.current = requestToken
+    const generation = generationRef.current
     try {
       const snapshot = await platform.folders.snapshot()
+      if (
+        snapshotRequestRef.current !== requestToken ||
+        generationRef.current !== generation
+      ) {
+        return // stale request or stale folder; never apply
+      }
       setActiveEntryId(
         snapshot.kind === 'ready' ? snapshot.activeEntryId : null,
       )
-    } catch {
-      // Snapshot is presentation-only; a failure never changes folder or
-      // document state and must not enter recovery-error.
+    } catch (error) {
+      if (
+        snapshotRequestRef.current !== requestToken ||
+        generationRef.current !== generation
+      ) {
+        return
+      }
+      if (isRecoveryError(error)) {
+        // Authoritative Rust state cannot be trusted: route into the existing
+        // lifecycle recovery path (readonly + RecoveryErrorBanner).
+        onRecoveryError()
+      }
+      // Other snapshot failures are presentation-only and stay quiet.
     }
-  }, [])
+  }, [onRecoveryError])
 
   // Initial refresh + document session identity changes (R6B): after a
   // successful Open/Save As/New the sessionId prop changes and the active
@@ -120,6 +151,9 @@ export function FilesSidebar({
       // folder, and all old expansion/cache state is cleared.
       generationRef.current += 1
       setFolder(next)
+      // A new folder never inherits the old folder's active entry; the fresh
+      // snapshot request below may then re-highlight inside the new root.
+      setActiveEntryId(null)
       setExpanded(new Set())
       setChildrenByParent(new Map())
       setLoadingParents(new Set())
@@ -140,13 +174,15 @@ export function FilesSidebar({
         adoptFolder({ displayName: result.displayName, children: result.children })
       }
     } catch (error) {
-      if (isOpenFolderError(error)) {
+      if (isRecoveryError(error)) {
+        onRecoveryError()
+      } else if (isOpenFolderError(error)) {
         setFolderError(compactFolderCopy(error.kind))
       } else {
         setFolderError(compactFolderCopy('read-failed'))
       }
     }
-  }, [adoptFolder])
+  }, [adoptFolder, onRecoveryError])
 
   const toggleFolder = useCallback(
     async (child: FolderChild, open: boolean) => {
@@ -183,6 +219,10 @@ export function FilesSidebar({
         if (generationRef.current !== generation) {
           return
         }
+        if (isRecoveryError(error)) {
+          onRecoveryError()
+          return
+        }
         const kind =
           typeof error === 'object' && error !== null && 'kind' in error
             ? String((error as { kind: unknown }).kind)
@@ -200,7 +240,7 @@ export function FilesSidebar({
         }
       }
     },
-    [childrenByParent],
+    [childrenByParent, onRecoveryError],
   )
 
   const handleFileClick = useCallback(
@@ -493,5 +533,15 @@ function isOpenFolderError(
     'kind' in error &&
     ((error as { kind: unknown }).kind === 'read-failed' ||
       (error as { kind: unknown }).kind === 'recovery-error')
+  )
+}
+
+/** Typed folder `recovery-error` narrow guard (review blocker 4). */
+function isRecoveryError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    (error as { kind: unknown }).kind === 'recovery-error'
   )
 }

@@ -376,6 +376,19 @@ export class DocumentLifecycleController {
   }
 
   /**
+   * Narrow, idempotent public recovery entry for authoritative Rust
+   * `recovery-error` surfaced on folder surfaces (R6B review blocker).
+   *
+   * It only calls the existing fail-closed latch: the document lifecycle
+   * enters `recovery-error`, the editor is made readonly and the existing
+   * RecoveryErrorBanner path takes over. Folder read/entry failures must
+   * never reach this entry - only typed `recovery-error` may.
+   */
+  reportRecoveryError(): void {
+    this.enterRecoveryError()
+  }
+
+  /**
    * Public Save As entry.
    *
    * Save As is an identity transition (unless Rust routes it back to the

@@ -50,12 +50,17 @@ beforeEach(() => {
 
 let container: HTMLElement
 let root: Root
+let onRecoveryError: ReturnType<typeof vi.fn>
 
 function renderSidebar(onOpenFolderEntry: (id: string) => Promise<FolderEntryOpenOutcome>, sessionId: string | null = null) {
   act(() => {
     root.render(
       <SidebarProvider>
-        <FilesSidebar sessionId={sessionId} onOpenFolderEntry={onOpenFolderEntry} />
+        <FilesSidebar
+          sessionId={sessionId}
+          onOpenFolderEntry={onOpenFolderEntry}
+          onRecoveryError={onRecoveryError}
+        />
       </SidebarProvider>,
     )
   })
@@ -94,6 +99,22 @@ const ROOT_B: OpenFolderResult = {
   children: [{ id: 'b.md', name: 'b.md', kind: 'file' }],
 }
 
+/** Two folders that both contain a file with the same relative id. */
+const ROOT_A_SAME_NAME: OpenFolderResult = {
+  kind: 'opened',
+  displayName: 'docs-a',
+  children: [
+    { id: 'sub', name: 'sub', kind: 'folder' },
+    { id: 'README.md', name: 'README.md', kind: 'file' },
+  ],
+}
+
+const ROOT_B_SAME_NAME: OpenFolderResult = {
+  kind: 'opened',
+  displayName: 'docs-b',
+  children: [{ id: 'README.md', name: 'README.md', kind: 'file' }],
+}
+
 const SUB_CHILDREN: ListFolderChildrenResult = {
   kind: 'children',
   children: [
@@ -120,6 +141,7 @@ function errorText(): string | null {
 
 describe('FilesSidebar', () => {
   beforeEach(() => {
+    onRecoveryError = vi.fn()
     mockedInvoke.mockReset()
     mockedInvoke.mockImplementation((cmd: string) => {
       switch (cmd) {
@@ -447,5 +469,154 @@ describe('FilesSidebar', () => {
 
     expect(onOpenFolderEntry).toHaveBeenCalledWith('a.md')
     expect(fileRow('a.md')?.getAttribute('aria-current')).toBe('true')
+  })
+
+  it('ignores a delayed snapshot response from the previous folder (same-name README.md regression)', async () => {
+    const snapshotRequests: Array<{
+      resolve: (value: unknown) => void
+    }> = []
+    let openFolderCalls = 0
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        const request = deferred<unknown>()
+        snapshotRequests.push(request)
+        return request.promise
+      }
+      if (cmd === 'open_folder') {
+        openFolderCalls += 1
+        return Promise.resolve(
+          openFolderCalls === 1 ? ROOT_A_SAME_NAME : ROOT_B_SAME_NAME,
+        )
+      }
+      return Promise.resolve({ kind: 'canceled' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    await flush()
+
+    // Open folder A (its snapshot request stays in flight).
+    act(() => {
+      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
+    })
+    await flush()
+
+    // Switch to folder B while A's snapshot is still pending.
+    act(() => {
+      document.querySelector<HTMLButtonElement>('[data-testid="files-change-folder"]')?.click()
+    })
+    await flush()
+    expect(document.querySelector('[data-testid="files-folder-name"]')?.textContent).toBe('docs-b')
+
+    // B's snapshot resolves first: no active document inside B.
+    act(() => {
+      snapshotRequests[2].resolve({
+        kind: 'ready',
+        displayName: 'docs-b',
+        activeEntryId: null,
+      })
+    })
+    await flush()
+    expect(fileRow('README.md')?.getAttribute('aria-current')).toBeNull()
+
+    // A's delayed snapshot (old folder, activeEntryId README.md) lands last
+    // and must NOT highlight B's same-named README.md row.
+    act(() => {
+      snapshotRequests[1].resolve({
+        kind: 'ready',
+        displayName: 'docs-a',
+        activeEntryId: 'README.md',
+      })
+    })
+    await flush()
+    expect(fileRow('README.md')?.getAttribute('aria-current')).toBeNull()
+    expect(
+      document.querySelector('[data-testid="file-row"][aria-current="true"]'),
+    ).toBeNull()
+
+    // The mount-time snapshot request is also stale and ignored.
+    act(() => {
+      snapshotRequests[0].resolve({
+        kind: 'ready',
+        displayName: 'docs-a',
+        activeEntryId: 'README.md',
+      })
+    })
+    await flush()
+    expect(
+      document.querySelector('[data-testid="file-row"][aria-current="true"]'),
+    ).toBeNull()
+  })
+
+  it('routes typed recovery-error from openFolder into the lifecycle recovery entry', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'open_folder') {
+        return Promise.reject({ kind: 'recovery-error', message: 'poisoned' })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+
+    act(() => {
+      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
+    })
+    await flush()
+
+    expect(onRecoveryError).toHaveBeenCalledTimes(1)
+    expect(errorText()).toBeNull()
+  })
+
+  it('routes typed recovery-error from folder_snapshot into the lifecycle recovery entry', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.reject({ kind: 'recovery-error', message: 'poisoned' })
+      }
+      return Promise.resolve({ kind: 'canceled' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    await flush()
+
+    expect(onRecoveryError).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes typed recovery-error from lazy listing into the lifecycle recovery entry', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'open_folder') {
+        return Promise.resolve(ROOT_A)
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.reject({ kind: 'recovery-error', message: 'poisoned' })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    act(() => {
+      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
+    })
+    await flush()
+
+    act(() => {
+      folderRow('sub')?.click()
+    })
+    await flush()
+
+    expect(onRecoveryError).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-testid="folder-load-error"]')).toBeNull()
+  })
+
+  it('never routes read-failed folder errors into lifecycle recovery', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'open_folder') {
+        return Promise.reject({ kind: 'read-failed', message: 'boom' })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+
+    act(() => {
+      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
+    })
+    await flush()
+
+    expect(onRecoveryError).not.toHaveBeenCalled()
+    expect(errorText()).toBe('Could not read this folder.')
   })
 })

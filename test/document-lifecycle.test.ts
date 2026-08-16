@@ -2757,6 +2757,72 @@ describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', ()
   })
 })
 
+describe('DocumentLifecycleController reportRecoveryError (R6B)', () => {
+  beforeEach(() => {
+    mockedSaveDocument.mockReset()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedPrepareOpenFolderEntry.mockReset()
+    mockedFocusByLabel.mockReset()
+    mockedFocusByLabel.mockResolvedValue(undefined)
+  })
+
+  it('enters the existing recovery-error state and makes the editor readonly', () => {
+    const controller = new DocumentLifecycleController()
+    const { port } = makePort('content')
+    controller.bindDocumentPort(port)
+    controller.applyCommittedFileIdentity('session-1', '/tmp/a.md')
+
+    controller.reportRecoveryError()
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/a.md',
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+  })
+
+  it('blocks further document and folder operations like the existing recovery latch', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port } = makePort('content')
+    controller.bindDocumentPort(port)
+
+    controller.reportRecoveryError()
+
+    await expect(controller.save()).resolves.toEqual({ kind: 'recovery-error' })
+    await expect(controller.openDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+    await expect(controller.openFolderEntry('a.md')).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+    await expect(controller.newDocument()).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+    expect(mockedOpenDocument).not.toHaveBeenCalled()
+    expect(mockedPrepareOpenFolderEntry).not.toHaveBeenCalled()
+    expect(mockedClearActive).not.toHaveBeenCalled()
+  })
+
+  it('is idempotent when called repeatedly', () => {
+    const controller = new DocumentLifecycleController()
+    const { port } = makePort('content')
+    controller.bindDocumentPort(port)
+
+    controller.reportRecoveryError()
+    controller.reportRecoveryError()
+    controller.reportRecoveryError()
+
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(false)
+  })
+})
+
 describe('DocumentLifecycleController Save As orchestration', () => {
   beforeEach(() => {
     mockedSaveDocument.mockReset()
