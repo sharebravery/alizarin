@@ -7,10 +7,13 @@ import { EditorPane } from '@/components/EditorPane'
 import { DirtyGuardDialog } from '@/components/DirtyGuardDialog'
 import { LifecycleErrorDialog } from '@/components/LifecycleErrorDialog'
 import { RecoveryErrorBanner } from '@/components/RecoveryErrorBanner'
+import { SidebarProvider } from '@/components/ui/sidebar'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { platform } from '@/platform'
 import type {
   DirtyGuardChoice,
   DocumentLifecycleState,
+  FolderEntryOpenOutcome,
   LifecycleErrorChoice,
   LifecycleErrorSurface,
   NormalSaveOutcome,
@@ -69,6 +72,7 @@ function recoverableSurfaceFromOutcome(
 
 function App() {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
+  const setSidebarOpen = useUiStore((s) => s.setSidebarOpen)
   const controllerRef = useRef<DocumentLifecycleController | null>(null)
   if (controllerRef.current === null) {
     controllerRef.current = new DocumentLifecycleController()
@@ -166,6 +170,17 @@ function App() {
   const handleOpenFile = useCallback(() => {
     void controllerRef.current?.openDocument()
   }, [])
+
+  const handleOpenFolderEntry = useCallback(
+    (entryId: string): Promise<FolderEntryOpenOutcome> => {
+      const controller = controllerRef.current
+      if (controller === null) {
+        return Promise.resolve({ kind: 'recovery-error' })
+      }
+      return controller.openFolderEntry(entryId)
+    },
+    [],
+  )
 
   const presentRecoverableError = useCallback(
     (controller: DocumentLifecycleController, surface: LifecycleErrorSurface) => {
@@ -325,46 +340,53 @@ function App() {
   }, [])
 
   return (
-    <div
-      className="app flex h-screen overflow-hidden bg-background font-ui text-foreground"
-      data-testid="alizarin-shell"
-    >
-      <Sidebar />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Titlebar
-          state={lifecycleState}
-          onNewDocument={handleNewDocument}
-          onOpenFile={handleOpenFile}
-          onSave={handleSave}
-          onSaveAs={handleSaveAs}
-          onNewWindow={handleNewWindow}
-          onOpenError={handleOpenError}
+    <TooltipProvider>
+      <SidebarProvider
+        open={sidebarOpen}
+        onOpenChange={setSidebarOpen}
+        className="flex h-screen overflow-hidden bg-background font-ui text-foreground"
+        data-testid="alizarin-shell"
+      >
+        <Sidebar
+          sessionId={lifecycleState?.sessionId ?? null}
+          onOpenFolderEntry={handleOpenFolderEntry}
         />
         <div className="flex min-w-0 flex-1 flex-col">
-          <RecoveryErrorBanner
-            open={lifecycleState?.transitionState === 'recovery-error'}
-            onCloseWindow={() => {
-              void controllerRef.current?.closeWindow()
-            }}
+          <Titlebar
+            state={lifecycleState}
+            onNewDocument={handleNewDocument}
+            onOpenFile={handleOpenFile}
+            onSave={handleSave}
+            onSaveAs={handleSaveAs}
+            onNewWindow={handleNewWindow}
+            onOpenError={handleOpenError}
           />
-          <EditorPane onDocumentPort={bindDocumentPort} />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <RecoveryErrorBanner
+              open={lifecycleState?.transitionState === 'recovery-error'}
+              onCloseWindow={() => {
+                void controllerRef.current?.closeWindow()
+              }}
+            />
+            <EditorPane onDocumentPort={bindDocumentPort} />
+          </div>
         </div>
-      </div>
-      <DirtyGuardDialog
-        open={dirtyGuard !== null}
-        displayPath={dirtyGuard?.displayPath ?? null}
-        onSave={() => resolveDirtyGuard('save')}
-        onDiscard={() => resolveDirtyGuard('discard')}
-        onCancel={() => resolveDirtyGuard('cancel')}
-      />
-      <LifecycleErrorDialog
-        open={lifecycleError !== null}
-        surface={lifecycleError}
-        onSaveAs={() => resolveLifecycleError('save-as')}
-        onKeepEditing={() => resolveLifecycleError('keep-editing')}
-        onOk={() => resolveLifecycleError('ok')}
-      />
-    </div>
+        <DirtyGuardDialog
+          open={dirtyGuard !== null}
+          displayPath={dirtyGuard?.displayPath ?? null}
+          onSave={() => resolveDirtyGuard('save')}
+          onDiscard={() => resolveDirtyGuard('discard')}
+          onCancel={() => resolveDirtyGuard('cancel')}
+        />
+        <LifecycleErrorDialog
+          open={lifecycleError !== null}
+          surface={lifecycleError}
+          onSaveAs={() => resolveLifecycleError('save-as')}
+          onKeepEditing={() => resolveLifecycleError('keep-editing')}
+          onOk={() => resolveLifecycleError('ok')}
+        />
+      </SidebarProvider>
+    </TooltipProvider>
   )
 }
 

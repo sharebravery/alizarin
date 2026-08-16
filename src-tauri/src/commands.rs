@@ -36,10 +36,12 @@ use uuid::Uuid;
 
 use crate::error::{CommandError, CommandResult};
 use crate::folder::{
-    list_folder_children_core, open_folder_flow, prepare_folder_entry_core,
-    ListFolderChildrenError, ListFolderChildrenResult, OpenFolderError, OpenFolderResult,
-    PrepareFolderEntryError,
+    folder_snapshot_core, list_folder_children_core, open_folder_flow, prepare_folder_entry_core,
+    FolderSnapshot, FolderSnapshotError, ListFolderChildrenError, ListFolderChildrenResult,
+    OpenFolderError, OpenFolderResult, PrepareFolderEntryError,
 };
+#[cfg(feature = "e2e")]
+use crate::folder::open_folder_core;
 use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
 use crate::open::{
     abort_open_core, commit_open_core, open_flow, AbortOpenResult, OpenCommitResult,
@@ -189,6 +191,21 @@ pub fn list_folder_children(
     list_folder_children_core(&state, window.label(), parent_entry_id.as_deref())
 }
 
+/// Return the caller window's folder/active-file presentation snapshot.
+///
+/// Pure state read: no filesystem work and no mutation. `none` when the
+/// window has no `FolderContext`; otherwise the display name plus the active
+/// document's relative entry id when its canonical path is inside the folder
+/// root (`null` otherwise). Absolute paths are never exposed
+/// (R6_FOLDER_SIDEBAR.md §3-4).
+#[tauri::command]
+pub fn folder_snapshot(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<FolderSnapshot, FolderSnapshotError> {
+    folder_snapshot_core(&state, window.label())
+}
+
 /// Prepare an Open identity transition for a folder entry by delegating into
 /// the existing Open preparation authority.
 ///
@@ -268,6 +285,25 @@ pub fn open_file_for_e2e(
     path: String,
 ) -> Result<OpenDocumentResult, OpenDocumentError> {
     open_flow(&state, window.label(), Some(PathBuf::from(path)))
+}
+
+/// E2E-only folder setup: establish the caller window's `FolderContext` for a
+/// real fixture directory without the native folder picker.
+///
+/// Compiled only under the `e2e` Cargo feature; never part of normal/release
+/// builds. It delegates to the unchanged `open_folder_core` (canonical root,
+/// deterministic immediate-children listing and per-window context update all
+/// stay authoritative), so it is a test-harness seam - the same category as
+/// `open_file_for_e2e` / `poison_documents` - not a production generic
+/// filesystem/path API (R6_FOLDER_SIDEBAR.md §4, IMPLEMENTATION_PLAN.md §8).
+#[cfg(feature = "e2e")]
+#[tauri::command]
+pub fn open_folder_for_e2e(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<OpenFolderResult, OpenFolderError> {
+    open_folder_core(&state, window.label(), &PathBuf::from(path))
 }
 
 /// Save As for the caller's document through the native Save dialog.

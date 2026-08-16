@@ -11,6 +11,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 
 /**
  * R1 titlebar: the Alizarin visual frame plus the shell-level chrome.
@@ -118,19 +123,25 @@ export function Titlebar({
       data-tauri-drag-region
     >
       <div className="flex min-w-0 items-center gap-3" data-tauri-drag-region>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="Toggle sidebar"
-          aria-pressed={sidebarOpen}
-          title="Toggle sidebar · Cmd/Ctrl Shift L"
-          data-testid="sidebar-toggle"
-          className={sidebarOpen ? 'bg-accent text-accent-strong' : ''}
-          onClick={toggleSidebar}
-        >
-          <PanelLeft aria-hidden="true" className="size-3.5" />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Toggle sidebar"
+                aria-pressed={sidebarOpen}
+                data-testid="sidebar-toggle"
+                className={sidebarOpen ? 'bg-accent text-accent-strong' : ''}
+                onClick={toggleSidebar}
+              >
+                <PanelLeft aria-hidden="true" className="size-3.5" />
+              </Button>
+            }
+          />
+          <TooltipContent>Toggle sidebar · Cmd/Ctrl Shift L</TooltipContent>
+        </Tooltip>
       </div>
 
       <div
@@ -162,39 +173,51 @@ export function Titlebar({
           </span>
         )}
         {!saving && conflictOrError && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            data-testid="titlebar-warning"
-            aria-label={warningLabel}
-            title={lifecycleCopy.titlebarStatus.showError}
-            className="ml-1.5 shrink-0 text-accent-strong hover:bg-accent"
-            onClick={onOpenError}
-          >
-            <TriangleAlert aria-hidden="true" className="size-3.5" />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  data-testid="titlebar-warning"
+                  aria-label={warningLabel}
+                  className="ml-1.5 shrink-0 text-accent-strong hover:bg-accent"
+                  onClick={onOpenError}
+                >
+                  <TriangleAlert aria-hidden="true" className="size-3.5" />
+                </Button>
+              }
+            />
+            <TooltipContent>{lifecycleCopy.titlebarStatus.showError}</TooltipContent>
+          </Tooltip>
         )}
       </div>
 
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <div className="flex items-center justify-self-end" data-tauri-drag-region>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={lifecycleCopy.documentMenu.openMenu}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                title={lifecycleCopy.documentMenu.openMenu}
-                data-testid="document-menu-button"
-              />
-            }
-          >
-            <Ellipsis aria-hidden="true" className="size-3.5" />
-          </DropdownMenuTrigger>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={lifecycleCopy.documentMenu.openMenu}
+                      aria-haspopup="menu"
+                      aria-expanded={menuOpen}
+                      data-testid="document-menu-button"
+                    />
+                  }
+                >
+                  <Ellipsis aria-hidden="true" className="size-3.5" />
+                </DropdownMenuTrigger>
+              }
+            />
+            <TooltipContent>{lifecycleCopy.documentMenu.openMenu}</TooltipContent>
+          </Tooltip>
         </div>
         <DropdownMenuContent
           className="z-[40] w-[182px] rounded-md border border-border bg-[color-mix(in_srgb,var(--paper)_96%,transparent)] p-[5px] shadow-menu backdrop-blur-[16px]"

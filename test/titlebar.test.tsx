@@ -167,7 +167,9 @@ describe('Titlebar document identity and status', () => {
     const warning = warningIndicator()
     expect(warning).not.toBeNull()
     expect(warning?.getAttribute('aria-label')).toBe('Save conflict')
-    expect(warning?.getAttribute('title')).toBe('Show error details')
+    // R6B UI migration: icon-only controls use the shadcn Tooltip, not the
+    // browser `title` attribute as the primary tooltip interaction.
+    expect(warning?.hasAttribute('title')).toBe(false)
     expect(dirtyDot()).toBeNull()
     expect(savingLabel()).toBeNull()
   })

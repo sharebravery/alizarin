@@ -37,6 +37,15 @@ vi.mock('@/platform', () => ({
       commitSaveAs: vi.fn(),
       abortSaveAs: vi.fn(),
     },
+    folders: {
+      openFolder: vi.fn(),
+      listFolderChildren: vi.fn(),
+      snapshot: vi.fn(),
+      prepareOpenFolderEntry: vi.fn(),
+    },
+    windows: {
+      focusByLabel: vi.fn(),
+    },
   },
 }))
 
@@ -48,6 +57,10 @@ const mockedAbortOpen = vi.mocked(platform.documents.abortOpen)
 const mockedSaveAsDocument = vi.mocked(platform.documents.saveAsDocument)
 const mockedCommitSaveAs = vi.mocked(platform.documents.commitSaveAs)
 const mockedAbortSaveAs = vi.mocked(platform.documents.abortSaveAs)
+const mockedPrepareOpenFolderEntry = vi.mocked(
+  platform.folders.prepareOpenFolderEntry,
+)
+const mockedFocusByLabel = vi.mocked(platform.windows.focusByLabel)
 
 const INITIAL_STATE: DocumentLifecycleState = {
   sessionId: null,
@@ -2408,6 +2421,339 @@ describe('DocumentLifecycleController Open orchestration', () => {
       'sessionId',
       'transitionState',
     ])
+  })
+})
+
+describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', () => {
+  beforeEach(() => {
+    mockedSaveDocument.mockReset()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedClearActive.mockReset()
+    mockedClearActive.mockResolvedValue({ kind: 'cleared' })
+    mockedOpenDocument.mockReset()
+    mockedCommitOpen.mockReset()
+    mockedAbortOpen.mockReset()
+    mockedPrepareOpenFolderEntry.mockReset()
+    mockedFocusByLabel.mockReset()
+    mockedFocusByLabel.mockResolvedValue(undefined)
+  })
+
+  function makeActiveController(initialMarkdown = '') {
+    const controller = new DocumentLifecycleController()
+    const portHarness = makePort(initialMarkdown)
+    controller.bindDocumentPort(portHarness.port)
+    controller.applyCommittedFileIdentity('session-1', '/tmp/old.md')
+    return { controller, ...portHarness }
+  }
+
+  const preparedResult: Extract<OpenDocumentResult, { kind: 'prepared' }> = {
+    kind: 'prepared',
+    opId: 'op-folder-1',
+    markdown: '# folder content',
+    displayPath: 'folder.md',
+  }
+
+  it('clean folder file switch reuses the prepared Open commit path', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedPrepareOpenFolderEntry.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-2',
+      displayPath: 'folder.md',
+    })
+
+    await expect(controller.openFolderEntry('folder.md')).resolves.toEqual({
+      kind: 'completed',
+    })
+
+    expect(mockedPrepareOpenFolderEntry).toHaveBeenCalledWith('folder.md')
+    expect(port.replaceMarkdown).toHaveBeenCalledWith('# folder content')
+    expect(mockedCommitOpen).toHaveBeenCalledWith('op-folder-1')
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-2',
+      displayPath: 'folder.md',
+      dirty: false,
+      editRevision: 0,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it('dirty folder entry open: Cancel keeps the old document untouched', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+
+    const openPromise = controller.openFolderEntry('folder.md')
+    await flush()
+
+    expect(guard.requests).toHaveLength(1)
+    expect(guard.requests[0].displayPath).toBe('/tmp/old.md')
+    expect(mockedPrepareOpenFolderEntry).not.toHaveBeenCalled()
+
+    guard.requests[0].resolve('cancel')
+    await expect(openPromise).resolves.toEqual({ kind: 'canceled' })
+
+    expect(mockedPrepareOpenFolderEntry).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      dirty: true,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('dirty folder entry open: Discard switches to the folder file', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedPrepareOpenFolderEntry.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-2',
+      displayPath: 'folder.md',
+    })
+
+    const openPromise = controller.openFolderEntry('folder.md')
+    await flush()
+    guard.requests[0].resolve('discard')
+
+    await expect(openPromise).resolves.toEqual({ kind: 'completed' })
+    expect(mockedPrepareOpenFolderEntry).toHaveBeenCalledWith('folder.md')
+    expect(port.replaceMarkdown).toHaveBeenCalledWith('# folder content')
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-2',
+      displayPath: 'folder.md',
+      dirty: false,
+      editRevision: 0,
+      transitionState: 'idle',
+    })
+  })
+
+  it('dirty folder entry open: guarded Save succeeds before switching', async () => {
+    const { controller, setMarkdown, emitUserEdit } =
+      makeActiveController('old content')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedPrepareOpenFolderEntry.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-2',
+      displayPath: 'folder.md',
+    })
+
+    const openPromise = controller.openFolderEntry('folder.md')
+    await flush()
+    guard.requests[0].resolve('save')
+
+    await expect(openPromise).resolves.toEqual({ kind: 'completed' })
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'unsaved edits')
+    expect(mockedSaveDocument.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedPrepareOpenFolderEntry.mock.invocationCallOrder[0],
+    )
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-2',
+      displayPath: 'folder.md',
+      dirty: false,
+      editRevision: 0,
+      transitionState: 'idle',
+    })
+  })
+
+  it('reuses the existing rollback when folder-entry commit returns superseded', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedPrepareOpenFolderEntry.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockRejectedValueOnce({
+      kind: 'superseded',
+      opId: 'op-folder-1',
+    })
+
+    await expect(controller.openFolderEntry('folder.md')).resolves.toEqual({
+      kind: 'superseded',
+    })
+
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(1, '# folder content')
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(2, 'old content')
+    expect(mockedAbortOpen).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('reuses rollback + recovery-error when folder-entry commit fails closed', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedPrepareOpenFolderEntry.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockRejectedValueOnce({
+      kind: 'recovery-error',
+      message: 'poisoned lock',
+    })
+
+    await expect(controller.openFolderEntry('folder.md')).resolves.toEqual({
+      kind: 'recovery-error',
+    })
+
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(1, '# folder content')
+    expect(port.replaceMarkdown).toHaveBeenNthCalledWith(2, 'old content')
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+    expect(port.setEditable).not.toHaveBeenCalledWith(true)
+  })
+
+  it('busy leaves the current document unchanged', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedPrepareOpenFolderEntry.mockResolvedValue({
+      kind: 'busy',
+      displayPath: 'folder.md',
+    })
+
+    await expect(controller.openFolderEntry('folder.md')).resolves.toEqual({
+      kind: 'busy',
+      displayPath: 'folder.md',
+    })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedCommitOpen).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('already-open focuses the owner and never creates a second writer', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedPrepareOpenFolderEntry.mockResolvedValue({
+      kind: 'already-open',
+      window: 'editor-2',
+      displayPath: 'folder.md',
+    })
+
+    await expect(controller.openFolderEntry('folder.md')).resolves.toEqual({
+      kind: 'already-open',
+      window: 'editor-2',
+      displayPath: 'folder.md',
+    })
+
+    expect(mockedFocusByLabel).toHaveBeenCalledWith('editor-2')
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedCommitOpen).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('a focus failure after already-open never changes the document', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedPrepareOpenFolderEntry.mockResolvedValue({
+      kind: 'already-open',
+      window: 'editor-2',
+      displayPath: 'folder.md',
+    })
+    mockedFocusByLabel.mockRejectedValue(new Error('focus failed'))
+
+    await expect(controller.openFolderEntry('folder.md')).resolves.toEqual({
+      kind: 'already-open',
+      window: 'editor-2',
+      displayPath: 'folder.md',
+    })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('entry-unavailable keeps the current document untouched', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedPrepareOpenFolderEntry.mockRejectedValueOnce({
+      kind: 'entry-unavailable',
+      message: 'gone',
+    })
+
+    await expect(controller.openFolderEntry('ghost.md')).resolves.toEqual({
+      kind: 'entry-unavailable',
+      message: 'gone',
+    })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedCommitOpen).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+  })
+
+  it('no-folder-context keeps the current document untouched', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedPrepareOpenFolderEntry.mockRejectedValueOnce({
+      kind: 'no-folder-context',
+    })
+
+    await expect(controller.openFolderEntry('a.md')).resolves.toEqual({
+      kind: 'no-folder-context',
+    })
+
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedCommitOpen).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
+  })
+
+  it('folder entry read failure reuses the read-error dialog semantics', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const errors = makeLifecycleErrorHarness()
+    controller.bindLifecycleErrorPresenter(errors.presenter)
+    mockedPrepareOpenFolderEntry.mockRejectedValueOnce({
+      kind: 'read-failed',
+      message: 'file gone',
+    })
+
+    const openPromise = controller.openFolderEntry('folder.md')
+    await flush()
+
+    expect(errors.requests[0].surface).toEqual({
+      kind: 'read-error',
+      displayPath: '/tmp/old.md',
+    })
+    errors.requests[0].resolve('ok')
+
+    await expect(openPromise).resolves.toEqual({
+      kind: 'read-failed',
+      message: 'file gone',
+    })
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1',
+      displayPath: '/tmp/old.md',
+      transitionState: 'idle',
+    })
   })
 })
 

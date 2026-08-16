@@ -5,6 +5,8 @@ import type {
   CommitOpenError,
   OpenDocumentError,
   OpenDocumentResult,
+  PrepareFolderEntryError,
+  PrepareFolderEntryResult,
   SaveAsCommitError,
   SaveAsCommitResult,
   SaveAsDocumentError,
@@ -134,6 +136,29 @@ export type NewDocumentOutcome =
 export type OpenDocumentOutcome =
   | { kind: 'completed' }
   | { kind: 'canceled' }
+  | { kind: 'already-open'; window: string; displayPath: string }
+  | { kind: 'busy'; displayPath: string }
+  | { kind: 'superseded' }
+  | { kind: 'read-failed'; message: string }
+  | { kind: 'editor-unavailable' }
+  | { kind: 'recovery-error' }
+
+/**
+ * Renderer-owned folder-entry Open outcome for R6B.
+ *
+ * Mirrors `OpenDocumentOutcome` for the folder surface and adds the two
+ * folder-specific kinds: `no-folder-context` and `entry-unavailable`. Those
+ * never touch document identity and never enter recovery-error; the Sidebar
+ * renders a compact inline error. `read-failed` keeps the existing Open
+ * read-error dialog semantics (the controller presents it). `already-open`
+ * requests owner-window focus and never creates a second writer; `busy`
+ * leaves the current document unchanged.
+ */
+export type FolderEntryOpenOutcome =
+  | { kind: 'completed' }
+  | { kind: 'canceled' }
+  | { kind: 'no-folder-context' }
+  | { kind: 'entry-unavailable'; message: string }
   | { kind: 'already-open'; window: string; displayPath: string }
   | { kind: 'busy'; displayPath: string }
   | { kind: 'superseded' }
@@ -325,6 +350,29 @@ export class DocumentLifecycleController {
       return Promise.resolve({ kind: 'recovery-error' })
     }
     return this.enqueueIdentity(() => this.runOpenIdentity())
+  }
+
+  /**
+   * Public folder-entry Open entry (R6B).
+   *
+   * Identical identity-lane semantics to `openDocument()` with a different
+   * preparation source: `platform.folders.prepareOpenFolderEntry(entryId)`
+   * re-resolves and re-validates the relative entry id in Rust and delegates
+   * into the same Open preparation core. After preparation the prepared path
+   * reuses the existing `runPreparedOpen` (replace → commit → rollback) - no
+   * second Open lifecycle and no duplicated Dirty Guard / readonly admission /
+   * write-lane drain / commit / rollback / recovery-error handling. Folder
+   * errors (`no-folder-context`, `entry-unavailable`) leave the current
+   * document completely unchanged and never enter recovery-error; a true Open
+   * read failure keeps the existing recoverable read-error dialog semantics.
+   * `already-open` requests owner-window focus and never creates a second
+   * writable document; `busy` leaves the document unchanged.
+   */
+  openFolderEntry(entryId: string): Promise<FolderEntryOpenOutcome> {
+    if (this.recoveryError) {
+      return Promise.resolve({ kind: 'recovery-error' })
+    }
+    return this.enqueueIdentity(() => this.runFolderEntryOpenIdentity(entryId))
   }
 
   /**
@@ -677,6 +725,145 @@ export class DocumentLifecycleController {
       { kind: 'canceled' },
       (context) => this.runOpenCore(context.port, context.previousMarkdown),
     )
+  }
+
+  private runFolderEntryOpenIdentity(
+    entryId: string,
+  ): Promise<FolderEntryOpenOutcome> {
+    return this.runIdentityOperation<FolderEntryOpenOutcome>(
+      'opening',
+      true,
+      { kind: 'canceled' },
+      (context) =>
+        this.runFolderEntryOpenCore(
+          entryId,
+          context.port,
+          context.previousMarkdown,
+        ),
+    )
+  }
+
+  private async runFolderEntryOpenCore(
+    entryId: string,
+    port: DocumentPort,
+    previousMarkdown: string,
+  ): Promise<FolderEntryOpenOutcome> {
+    let prepareResult: PrepareFolderEntryResult
+    try {
+      prepareResult = await platform.folders.prepareOpenFolderEntry(entryId)
+    } catch (error) {
+      if (isPrepareFolderEntryError(error)) {
+        switch (error.kind) {
+          case 'no-folder-context':
+            // Folder surface failure only: the current document is untouched
+            // and recovery-error is never entered (R6_FOLDER_SIDEBAR.md §10).
+            return { kind: 'no-folder-context' }
+          case 'entry-unavailable':
+            return { kind: 'entry-unavailable', message: error.message }
+          case 'read-failed':
+            // Delegated Open read failure: reuse the existing recoverable
+            // read-error dialog; OK dismisses with the old document intact.
+            await this.presentLifecycleError({
+              kind: 'read-error',
+              displayPath: this.state.displayPath,
+            })
+            return { kind: 'read-failed', message: error.message }
+          case 'superseded':
+            return { kind: 'superseded' }
+          case 'already-open':
+            this.requestOwnerFocus(error.window)
+            return {
+              kind: 'already-open',
+              window: error.window,
+              displayPath: error.displayPath,
+            }
+          case 'recovery-error':
+            this.enterRecoveryError()
+            return { kind: 'recovery-error' }
+        }
+      }
+
+      this.enterRecoveryError()
+      return { kind: 'recovery-error' }
+    }
+
+    switch (prepareResult.kind) {
+      case 'canceled':
+        // The folder prepare core has no dialog, so a canceled result is an
+        // internal contract break; fail closed rather than surfacing it as a
+        // user-facing outcome.
+        this.enterRecoveryError()
+        return { kind: 'recovery-error' }
+      case 'already-open':
+        this.requestOwnerFocus(prepareResult.window)
+        return {
+          kind: 'already-open',
+          window: prepareResult.window,
+          displayPath: prepareResult.displayPath,
+        }
+      case 'busy':
+        return { kind: 'busy', displayPath: prepareResult.displayPath }
+      case 'prepared':
+        return this.runFolderEntryPrepared(port, previousMarkdown, prepareResult)
+    }
+  }
+
+  /**
+   * Folder-entry prepared path: reuse the exact native Open continuation
+   * (replace → commit → rollback → recovery), then fold the outcome into the
+   * folder surface. `already-open` from a race between prepare and commit
+   * still requests owner focus.
+   */
+  private async runFolderEntryPrepared(
+    port: DocumentPort,
+    previousMarkdown: string,
+    prepared: Extract<OpenDocumentResult, { kind: 'prepared' }>,
+  ): Promise<FolderEntryOpenOutcome> {
+    const outcome = await this.runPreparedOpen(port, previousMarkdown, prepared)
+    if (outcome.kind === 'already-open') {
+      this.requestOwnerFocus(outcome.window)
+    }
+    return this.toFolderEntryOpenOutcome(outcome)
+  }
+
+  private toFolderEntryOpenOutcome(
+    outcome: OpenDocumentOutcome,
+  ): FolderEntryOpenOutcome {
+    switch (outcome.kind) {
+      case 'completed':
+        return { kind: 'completed' }
+      case 'canceled':
+        return { kind: 'canceled' }
+      case 'already-open':
+        return {
+          kind: 'already-open',
+          window: outcome.window,
+          displayPath: outcome.displayPath,
+        }
+      case 'busy':
+        return { kind: 'busy', displayPath: outcome.displayPath }
+      case 'superseded':
+        return { kind: 'superseded' }
+      case 'read-failed':
+        return { kind: 'read-failed', message: outcome.message }
+      case 'editor-unavailable':
+        return { kind: 'editor-unavailable' }
+      case 'recovery-error':
+        return { kind: 'recovery-error' }
+    }
+  }
+
+  /**
+   * Best-effort owner-window focus after `already-open`.
+   *
+   * A focus failure must never change the current document nor create a
+   * second writer (R6_FOLDER_SIDEBAR.md §9); it is an operational nicety,
+   * not lifecycle state.
+   */
+  private requestOwnerFocus(window: string): void {
+    void platform.windows.focusByLabel(window).catch(() => {
+      /* focus is best-effort; document identity is untouched */
+    })
   }
 
   private async runOpenCore(
@@ -1263,6 +1450,22 @@ function isCommitOpenError(error: unknown): error is CommitOpenError {
     error !== null &&
     'kind' in error &&
     (error.kind === 'superseded' ||
+      error.kind === 'already-open' ||
+      error.kind === 'recovery-error')
+  )
+}
+
+function isPrepareFolderEntryError(
+  error: unknown,
+): error is PrepareFolderEntryError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    (error.kind === 'no-folder-context' ||
+      error.kind === 'entry-unavailable' ||
+      error.kind === 'read-failed' ||
+      error.kind === 'superseded' ||
       error.kind === 'already-open' ||
       error.kind === 'recovery-error')
   )
