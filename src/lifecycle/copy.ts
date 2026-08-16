@@ -19,6 +19,7 @@ export const lifecycleCopy = {
     openFolder: 'Open Folder…',
     save: 'Save',
     saveAs: 'Save As…',
+    recoverChanges: 'Recover Changes…',
     newWindow: 'New Window',
   },
 
@@ -67,5 +68,18 @@ export const lifecycleCopy = {
     title: "This window can't continue safely",
     body: 'Document operations are disabled. Close this window and reopen the document to continue.',
     closeWindow: 'Close Window',
+  },
+
+  recoveryNotice: {
+    message: 'Recovered changes are available',
+    review: 'Review',
+  },
+
+  recoveryDialog: {
+    title: 'Recover Changes',
+    description: 'Select a recovered document to open. It will open as an unsaved draft.',
+    open: 'Open',
+    unavailable: 'Unavailable',
+    later: 'Later',
   },
 }

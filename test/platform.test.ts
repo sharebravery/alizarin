@@ -32,6 +32,8 @@ import {
   materializeUntitled,
   checkpointRecovery,
   clearRecovery,
+  listRecoveryCandidates,
+  readRecovery,
   openFolder,
   listFolderChildren,
   snapshot,
@@ -826,6 +828,79 @@ describe('platform.recovery boundary (R6.5B2)', () => {
     ).rejects.toEqual({
       kind: 'recovery-error',
       message: 'lock boom',
+    })
+  })
+
+  it('exposes typed listCandidates and read entries on platform.recovery', () => {
+    expect(typeof platform.recovery.listCandidates).toBe('function')
+    expect(typeof platform.recovery.read).toBe('function')
+    expect(platform.recovery.listCandidates).toBe(listRecoveryCandidates)
+    expect(platform.recovery.read).toBe(readRecovery)
+  })
+
+  it('listCandidates invokes list_recovery_candidates with no arguments', async () => {
+    const candidates = [
+      {
+        recoveryId: '11111111-1111-4111-8111-111111111111',
+        status: 'ready' as const,
+        displayName: 'Doc.md',
+        updatedAtUnixMs: 12345678,
+      },
+    ]
+    mockedInvoke.mockResolvedValueOnce(candidates)
+
+    const result = await platform.recovery.listCandidates()
+    expect(mockedInvoke).toHaveBeenCalledWith('list_recovery_candidates')
+    expect(result).toEqual(candidates)
+    expect(listRecoveryCandidates.length).toBe(0)
+  })
+
+  it('listCandidates rejects with typed error', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'list boom' })
+    await expect(platform.recovery.listCandidates()).rejects.toEqual({
+      kind: 'read-failed',
+      message: 'list boom',
+    })
+  })
+
+  it('read invokes read_recovery with exact recoveryId parameter', async () => {
+    const readResult = {
+      recoveryId: '11111111-1111-4111-8111-111111111111',
+      markdown: '# Content',
+      editRevision: 3,
+      displayName: 'Doc.md',
+    }
+    mockedInvoke.mockResolvedValueOnce(readResult)
+
+    const result = await platform.recovery.read('11111111-1111-4111-8111-111111111111')
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('read_recovery')
+    expect(Object.keys(args).sort()).toEqual(['recoveryId'])
+    expect(args.recoveryId).toBe('11111111-1111-4111-8111-111111111111')
+    expect(result).toEqual(readResult)
+    expect(readRecovery.length).toBe(1)
+  })
+
+  it('read rejects with typed read-failed / recovery-error', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'read boom' })
+    await expect(
+      platform.recovery.read('11111111-1111-4111-8111-111111111111'),
+    ).rejects.toEqual({
+      kind: 'read-failed',
+      message: 'read boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'recovery boom' })
+    await expect(
+      platform.recovery.read('11111111-1111-4111-8111-111111111111'),
+    ).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'recovery boom',
     })
   })
 })

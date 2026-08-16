@@ -7,10 +7,12 @@ import { EditorPane } from '@/components/EditorPane'
 import { DirtyGuardDialog } from '@/components/DirtyGuardDialog'
 import { LifecycleErrorDialog } from '@/components/LifecycleErrorDialog'
 import { RecoveryErrorBanner } from '@/components/RecoveryErrorBanner'
+import { RecoveryNoticeBanner } from '@/components/RecoveryNoticeBanner'
+import { RecoveryCandidatesDialog } from '@/components/RecoveryCandidatesDialog'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { FolderOpenSeam } from '@/components/FilesSidebar'
-import { platform } from '@/platform'
+import { platform, type RecoveryCandidate } from '@/platform'
 import type {
   DirtyGuardChoice,
   DocumentLifecycleState,
@@ -103,11 +105,35 @@ function App() {
   const lifecycleErrorResolverRef = useRef<((choice: LifecycleErrorChoice) => void) | null>(null)
   const [lifecycleError, setLifecycleError] = useState<LifecycleErrorSurface | null>(null)
   const [lifecycleState, setLifecycleState] = useState<DocumentLifecycleState | null>(null)
-  const blockingDialogOpen = dirtyGuard !== null || lifecycleError !== null
+  const [recoveryCandidates, setRecoveryCandidates] = useState<RecoveryCandidate[]>([])
+  const [recoveryDialogOpen, setRecoveryDialogOpen] = useState(false)
+  const blockingDialogOpen =
+    dirtyGuard !== null || lifecycleError !== null || recoveryDialogOpen
   // Read live at keydown time so the single registered listener always sees
   // the current blocking-dialog state without re-subscribing on every toggle.
   const blockingDialogOpenRef = useRef(blockingDialogOpen)
   blockingDialogOpenRef.current = blockingDialogOpen
+
+  const refreshRecoveryCandidates = useCallback(async () => {
+    try {
+      const candidates = await platform.recovery.listCandidates()
+      setRecoveryCandidates(candidates)
+    } catch {
+      // Background candidate discovery failure leaves candidate list untouched
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshRecoveryCandidates()
+  }, [refreshRecoveryCandidates])
+
+  useEffect(() => {
+    const controller = controllerRef.current
+    if (controller === null) {
+      return
+    }
+    return controller.onRecoveryCleared(refreshRecoveryCandidates)
+  }, [refreshRecoveryCandidates])
 
   useEffect(() => {
     controllerRef.current?.bindDirtyGuardPresenter((displayPath) => {
@@ -186,6 +212,15 @@ function App() {
 
   const handleNewDocument = useCallback(() => {
     void controllerRef.current?.newDocument()
+  }, [])
+
+  const handleOpenRecoveryDialog = useCallback(() => {
+    void refreshRecoveryCandidates()
+    setRecoveryDialogOpen(true)
+  }, [refreshRecoveryCandidates])
+
+  const handleRestoreRecovery = useCallback((recoveryId: string) => {
+    void controllerRef.current?.restoreRecovery(recoveryId)
   }, [])
 
   const handleOpenFile = useCallback(() => {
@@ -391,6 +426,8 @@ function App() {
             onOpenFolder={handleOpenFolder}
             onSave={handleSave}
             onSaveAs={handleSaveAs}
+            hasRecoveryCandidates={recoveryCandidates.length > 0}
+            onRecoverChanges={handleOpenRecoveryDialog}
             onNewWindow={handleNewWindow}
             onOpenError={handleOpenError}
           />
@@ -404,6 +441,13 @@ function App() {
               onCloseWindow={() => {
                 void controllerRef.current?.closeWindow()
               }}
+            />
+            <RecoveryNoticeBanner
+              open={
+                recoveryCandidates.length > 0 &&
+                lifecycleState?.transitionState !== 'recovery-error'
+              }
+              onReview={handleOpenRecoveryDialog}
             />
             <EditorPane
               onDocumentPort={bindDocumentPort}
@@ -424,6 +468,12 @@ function App() {
           onSaveAs={() => resolveLifecycleError('save-as')}
           onKeepEditing={() => resolveLifecycleError('keep-editing')}
           onOk={() => resolveLifecycleError('ok')}
+        />
+        <RecoveryCandidatesDialog
+          open={recoveryDialogOpen}
+          candidates={recoveryCandidates}
+          onOpenCandidate={handleRestoreRecovery}
+          onClose={() => setRecoveryDialogOpen(false)}
         />
       </SidebarProvider>
     </TooltipProvider>

@@ -41,6 +41,8 @@ vi.mock('@/platform', () => ({
     recovery: {
       checkpoint: vi.fn(),
       clear: vi.fn(),
+      listCandidates: vi.fn(),
+      read: vi.fn(),
     },
     folders: {
       openFolder: vi.fn(),
@@ -70,6 +72,8 @@ const mockedMaterializeUntitled = vi.mocked(
 )
 const mockedCheckpoint = vi.mocked(platform.recovery.checkpoint)
 const mockedClear = vi.mocked(platform.recovery.clear)
+const mockedListCandidates = vi.mocked(platform.recovery.listCandidates)
+const mockedReadRecovery = vi.mocked(platform.recovery.read)
 const mockedPrepareOpenFolderEntry = vi.mocked(
   platform.folders.prepareOpenFolderEntry,
 )
@@ -4483,3 +4487,333 @@ describe('DocumentLifecycleController Autosave and Recovery Journal (R6.5C)', ()
     expect(mockedClearActive).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('DocumentLifecycleController — R6.5D1 Recovery Access', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mockedSaveDocument.mockReset()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedClearActive.mockReset()
+    mockedClearActive.mockResolvedValue({ kind: 'cleared' })
+    mockedSaveAsDocument.mockReset()
+    mockedCommitSaveAs.mockReset()
+    mockedMaterializeUntitled.mockReset()
+    mockedCheckpoint.mockReset()
+    mockedCheckpoint.mockResolvedValue({ recoveryId: 'recovery-1' })
+    mockedClear.mockReset()
+    mockedClear.mockResolvedValue({ kind: 'cleared' })
+    mockedReadRecovery.mockReset()
+    mockedListCandidates.mockReset()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function makeActiveController(initialMarkdown = '') {
+    const controller = new DocumentLifecycleController()
+    const portHarness = makePort(initialMarkdown)
+    controller.bindDocumentPort(portHarness.port)
+    controller.applyCommittedFileIdentity('session-1', '/tmp/old.md')
+    return { controller, ...portHarness }
+  }
+
+  it('restores recovery as a detached dirty recovered document with sessionId=null and recoveryId preserved', async () => {
+    const { controller, port } = makeActiveController('existing content')
+    mockedReadRecovery.mockResolvedValueOnce({
+      recoveryId: '11111111-1111-4111-8111-111111111111',
+      markdown: '# Recovered Markdown\n',
+      editRevision: 42,
+      displayName: 'Report.md',
+    })
+
+    const outcome = await controller.restoreRecovery('11111111-1111-4111-8111-111111111111')
+
+    expect(outcome).toEqual({ kind: 'completed' })
+    expect(mockedReadRecovery).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111')
+    expect(port.replaceMarkdown).toHaveBeenCalledWith('# Recovered Markdown\n')
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+    expect(mockedClear).not.toHaveBeenCalled() // Record is NOT cleared on restore
+
+    expect(controller.getState()).toEqual({
+      sessionId: null,
+      displayPath: 'Recovered — Report.md',
+      dirty: true,
+      editRevision: 42,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('ensures editRevision is at least 1 when recovered revision is 0', async () => {
+    const { controller } = makeActiveController('existing content')
+    mockedReadRecovery.mockResolvedValueOnce({
+      recoveryId: '11111111-1111-4111-8111-111111111111',
+      markdown: '# Content\n',
+      editRevision: 0,
+      displayName: 'Untitled',
+    })
+
+    await controller.restoreRecovery('11111111-1111-4111-8111-111111111111')
+
+    expect(controller.getState().editRevision).toBe(1)
+    expect(controller.getState().dirty).toBe(true)
+    expect(controller.getState().displayPath).toBe('Recovered — Untitled')
+  })
+
+  it('guards dirty content on restore: cancel keeps old document unchanged', async () => {
+    const { controller, port, emitUserEdit } = makeActiveController('clean content')
+    emitUserEdit() // Mark dirty
+    mockedSaveDocument.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+
+    const restorePromise = controller.restoreRecovery('rec-1')
+    await flush()
+
+    expect(guard.requests).toHaveLength(1)
+    expect(guard.requests[0].displayPath).toBe('/tmp/old.md')
+
+    guard.requests[0].resolve('cancel')
+    const outcome = await restorePromise
+
+    expect(outcome).toEqual({ kind: 'canceled' })
+    expect(mockedReadRecovery).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState().sessionId).toBe('session-1')
+  })
+
+  it('guards dirty content on restore: discard replaces with recovered document', async () => {
+    const { controller, port, emitUserEdit } = makeActiveController('dirty content')
+    emitUserEdit()
+    mockedSaveDocument.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+
+    mockedReadRecovery.mockResolvedValueOnce({
+      recoveryId: 'rec-1',
+      markdown: '# Discarded Old, Restored New\n',
+      editRevision: 3,
+      displayName: 'Notes.md',
+    })
+
+    const restorePromise = controller.restoreRecovery('rec-1')
+    await flush()
+
+    expect(guard.requests).toHaveLength(1)
+    guard.requests[0].resolve('discard')
+
+    const outcome = await restorePromise
+
+    expect(outcome).toEqual({ kind: 'completed' })
+    expect(port.replaceMarkdown).toHaveBeenCalledWith('# Discarded Old, Restored New\n')
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: 'Recovered — Notes.md',
+      dirty: true,
+      editRevision: 3,
+    })
+  })
+
+  it('handles read-failed error by presenting compact read error dialog without modifying document', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const lifecycleErrorPresenter = vi.fn().mockResolvedValue('ok')
+    controller.bindLifecycleErrorPresenter(lifecycleErrorPresenter)
+
+    mockedReadRecovery.mockRejectedValueOnce({
+      kind: 'read-failed',
+      message: 'corrupt record',
+    })
+
+    const outcome = await controller.restoreRecovery('rec-corrupt')
+
+    expect(outcome).toEqual({ kind: 'read-failed', message: 'corrupt record' })
+    expect(lifecycleErrorPresenter).toHaveBeenCalledWith({
+      kind: 'read-error',
+      displayPath: '/tmp/old.md',
+    })
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState().sessionId).toBe('session-1')
+  })
+
+  it('handles editor replaceMarkdown failure by keeping old identity and content', async () => {
+    const { controller, setReplaceFailure } = makeActiveController('old content')
+    setReplaceFailure(true)
+
+    mockedReadRecovery.mockResolvedValueOnce({
+      recoveryId: 'rec-1',
+      markdown: '# Recovered\n',
+      editRevision: 2,
+      displayName: 'Doc.md',
+    })
+
+    const outcome = await controller.restoreRecovery('rec-1')
+
+    expect(outcome).toEqual({ kind: 'editor-unavailable' })
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(controller.getState().sessionId).toBe('session-1')
+  })
+
+  it('handles clearActive failure by rolling back editor and entering fail-closed recovery', async () => {
+    const { controller, port } = makeActiveController('original markdown')
+    mockedReadRecovery.mockResolvedValueOnce({
+      recoveryId: 'rec-1',
+      markdown: '# Recovered\n',
+      editRevision: 2,
+      displayName: 'Doc.md',
+    })
+    mockedClearActive.mockRejectedValueOnce({
+      kind: 'recovery-error',
+      message: 'clear active failed',
+    })
+
+    const outcome = await controller.restoreRecovery('rec-1')
+
+    expect(outcome).toEqual({ kind: 'recovery-error' })
+    // Rollback attempted with original markdown
+    expect(port.replaceMarkdown).toHaveBeenLastCalledWith('original markdown')
+    expect(controller.getState().transitionState).toBe('recovery-error')
+  })
+
+  it('clears recovery record on successful Save As of restored document', async () => {
+    const { controller, setMarkdown } = makeActiveController('existing')
+    mockedReadRecovery.mockResolvedValueOnce({
+      recoveryId: 'rec-1',
+      markdown: '# Recovered Document\n',
+      editRevision: 10,
+      displayName: 'SavedDraft.md',
+    })
+
+    await controller.restoreRecovery('rec-1')
+    expect(controller.getState().sessionId).toBeNull()
+
+    // Save As
+    mockedSaveAsDocument.mockResolvedValueOnce({
+      kind: 'written',
+      opId: 'op-save-as',
+      displayPath: 'Persisted.md',
+    })
+    mockedCommitSaveAs.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-persisted',
+      displayPath: 'Persisted.md',
+    })
+
+    const saveAsOutcome = await controller.saveAsDocument()
+
+    expect(saveAsOutcome).toEqual({ kind: 'completed' })
+    expect(mockedClear).toHaveBeenCalledTimes(1)
+    expect(mockedClear).toHaveBeenCalledWith('rec-1')
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-persisted',
+      displayPath: 'Persisted.md',
+      dirty: false,
+    })
+  })
+
+  it('ordinary clear failure during Save As does not undo successful save', async () => {
+    const { controller } = makeActiveController('existing')
+    mockedReadRecovery.mockResolvedValueOnce({
+      recoveryId: 'rec-1',
+      markdown: '# Recovered Document\n',
+      editRevision: 10,
+      displayName: 'Draft.md',
+    })
+    await controller.restoreRecovery('rec-1')
+
+    mockedSaveAsDocument.mockResolvedValueOnce({
+      kind: 'written',
+      opId: 'op-save-as',
+      displayPath: 'Saved.md',
+    })
+    mockedCommitSaveAs.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-saved',
+      displayPath: 'Saved.md',
+    })
+    mockedClear.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'failed to delete recovery json',
+    })
+
+    const saveAsOutcome = await controller.saveAsDocument()
+
+    expect(saveAsOutcome).toEqual({ kind: 'completed' })
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-saved',
+      displayPath: 'Saved.md',
+      dirty: false,
+    })
+  })
+
+  it('clears recovery record on successful first-edit materialization of restored document', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('existing')
+    mockedReadRecovery.mockResolvedValueOnce({
+      recoveryId: 'rec-1',
+      markdown: '# Recovered Document\n',
+      editRevision: 10,
+      displayName: 'Draft.md',
+    })
+    await controller.restoreRecovery('rec-1')
+
+    mockedMaterializeUntitled.mockResolvedValueOnce({
+      kind: 'materialized',
+      sessionId: 'session-mat',
+      displayPath: 'Untitled 1.md',
+    })
+
+    // Real user edit triggers materialization
+    setMarkdown('# Recovered Document with edits\n')
+    emitUserEdit()
+
+    await vi.advanceTimersByTimeAsync(0)
+    await flush()
+
+    expect(mockedMaterializeUntitled).toHaveBeenCalledTimes(1)
+    expect(mockedClear).toHaveBeenCalledWith('rec-1')
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-mat',
+      displayPath: 'Untitled 1.md',
+      dirty: false,
+    })
+  })
+
+  it('notifies recovery cleared subscribers when recovery is cleared', async () => {
+    const { controller } = makeActiveController('existing')
+    mockedReadRecovery.mockResolvedValueOnce({
+      recoveryId: 'rec-1',
+      markdown: '# Recovered\n',
+      editRevision: 1,
+      displayName: 'Draft.md',
+    })
+    await controller.restoreRecovery('rec-1')
+
+    const clearedListener = vi.fn()
+    const unsubscribe = controller.onRecoveryCleared(clearedListener)
+
+    mockedSaveAsDocument.mockResolvedValueOnce({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'Saved.md',
+    })
+    mockedCommitSaveAs.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-1',
+      displayPath: 'Saved.md',
+    })
+
+    await controller.saveAsDocument()
+    expect(clearedListener).toHaveBeenCalledTimes(1)
+
+    unsubscribe()
+  })
+})
+
