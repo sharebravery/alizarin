@@ -25,6 +25,7 @@ export const config = {
     './test/e2e/windows.spec.ts',
     './test/e2e/ui-foundation.spec.ts',
     './test/e2e/editor.spec.ts',
+    './test/e2e/recovery-acceptance.spec.ts',
   ],
   maxInstances: 1,
 

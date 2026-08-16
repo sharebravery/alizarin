@@ -172,6 +172,17 @@ pub async fn save_document(
     save_document_core(&state, window.label(), session_id, &markdown)
 }
 
+/// E2E-only failure injection: poison `AppState.documents` so the next normal
+/// product command (e.g. Save / New) surfaces `recovery-error` and the
+/// renderer enters fail-closed recovery. Compiled only under the `e2e` Cargo
+/// feature; never part of normal/release builds. It does not set renderer
+/// lifecycle state and does not show the recovery banner by itself.
+#[cfg(feature = "e2e")]
+#[tauri::command]
+pub fn poison_documents(state: State<'_, AppState>) -> Result<(), String> {
+    state.poison_documents()
+}
+
 /// Save As for the caller's document through the native Save dialog.
 ///
 /// The dialog runs on the privileged Rust side and is parented to the
