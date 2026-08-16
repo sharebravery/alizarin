@@ -36,6 +36,7 @@ vi.mock('@/platform', () => ({
       saveAsDocument: vi.fn(),
       commitSaveAs: vi.fn(),
       abortSaveAs: vi.fn(),
+      materializeUntitled: vi.fn(),
     },
     folders: {
       openFolder: vi.fn(),
@@ -45,9 +46,12 @@ vi.mock('@/platform', () => ({
     },
     windows: {
       focusByLabel: vi.fn(),
+      destroyCurrent: vi.fn(),
     },
   },
 }))
+
+const mockedDestroyCurrent = vi.mocked(platform.windows.destroyCurrent)
 
 const mockedSaveDocument = vi.mocked(platform.documents.saveDocument)
 const mockedClearActive = vi.mocked(platform.documents.clearActive)
@@ -57,6 +61,9 @@ const mockedAbortOpen = vi.mocked(platform.documents.abortOpen)
 const mockedSaveAsDocument = vi.mocked(platform.documents.saveAsDocument)
 const mockedCommitSaveAs = vi.mocked(platform.documents.commitSaveAs)
 const mockedAbortSaveAs = vi.mocked(platform.documents.abortSaveAs)
+const mockedMaterializeUntitled = vi.mocked(
+  platform.documents.materializeUntitled,
+)
 const mockedPrepareOpenFolderEntry = vi.mocked(
   platform.folders.prepareOpenFolderEntry,
 )
@@ -143,10 +150,10 @@ function makePort(initialMarkdown = ''): {
   }
 }
 
-async function flush(): Promise<void> {
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
+async function flush(count = 12): Promise<void> {
+  for (let i = 0; i < count; i += 1) {
+    await Promise.resolve()
+  }
 }
 
 function deferred<T>() {
@@ -830,6 +837,8 @@ describe('DocumentLifecycleController identity lane + New', () => {
     mockedSaveAsDocument.mockReset()
     mockedCommitSaveAs.mockReset()
     mockedAbortSaveAs.mockReset()
+    mockedMaterializeUntitled.mockReset()
+    mockedMaterializeUntitled.mockResolvedValue({ kind: 'superseded' })
   })
 
   function makeActiveController(initialMarkdown = '') {
@@ -1298,7 +1307,7 @@ describe('DocumentLifecycleController identity lane + New', () => {
     guard.requests[0].resolve('save')
     await flush()
     errors.requests[0].resolve('save-as')
-    await flush()
+    await flush(2)
 
     expect(mockedSaveAsDocument).toHaveBeenCalledWith('unsaved edits')
     expect(mockedCommitSaveAs).toHaveBeenCalledWith('op-1')
@@ -1460,7 +1469,7 @@ describe('DocumentLifecycleController identity lane + New', () => {
     const newPromise = controller.newDocument()
     await flush()
     guard.requests[0].resolve('save')
-    await flush()
+    await flush(2)
 
     expect(mockedSaveAsDocument).toHaveBeenCalledWith('unsaved untitled content')
     expect(mockedCommitSaveAs).toHaveBeenCalledWith('op-1')
@@ -3480,5 +3489,256 @@ describe('DocumentLifecycleController Save As orchestration', () => {
       'sessionId',
       'transitionState',
     ])
+  })
+})
+
+describe('DocumentLifecycleController default workspace first-edit materialization (R6.5B1)', () => {
+  beforeEach(() => {
+    mockedSaveDocument.mockReset()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedClearActive.mockReset()
+    mockedClearActive.mockResolvedValue({ kind: 'cleared' })
+    mockedMaterializeUntitled.mockReset()
+    mockedMaterializeUntitled.mockResolvedValue({
+      kind: 'materialized',
+      sessionId: 'session-materialized-1',
+      displayPath: 'Untitled.md',
+    })
+  })
+
+  it('first user edit triggers materializeUntitled and attaches session on success', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, emitUserEdit } = makePort('# New Title\n')
+    controller.bindDocumentPort(port)
+
+    emitUserEdit()
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: true,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+
+    await flush()
+
+    expect(mockedMaterializeUntitled).toHaveBeenCalledTimes(1)
+    expect(mockedMaterializeUntitled).toHaveBeenCalledWith('# New Title\n')
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-materialized-1',
+      displayPath: 'Untitled.md',
+      dirty: false,
+      editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('user edits while materialization is in flight keep dirty true after completion', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, emitUserEdit, setMarkdown } = makePort('# Initial Edit\n')
+    controller.bindDocumentPort(port)
+
+    const mat = deferred<{
+      kind: 'materialized'
+      sessionId: string
+      displayPath: string
+    }>()
+    mockedMaterializeUntitled.mockReturnValueOnce(mat.promise)
+
+    emitUserEdit()
+    expect(controller.getState().editRevision).toBe(1)
+    expect(controller.getState().dirty).toBe(true)
+
+    // Let runMaterializeUntitled start on write lane and capture editRevisionAtStart = 1
+    await flush(1)
+
+    // User continues typing while Rust disk I/O is in flight
+    setMarkdown('# Initial Edit with More Content\n')
+    emitUserEdit()
+    expect(controller.getState().editRevision).toBe(2)
+    expect(controller.getState().dirty).toBe(true)
+
+    // Resolve materialization
+    mat.resolve({
+      kind: 'materialized',
+      sessionId: 'session-materialized-2',
+      displayPath: 'Untitled.md',
+    })
+    await flush()
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-materialized-2',
+      displayPath: 'Untitled.md',
+      dirty: true, // Remains true because editRevision (2) > editRevisionAtStart (1)
+      editRevision: 2,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('write failure on materializeUntitled keeps Untitled, dirty true, and sets saveState=error', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, emitUserEdit } = makePort('# Edit\n')
+    controller.bindDocumentPort(port)
+
+    mockedMaterializeUntitled.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+
+    emitUserEdit()
+    await flush()
+
+    expect(mockedMaterializeUntitled).toHaveBeenCalledTimes(1)
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: true,
+      editRevision: 1,
+      saveState: 'error',
+      transitionState: 'idle',
+    })
+  })
+
+  it('recovery-error on materializeUntitled enters fail-closed recovery', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, emitUserEdit } = makePort('# Edit\n')
+    controller.bindDocumentPort(port)
+
+    mockedMaterializeUntitled.mockRejectedValueOnce({
+      kind: 'recovery-error',
+      message: 'poisoned Documents lock',
+    })
+
+    emitUserEdit()
+    await flush()
+
+    expect(mockedMaterializeUntitled).toHaveBeenCalledTimes(1)
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      displayPath: null,
+      dirty: true,
+      editRevision: 1,
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('save() awaits in-flight materialization and performs normal Save if materialized', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, emitUserEdit } = makePort('# Doc Content\n')
+    controller.bindDocumentPort(port)
+
+    const mat = deferred<{
+      kind: 'materialized'
+      sessionId: string
+      displayPath: string
+    }>()
+    mockedMaterializeUntitled.mockReturnValueOnce(mat.promise)
+
+    emitUserEdit()
+
+    const savePromise = controller.save()
+
+    mat.resolve({
+      kind: 'materialized',
+      sessionId: 'session-mat-save',
+      displayPath: 'Untitled.md',
+    })
+
+    const outcome = await savePromise
+    expect(outcome).toEqual({ kind: 'saved' })
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(mockedSaveDocument).toHaveBeenCalledWith(
+      'session-mat-save',
+      '# Doc Content\n',
+    )
+  })
+
+  it('save() falls back to needs-save-as if in-flight materialization was superseded', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, emitUserEdit } = makePort('# Doc Content\n')
+    controller.bindDocumentPort(port)
+
+    const mat = deferred<{ kind: 'superseded' }>()
+    mockedMaterializeUntitled.mockReturnValueOnce(mat.promise)
+
+    emitUserEdit()
+
+    const savePromise = controller.save()
+
+    mat.resolve({ kind: 'superseded' })
+
+    const outcome = await savePromise
+    expect(outcome).toEqual({ kind: 'needs-save-as' })
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+  })
+
+  it('materializeUntitled is not scheduled when document already has an active session', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, emitUserEdit } = makePort('existing doc')
+    controller.bindDocumentPort(port)
+    controller.applyCommittedFileIdentity('session-existing', '/path/doc.md')
+
+    emitUserEdit()
+    await flush()
+
+    expect(mockedMaterializeUntitled).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-existing',
+      displayPath: '/path/doc.md',
+      dirty: true,
+      editRevision: 1,
+    })
+  })
+
+  it('first edit enqueued materialization is not skipped by immediate New and drains properly', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, emitUserEdit } = makePort('# Enqueued Text\n')
+    controller.bindDocumentPort(port)
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+
+    // First edit enqueues materialization on the write queue
+    emitUserEdit()
+
+    // Immediately trigger New (which sets transitionState='new' on identity lane and drains write queue)
+    const newPromise = controller.newDocument()
+    await flush()
+
+    // Materialization must have executed and was NOT skipped by transitionState!
+    expect(mockedMaterializeUntitled).toHaveBeenCalledTimes(1)
+    expect(mockedMaterializeUntitled).toHaveBeenCalledWith('# Enqueued Text\n')
+
+    // Since materialization completed cleanly (dirty=false), New proceeded to clearActive directly
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+  })
+
+  it('first edit enqueued materialization is not skipped by immediate Close and drains properly', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, emitUserEdit } = makePort('# Enqueued Text Close\n')
+    controller.bindDocumentPort(port)
+    mockedDestroyCurrent.mockResolvedValue(undefined)
+
+    // First edit enqueues materialization on the write queue
+    emitUserEdit()
+
+    // Immediately trigger Close (which sets transitionState='closing' on identity lane and drains write queue)
+    const closePromise = controller.closeWindow()
+    await flush()
+
+    // Materialization must have executed and was NOT skipped by transitionState!
+    expect(mockedMaterializeUntitled).toHaveBeenCalledTimes(1)
+    expect(mockedMaterializeUntitled).toHaveBeenCalledWith(
+      '# Enqueued Text Close\n',
+    )
+
+    // Since materialization completed cleanly (dirty=false), Close proceeded to destroy directly
+    await expect(closePromise).resolves.toEqual({ kind: 'destroyed' })
+    expect(mockedDestroyCurrent).toHaveBeenCalledTimes(1)
   })
 })

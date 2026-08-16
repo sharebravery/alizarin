@@ -42,6 +42,9 @@ use crate::folder::{
 };
 #[cfg(feature = "e2e")]
 use crate::folder::open_folder_core;
+use crate::materialize::{
+    materialize_untitled_flow, MaterializeUntitledError, MaterializeUntitledResult,
+};
 use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
 use crate::open::{
     abort_open_core, commit_open_core, open_flow, AbortOpenResult, OpenCommitResult,
@@ -253,6 +256,24 @@ pub async fn save_document(
     markdown: String,
 ) -> Result<SaveDocumentResult, SaveDocumentError> {
     save_document_core(&state, window.label(), session_id, &markdown)
+}
+
+/// Materialize a pristine Untitled document into a real safe Markdown file in
+/// the default workspace on first real content edit (R6_5_QUIET_PERSISTENCE.md §6).
+///
+/// Caller identity is derived from the invoking `WebviewWindow`; the renderer
+/// sends ONLY logical Markdown. Rust derives the default workspace directory,
+/// allocates the safe `Untitled N.md` filename without clobbering existing files,
+/// writes the default envelope, canonicalizes the created file, attaches the
+/// `FileSession` and increments the window epoch.
+#[tauri::command]
+pub async fn materialize_untitled(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    markdown: String,
+) -> Result<MaterializeUntitledResult, MaterializeUntitledError> {
+    materialize_untitled_flow(&state, &app, window.label(), &markdown)
 }
 
 /// E2E-only failure injection: poison `AppState.documents` so the next normal

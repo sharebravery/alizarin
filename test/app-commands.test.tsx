@@ -75,6 +75,7 @@ vi.mock('@/platform', () => ({
       saveAsDocument: vi.fn(),
       commitSaveAs: vi.fn(),
       abortSaveAs: vi.fn(),
+      materializeUntitled: vi.fn(),
     },
     folders: {
       openFolder: vi.fn(),
@@ -104,6 +105,9 @@ const mockedOnCloseRequested = vi.mocked(platform.windows.onCloseRequested)
 const mockedOpenFolder = vi.mocked(platform.folders.openFolder)
 const mockedFolderSnapshot = vi.mocked(platform.folders.snapshot)
 const mockedListFolderChildren = vi.mocked(platform.folders.listFolderChildren)
+const mockedMaterializeUntitled = vi.mocked(
+  platform.documents.materializeUntitled,
+)
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -176,6 +180,8 @@ beforeEach(() => {
   mockedFolderSnapshot.mockResolvedValue({ kind: 'none' })
   mockedListFolderChildren.mockReset()
   mockedListFolderChildren.mockResolvedValue({ kind: 'children', children: [] })
+  mockedMaterializeUntitled.mockReset()
+  mockedMaterializeUntitled.mockResolvedValue({ kind: 'superseded' })
 })
 
 afterEach(() => {

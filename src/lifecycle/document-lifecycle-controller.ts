@@ -13,6 +13,8 @@ import type {
   SaveAsDocumentResult,
   SaveDocumentError,
   SaveDocumentResult,
+  MaterializeUntitledError,
+  MaterializeUntitledResult,
 } from '@/platform'
 
 /**
@@ -253,6 +255,7 @@ export class DocumentLifecycleController {
   private identityTail: Promise<void> = Promise.resolve()
   private identityActive = false
   private recoveryError = false
+  private materializationPromise: Promise<void> | null = null
 
   /**
    * Return a copy of the current state. Callers cannot mutate controller-owned
@@ -460,15 +463,21 @@ export class DocumentLifecycleController {
    * an active session, the operation is serialized on the controller's single
    * write lane.
    */
-  save(): Promise<NormalSaveOutcome> {
+  async save(): Promise<NormalSaveOutcome> {
     if (this.recoveryError) {
-      return Promise.resolve({ kind: 'recovery-error' })
+      return { kind: 'recovery-error' }
+    }
+    if (this.state.sessionId === null && this.materializationPromise !== null) {
+      await this.materializationPromise
+      if (this.recoveryError) {
+        return { kind: 'recovery-error' }
+      }
     }
     if (this.state.sessionId === null) {
-      return Promise.resolve({ kind: 'needs-save-as' })
+      return { kind: 'needs-save-as' }
     }
     if (this.identityActive) {
-      return Promise.resolve({ kind: 'busy' })
+      return { kind: 'busy' }
     }
     return this.enqueueWrite(() => this.runSaveCore())
   }
@@ -1415,6 +1424,71 @@ export class DocumentLifecycleController {
       dirty: true,
       editRevision: this.state.editRevision + 1,
     })
+
+    if (
+      this.state.sessionId === null &&
+      this.state.transitionState === 'idle' &&
+      !this.recoveryError &&
+      this.materializationPromise === null
+    ) {
+      this.scheduleMaterialization()
+    }
+  }
+
+  private scheduleMaterialization(): void {
+    const promise = this.enqueueWrite(() => this.runMaterializeUntitled())
+    this.materializationPromise = promise
+    promise.finally(() => {
+      if (this.materializationPromise === promise) {
+        this.materializationPromise = null
+      }
+    })
+  }
+
+  private async runMaterializeUntitled(): Promise<void> {
+    if (this.state.sessionId !== null || this.recoveryError) {
+      return
+    }
+
+    const port = this.port
+    if (!port) {
+      return
+    }
+
+    const read = port.getMarkdown()
+    if (!read.ok) {
+      return
+    }
+
+    const markdown = read.markdown
+    const editRevisionAtStart = this.state.editRevision
+
+    try {
+      const result = await platform.documents.materializeUntitled(markdown)
+      if (result.kind === 'materialized') {
+        if (this.state.sessionId === null && !this.recoveryError) {
+          this.patchState({
+            sessionId: result.sessionId,
+            displayPath: result.displayPath,
+            saveState: 'idle',
+            dirty:
+              this.state.editRevision === editRevisionAtStart
+                ? false
+                : this.state.dirty,
+          })
+        }
+      }
+    } catch (error) {
+      if (isMaterializeUntitledError(error)) {
+        if (error.kind === 'recovery-error') {
+          this.enterRecoveryError()
+          return
+        }
+        this.patchState({ saveState: 'error' })
+        return
+      }
+      this.enterRecoveryError()
+    }
   }
 
   private patchState(patch: Partial<DocumentLifecycleState>): void {
@@ -1512,5 +1586,18 @@ function isSaveAsCommitError(error: unknown): error is SaveAsCommitError {
     error !== null &&
     'kind' in error &&
     (error.kind === 'superseded' || error.kind === 'recovery-error')
+  )
+}
+
+function isMaterializeUntitledError(
+  error: unknown,
+): error is MaterializeUntitledError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'kind' in error &&
+    (error.kind === 'read-failed' ||
+      error.kind === 'write-failed' ||
+      error.kind === 'recovery-error')
   )
 }

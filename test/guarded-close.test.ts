@@ -26,6 +26,7 @@ vi.mock('@/platform', () => ({
       saveAsDocument: vi.fn(),
       commitSaveAs: vi.fn(),
       abortSaveAs: vi.fn(),
+      materializeUntitled: vi.fn(),
     },
   },
 }))
@@ -35,6 +36,9 @@ const mockedSaveDocument = vi.mocked(platform.documents.saveDocument)
 const mockedClearActive = vi.mocked(platform.documents.clearActive)
 const mockedSaveAsDocument = vi.mocked(platform.documents.saveAsDocument)
 const mockedCommitSaveAs = vi.mocked(platform.documents.commitSaveAs)
+const mockedMaterializeUntitled = vi.mocked(
+  platform.documents.materializeUntitled,
+)
 
 function makePort(initialMarkdown = ''): {
   port: DocumentPort
@@ -78,10 +82,10 @@ function makePort(initialMarkdown = ''): {
   }
 }
 
-async function flush(): Promise<void> {
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
+async function flush(count = 12): Promise<void> {
+  for (let i = 0; i < count; i += 1) {
+    await Promise.resolve()
+  }
 }
 
 function deferred<T>() {
@@ -149,6 +153,8 @@ describe('DocumentLifecycleController Guarded Close', () => {
     mockedSaveAsDocument.mockReset()
     mockedCommitSaveAs.mockReset()
     mockedClearActive.mockReset()
+    mockedMaterializeUntitled.mockReset()
+    mockedMaterializeUntitled.mockResolvedValue({ kind: 'superseded' })
   })
 
   it('destroys a clean window directly and keeps transitionState=closing while destroying', async () => {

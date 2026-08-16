@@ -214,7 +214,7 @@ Safety rules:
 - no new session registry;
 - full Markdown is not stored in `Documents` / `WindowState` / `FileSession`;
 - materialization never overwrites an existing file;
-- if the newly-created file write fails, best-effort remove that incomplete file;
+- if write or canonicalization fails after file creation, do not perform unconditional path-based deletion (a path may have been replaced externally); retain the orphan draft rather than risking deleting user files unless safe cleanup can be proven;
 - if post-write caller/epoch revalidation is stale, return `superseded`; do **not** risk deleting a file that may already have become externally visible/modified. An orphan workspace draft is preferable to deleting user content.
 
 Materialization is a direct identity commit because it does not replace editor content. It does not need the Open two-phase editor-replacement protocol.

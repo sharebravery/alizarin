@@ -289,6 +289,16 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
   it('activates menu commands with keyboard Arrow + Enter', async () => {
     await waitForEditor()
     await typeText('keyboard activation content')
+    await browser.waitUntil(
+      async () =>
+        (await $('[data-testid="titlebar-doc-name"]').getText()) !== 'Untitled',
+      { timeout: 5000, timeoutMsg: 'first edit must materialize' },
+    )
+    await typeText(' more dirty content')
+    await browser.waitUntil(
+      async () => await $('[data-testid="titlebar-dirty-dot"]').isExisting(),
+      { timeout: 5000, timeoutMsg: 'subsequent edit must mark the document dirty' },
+    )
     await openOverflowMenu()
 
     // Opening via the trigger focuses/highlights the first command.
@@ -343,6 +353,16 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
   it('dirty guard focuses Save, Escape cancels, backdrop inert, Discard proceeds', async () => {
     await waitForEditor()
     await typeText('dirty ui-foundation content')
+    await browser.waitUntil(
+      async () =>
+        (await $('[data-testid="titlebar-doc-name"]').getText()) !== 'Untitled',
+      { timeout: 5000, timeoutMsg: 'first edit must materialize' },
+    )
+    await typeText(' more dirty content')
+    await browser.waitUntil(
+      async () => await $('[data-testid="titlebar-dirty-dot"]').isExisting(),
+      { timeout: 5000, timeoutMsg: 'subsequent edit must mark the document dirty' },
+    )
 
     await triggerNewDocument()
     const save = await $('[data-testid="dirty-guard-save"]')

@@ -31,6 +31,7 @@ import * as saveDocumentModule from './save-document'
 import * as openDocumentModule from './open-document'
 import * as newDocumentModule from './new-document'
 import * as saveAsDocumentModule from './save-as-document'
+import * as materializeDocumentModule from './materialize-document'
 import * as folderModule from './folder'
 
 export type { SmokeResult } from './smoke'
@@ -71,6 +72,12 @@ export type {
 export { saveAsDocument, commitSaveAs, abortSaveAs } from './save-as-document'
 
 export type {
+  MaterializeUntitledResult,
+  MaterializeUntitledError,
+} from './materialize-document'
+export { materializeUntitled } from './materialize-document'
+
+export type {
   FolderChild,
   FolderChildKind,
   OpenFolderResult,
@@ -106,6 +113,7 @@ export const platform = {
     saveAsDocument: saveAsDocumentModule.saveAsDocument,
     commitSaveAs: saveAsDocumentModule.commitSaveAs,
     abortSaveAs: saveAsDocumentModule.abortSaveAs,
+    materializeUntitled: materializeDocumentModule.materializeUntitled,
   },
   folders: {
     openFolder: folderModule.openFolder,
