@@ -1,6 +1,8 @@
 # Alizarin — R6 Folder / Sidebar / Multi-window Routing
 
-Status: **Binding R6 Plan / Design Gate; implementation starts only after the R5 Phase / Integration Gate passes**
+Status: **Binding R6 Plan / Design Gate; implementation approved**
+
+Owner decision — 2026-08-16: the remaining R5 Windows 11/WebView2 Phase / Integration Gate is explicitly **deferred, not passed**. It is no longer an entry blocker for R6 implementation and remains a release/platform-compatibility obligation. Do not reinterpret this deferral as cross-platform acceptance evidence.
 
 This phase adds lightweight local-folder navigation without turning Alizarin into an IDE or workspace manager. Existing editor, document lifecycle, file-safety, UI Foundation and R5 fidelity/conflict contracts remain authoritative.
 
