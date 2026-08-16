@@ -12,10 +12,10 @@ Read in this order:
 4. `docs/FILE_SAFETY.md`
 5. `docs/DESIGN_HANDOFF.md`
 6. `docs/IMPLEMENTATION_PLAN.md`
-7. `docs/E2E_TESTING.md` for desktop E2E viewport/focus rules
+7. `docs/E2E_TESTING.md` for desktop E2E viewport/focus and verification-gate rules
 8. the current phase/checkpoint specification, when one exists (currently `docs/UI_FOUNDATION.md`)
 
-If binding documents conflict, stop implementation and surface the conflict. Do not invent policy. For E2E viewport/focus semantics, `docs/E2E_TESTING.md` is authoritative over older checkpoint-specific viewport lists.
+If binding documents conflict, stop implementation and surface the conflict. Do not invent policy. For E2E viewport/focus and verification-gate semantics, `docs/E2E_TESTING.md` is authoritative over older checkpoint-specific instructions.
 
 ## Architecture invariants
 
@@ -61,15 +61,62 @@ Execution agents implement that specification; they do not redesign it.
 
 ## Verification
 
-For renderer-only changes, run at minimum:
+Verification is **risk-based and staged**. Do not rerun the entire suite after every small edit.
+
+### Development loop
+
+Run only the tests that directly cover the changed behavior. Prefer the smallest relevant unit/spec/E2E target while iterating.
+
+Examples:
+
+- component behavior → affected component/unit tests;
+- one desktop interaction → affected E2E spec;
+- Rust/file path → affected Rust tests;
+- styling-only change → typecheck plus the relevant visual/interaction check.
+
+### Commit / push checkpoint
+
+Before submitting a coherent fix, run:
+
+- `pnpm typecheck` when TypeScript changed;
+- affected unit/regression tests;
+- affected E2E spec(s) when desktop interaction changed;
+- relevant Rust checks/tests when Rust/file/platform code changed.
+
+Run `pnpm build` when build configuration, dependencies, bundling, application entrypoints, or changes likely to affect production compilation are involved. Do not require a full build for every isolated test-only or local behavior fix.
+
+### PR ready gate
+
+When a PR is first declared ready for review, run one full automated regression appropriate to the PR plus all required real-app acceptance for the changed risk surface.
+
+For the current desktop app this normally means:
 
 ```bash
 pnpm typecheck
 pnpm test
 pnpm build
+pnpm test:e2e
 ```
 
-Run `pnpm test:e2e` for desktop interaction/editor/lifecycle/UI changes when the local environment supports it.
+Add relevant Rust/Tauri checks when Rust/platform code changed.
+
+### Review-fix loop
+
+After review feedback, default to **targeted regression only** for the exact fix. Do not rerun the entire full suite after each review edit.
+
+Escalate back to broader/full verification only when the fix touches a shared or high-risk boundary such as:
+
+- `DocumentLifecycleController` or file-safety state;
+- shared editor authority/history/composition code;
+- shared UI primitives/focus infrastructure;
+- shared E2E driver infrastructure;
+- Rust command/state/filesystem boundaries;
+- Tauri/Vite/build configuration or dependencies;
+- cross-platform behavior.
+
+### Final merge gate
+
+After all review blockers are cleared, run **one final full regression** plus the required final real-app acceptance. This is the merge gate. Do not repeat the full gate multiple times without a specific new risk or failure to investigate.
 
 Desktop E2E rules:
 
@@ -80,11 +127,9 @@ Desktop E2E rules:
 - DPR/physical-pixel conversion, if a driver requires it, stays inside the shared E2E driver adapter and is not product semantics;
 - autofocus acceptance must not click or call `focus()` before asserting the writing surface owns focus.
 
-See `docs/E2E_TESTING.md` for the binding details.
+See `docs/E2E_TESTING.md` for the binding details, including flaky-test handling and verification gates.
 
-Run Rust tests when Rust/file/platform code is changed.
-
-Visible UI work requires real Tauri visual/interaction verification. Accessibility AI/WebDriver may assist acceptance but must not define production behavior.
+Visible UI work requires real Tauri visual/interaction verification at the appropriate PR-ready/final gate. Accessibility AI/WebDriver may assist acceptance but must not define production behavior.
 
 ## PR handoff
 
