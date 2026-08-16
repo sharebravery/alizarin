@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
 import { SidebarProvider } from '../src/components/ui/sidebar'
 import { Sidebar } from '../src/components/Sidebar'
+import type { FolderOpenSeam } from '../src/components/FilesSidebar'
 import { useUiStore } from '../src/stores/ui-store'
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -40,7 +41,9 @@ beforeEach(() => {
 let container: HTMLElement
 let root: Root
 
-function renderShell() {
+function renderShell(
+  onRegisterFolderOpen?: (seam: FolderOpenSeam | null) => void,
+) {
   act(() => {
     root.render(
       <SidebarProvider>
@@ -48,9 +51,24 @@ function renderShell() {
           sessionId={null}
           onOpenFolderEntry={() => Promise.resolve({ kind: 'canceled' })}
           onRecoveryError={vi.fn()}
+          onRegisterFolderOpen={onRegisterFolderOpen}
         />
       </SidebarProvider>,
     )
+  })
+}
+
+function renderShellWithSeam(): FolderOpenSeam | null {
+  let seam: FolderOpenSeam | null = null
+  renderShell((next) => {
+    seam = next
+  })
+  return seam
+}
+
+function openFolderViaSeam(seam: FolderOpenSeam | null): void {
+  act(() => {
+    seam?.openFolder()
   })
 }
 
@@ -98,12 +116,10 @@ describe('Sidebar shell', () => {
   })
 
   it('keeps both panels mounted across tab switches and preserves tree state', async () => {
-    renderShell()
+    const seam = renderShellWithSeam()
 
     // Open a folder and expand a nested folder.
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    openFolderViaSeam(seam)
     await flush()
     act(() => {
       document.querySelector('[data-testid="folder-row"][data-entry-id="sub"]')?.click()

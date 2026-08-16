@@ -19,6 +19,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { SidebarProvider } from '../src/components/ui/sidebar'
 import { OutlineSidebar } from '../src/components/OutlineSidebar'
 import { Sidebar } from '../src/components/Sidebar'
+import type { FolderOpenSeam } from '../src/components/FilesSidebar'
 import { useUiStore } from '../src/stores/ui-store'
 import type { EditorResult, OutlineItem, OutlinePort } from '../src/editor'
 
@@ -276,6 +277,7 @@ describe('Sidebar shell with Outline', () => {
 
   it('Files ↔ Outline switching keeps Files folder/tree/lazy cache intact', async () => {
     const outlinePort = new StubOutlinePort([item(1, 'Heading One', 0)])
+    let folderSeam: FolderOpenSeam | null = null
     act(() => {
       root.render(
         <SidebarProvider>
@@ -283,6 +285,9 @@ describe('Sidebar shell with Outline', () => {
             sessionId={null}
             onOpenFolderEntry={() => Promise.resolve({ kind: 'canceled' })}
             onRecoveryError={vi.fn()}
+            onRegisterFolderOpen={(seam) => {
+              folderSeam = seam
+            }}
             outlinePort={outlinePort}
           />
         </SidebarProvider>,
@@ -291,9 +296,7 @@ describe('Sidebar shell with Outline', () => {
 
     // Open a folder and expand a nested folder in Files.
     act(() => {
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')
-        ?.click()
+      folderSeam?.openFolder()
     })
     await flush()
     act(() => {

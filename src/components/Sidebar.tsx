@@ -96,6 +96,7 @@ export function Sidebar({
   sessionId,
   onOpenFolderEntry,
   onRecoveryError,
+  onRegisterFolderOpen,
   outlinePort,
 }: FilesSidebarProps & { outlinePort?: OutlinePort | null }) {
   const sidebarView = useUiStore((s) => s.sidebarView)
@@ -150,6 +151,7 @@ export function Sidebar({
                 sessionId={sessionId}
                 onOpenFolderEntry={onOpenFolderEntry}
                 onRecoveryError={onRecoveryError}
+                onRegisterFolderOpen={onRegisterFolderOpen}
               />
             </div>
             <div

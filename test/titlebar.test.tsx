@@ -8,7 +8,8 @@
 // - conflict/error → subdued warning indicator with an accessible label;
 // - saving → transient Saving… which takes priority over warning/dirty;
 // - clean/idle → no extra status;
-// - the overflow menu renders all five document commands, routes each to its
+// - the overflow menu renders all six document commands (including the
+//   R6.5A Open Folder… entry), routes each to its
 //   handler and closes itself on action/Escape (outside dismissal is owned by
 //   the Base UI modal menu primitive);
 // - status is derived only from the DocumentLifecycleState prop.
@@ -48,7 +49,13 @@ function renderTitlebar(
   handlers: Partial<
     Pick<
       TitlebarProps,
-      'onNewDocument' | 'onOpenFile' | 'onSave' | 'onSaveAs' | 'onNewWindow' | 'onOpenError'
+      | 'onNewDocument'
+      | 'onOpenFile'
+      | 'onOpenFolder'
+      | 'onSave'
+      | 'onSaveAs'
+      | 'onNewWindow'
+      | 'onOpenError'
     >
   > = {},
 ): TitlebarProps {
@@ -56,6 +63,7 @@ function renderTitlebar(
     state: lifecycleState,
     onNewDocument: vi.fn(),
     onOpenFile: vi.fn(),
+    onOpenFolder: vi.fn(),
     onSave: vi.fn(),
     onSaveAs: vi.fn(),
     onNewWindow: vi.fn(),
@@ -236,7 +244,7 @@ describe('Titlebar overflow menu (R4F)', () => {
     expect(menuButton().getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('renders all five document commands in the compact overflow menu', () => {
+  it('renders all six document commands in the compact overflow menu', () => {
     renderTitlebar(state())
     openMenu()
 
@@ -245,13 +253,15 @@ describe('Titlebar overflow menu (R4F)', () => {
     for (const testid of [
       'document-menu-new',
       'document-menu-open',
+      'document-menu-open-folder',
       'document-menu-save',
       'document-menu-save-as',
       'document-menu-new-window',
     ]) {
       expect(menuItem(testid)).not.toBeNull()
     }
-    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(5)
+    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(6)
+    expect(menuItem('document-menu-open-folder')?.textContent).toContain('Open Folder…')
   })
 
   it('routes each command to its handler and closes the menu', () => {
@@ -259,6 +269,7 @@ describe('Titlebar overflow menu (R4F)', () => {
     const cases: Array<[string, () => void]> = [
       ['document-menu-new', handlers.onNewDocument],
       ['document-menu-open', handlers.onOpenFile],
+      ['document-menu-open-folder', handlers.onOpenFolder],
       ['document-menu-save', handlers.onSave],
       ['document-menu-save-as', handlers.onSaveAs],
       ['document-menu-new-window', handlers.onNewWindow],

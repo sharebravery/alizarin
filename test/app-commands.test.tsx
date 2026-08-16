@@ -64,6 +64,7 @@ vi.mock('@/platform', () => ({
       newWindow: vi.fn(),
       onCloseRequested: vi.fn(),
       destroyCurrent: vi.fn(),
+      focusByLabel: vi.fn(),
     },
     documents: {
       saveDocument: vi.fn(),
@@ -75,6 +76,12 @@ vi.mock('@/platform', () => ({
       commitSaveAs: vi.fn(),
       abortSaveAs: vi.fn(),
     },
+    folders: {
+      openFolder: vi.fn(),
+      listFolderChildren: vi.fn(),
+      snapshot: vi.fn(),
+      prepareOpenFolderEntry: vi.fn(),
+    },
   },
 }))
 
@@ -83,10 +90,6 @@ vi.mock('@/components/EditorPane', () => ({
     onDocumentPort(fakePortHarness.port)
     return null
   },
-}))
-
-vi.mock('@/components/Sidebar', () => ({
-  Sidebar: () => null,
 }))
 
 import App from '../src/App'
@@ -98,6 +101,9 @@ const mockedOpenDocument = vi.mocked(platform.documents.openDocument)
 const mockedCommitOpen = vi.mocked(platform.documents.commitOpen)
 const mockedClearActive = vi.mocked(platform.documents.clearActive)
 const mockedOnCloseRequested = vi.mocked(platform.windows.onCloseRequested)
+const mockedOpenFolder = vi.mocked(platform.folders.openFolder)
+const mockedFolderSnapshot = vi.mocked(platform.folders.snapshot)
+const mockedListFolderChildren = vi.mocked(platform.folders.listFolderChildren)
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -164,6 +170,12 @@ beforeEach(() => {
   mockedClearActive.mockResolvedValue({ kind: 'cleared' })
   mockedOnCloseRequested.mockReset()
   mockedOnCloseRequested.mockResolvedValue(vi.fn())
+  mockedOpenFolder.mockReset()
+  mockedOpenFolder.mockResolvedValue({ kind: 'canceled' })
+  mockedFolderSnapshot.mockReset()
+  mockedFolderSnapshot.mockResolvedValue({ kind: 'none' })
+  mockedListFolderChildren.mockReset()
+  mockedListFolderChildren.mockResolvedValue({ kind: 'children', children: [] })
 })
 
 afterEach(() => {
@@ -222,6 +234,46 @@ describe('R4F document command keyboard shortcuts', () => {
     await pressShortcut('N', { metaKey: true, shiftKey: true })
 
     expect(mockedNewWindow).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('R6.5A document menu Open Folder command', () => {
+  it('runs the existing open-folder path and adopts the folder in Files', async () => {
+    mockedOpenFolder.mockResolvedValue({
+      kind: 'opened',
+      displayName: 'docs',
+      children: [{ id: 'a.md', name: 'a.md', kind: 'file' }],
+    })
+    renderApp()
+
+    act(() => {
+      ;(
+        document.querySelector(
+          '[data-testid="document-menu-button"]',
+        ) as HTMLButtonElement
+      ).click()
+    })
+    act(() => {
+      ;(
+        document.querySelector(
+          '[data-testid="document-menu-open-folder"]',
+        ) as HTMLButtonElement
+      ).click()
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+
+    // The menu command keeps calling the existing production open-folder
+    // path - no second folder lifecycle - and the result lands in the
+    // existing FilesSidebar adoption path.
+    expect(mockedOpenFolder).toHaveBeenCalledTimes(1)
+    expect(
+      document.querySelector('[data-testid="files-folder-name"]')?.textContent,
+    ).toBe('docs')
+    expect(
+      document.querySelector('[data-testid="file-row"][data-entry-id="a.md"]'),
+    ).not.toBeNull()
   })
 })
 
