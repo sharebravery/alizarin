@@ -56,6 +56,9 @@ describe('Recovery-error real-app acceptance (runs last; poisons state)', () => 
     ) as string
     assert.ok(surviving, 'a surviving editor window must exist')
 
+    // Ensure we are focused on main before testing failure on main.
+    await browser.tauri.switchWindow('main')
+
     // 1) e2e-only seam: poison the authoritative Documents lock.
     const poisoned = await browser.tauri.execute(
       (_tauri: unknown) =>
@@ -64,24 +67,11 @@ describe('Recovery-error real-app acceptance (runs last; poisons state)', () => 
     )
     assert.equal(poisoned, null, 'poison_documents must succeed')
 
-    // 2) Normal product command: New. A dirty document (leftover state from
-    //    earlier specs) opens the Dirty Guard first; Discard proceeds to New,
-    //    which then fails closed against the poisoned lock. Either way the
-    //    next Rust step is `clear_active` -> recovery-error -> banner.
+    // 2) Normal product command: New fails closed against the poisoned lock
+    //    -> recovery-error -> banner renders.
     await pressCmdN()
-    await browser.waitUntil(
-      async () =>
-        (await $('[data-testid="dirty-guard-discard"]').isExisting()) ||
-        (await $('[data-testid="recovery-banner"]').isExisting()),
-      { timeout: 5000, timeoutMsg: 'New must reach the guard or recovery' },
-    )
-    const guardDiscard = await $('[data-testid="dirty-guard-discard"]')
-    if (await guardDiscard.isExisting()) {
-      await guardDiscard.click()
-    }
-
     const banner = await $('[data-testid="recovery-banner"]')
-    await banner.waitForExist({ timeout: 5000 })
+    await banner.waitForExist({ timeout: 10000, timeoutMsg: 'New on poisoned state must render recovery banner' })
     assert.equal(await banner.getAttribute('role'), 'alert')
     const bannerText = await banner.getText()
     assert.ok(

@@ -328,29 +328,21 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
       return highlighted === 'document-menu-new'
     }, { timeout: 5000, timeoutMsg: 'ArrowUp must return to New Document' })
 
-    // Enter activates the highlighted command -> Dirty Guard appears.
+    // Enter activates the highlighted command -> quiet New document.
     await keydownOn(null, 'Enter')
-    const save = await $('[data-testid="dirty-guard-save"]')
-    await save.waitForExist({ timeout: 5000 })
-    await waitForFocus('dirty-guard-save')
-
-    // Cancel and clean up.
-    await keydownOn('[role="dialog"]', 'Escape')
-    await save.waitForExist({ timeout: 5000, reverse: true })
-    await browser.tauri.execute(
-      (_tauri: unknown) =>
-        (window as unknown as {
-          __alizarinEditor?: {
-            getDocumentPort: () => {
-              replaceMarkdown: (md: string) => unknown
-            } | null
-          }
-        }).__alizarinEditor?.getDocumentPort()?.replaceMarkdown(''),
-      withExecuteOptions({ windowLabel: 'main' }),
+    await browser.waitUntil(
+      async () =>
+        (await $('[data-testid="titlebar-doc-name"]').getText()) === 'Untitled',
+      { timeout: 5000, timeoutMsg: 'Enter on New Document must quietly reset to Untitled' },
+    )
+    assert.equal(
+      await $('[data-testid="dirty-guard-save"]').isExisting(),
+      false,
+      'quiet New must not show the Dirty Guard',
     )
   })
 
-  it('dirty guard focuses Save, Escape cancels, backdrop inert, Discard proceeds', async () => {
+  it('quiet New quietly persists the previous edit and resets to Untitled', async () => {
     await waitForEditor()
     await typeText('dirty ui-foundation content')
     await browser.waitUntil(
@@ -365,90 +357,17 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
     )
 
     await triggerNewDocument()
-    const save = await $('[data-testid="dirty-guard-save"]')
-    await save.waitForExist({ timeout: 5000 })
-    await waitForFocus('dirty-guard-save')
-    const dialogName = await browser.tauri.execute(
-      (_tauri: unknown) => {
-        const dialog = document.querySelector('[role="dialog"]')
-        const labelledBy = dialog?.getAttribute('aria-labelledby') ?? ''
-        return document.getElementById(labelledBy)?.textContent ?? null
-      },
-      withExecuteOptions({ windowLabel: 'main' }),
+    await browser.waitUntil(
+      async () =>
+        (await $('[data-testid="titlebar-doc-name"]').getText()) === 'Untitled',
+      { timeout: 5000, timeoutMsg: 'quiet New must transition to Untitled' },
     )
-    assert.equal(dialogName, 'Save changes?', 'dialog must expose its accessible name')
-
-    // Backdrop clicks are inert: the dialog stays open and no action runs.
-    await browser.tauri.execute(
-      (_tauri: unknown) => {
-        document
-          .querySelector('.lifecycle-backdrop')
-          ?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-      },
-      withExecuteOptions({ windowLabel: 'main' }),
+    assert.equal(
+      await $('[data-testid="dirty-guard-save"]').isExisting(),
+      false,
+      'quiet New must not show the Dirty Guard',
     )
-    assert.equal(await dirtyGuardOpen(), true, 'backdrop click must not close the dialog')
-
-    // Alizarin lifecycle dialog language on the Base UI Dialog primitive.
-    const dialogStyle = await computedStyles('.lifecycle-dialog', [
-      'width',
-      'border-radius',
-      'background-color',
-    ])
-    assert.equal(dialogStyle.width, '320px', 'dialog must keep the Alizarin width')
-    assert.equal(dialogStyle['border-radius'], '12px', 'dialog must keep the Alizarin radius')
-    assert.equal(dialogStyle['background-color'], 'rgb(255, 255, 255)')
-    const saveStyle = await computedStyles('[data-testid="dirty-guard-save"]', [
-      'background-color',
-      'color',
-    ])
-    assert.equal(saveStyle['background-color'], 'rgb(29, 29, 31)', 'Save must be ink-primary')
-    assert.equal(saveStyle.color, 'rgb(255, 255, 255)', 'Save text must be paper')
-    // The content must stack above the backdrop so real pointer clicks reach
-    // the buttons (regression: backdrop z-60 used to cover the z-50 content).
-    const backdropZ = await computedStyles('.lifecycle-backdrop', ['z-index'])
-    const dialogZ = await computedStyles('.lifecycle-dialog', ['z-index'])
-    assert.ok(
-      parseInt(dialogZ['z-index'], 10) > parseInt(backdropZ['z-index'], 10),
-      'dialog content must stack above its backdrop',
-    )
-    await browser.saveScreenshot('/tmp/alizarin-ui-dirty-guard.png')
-
-    // Escape cancels; the document and its dirty content are untouched.
-    await keydownOn('[role="dialog"]', 'Escape')
-    await save.waitForExist({ timeout: 5000, reverse: true })
-    assert.equal(await dirtyGuardOpen(), false)
-    const contentAfterEscape = await browser.tauri.execute(
-      (_tauri: unknown) =>
-        (window as unknown as {
-          __alizarinEditor?: {
-            getDocumentPort: () => {
-              getMarkdown: () => { ok: true; markdown: string } | { ok: false; message: string } | null
-            } | null
-          }
-        }).__alizarinEditor?.getDocumentPort()?.getMarkdown() ?? null,
-      withExecuteOptions({ windowLabel: 'main' }),
-    )
-    assert.ok(
-      contentAfterEscape && contentAfterEscape.ok === true
-        ? contentAfterEscape.markdown.includes('dirty ui-foundation content')
-        : false,
-      'Escape must cancel without touching the dirty document',
-    )
-
-    // Discard authorizes only the pending New transition and leaves the
-    // editor writable. (Tab containment and Enter activation are native
-    // keyboard behavior: WKWebView ignores WebDriver keystrokes, so they are
-    // covered by the Base UI modal trap + native Button semantics and manual
-    // real-keyboard acceptance rather than synthetic events.)
-    await triggerNewDocument()
-    await save.waitForExist({ timeout: 5000 })
-    await waitForFocus('dirty-guard-save')
-    const discard = await $('[data-testid="dirty-guard-discard"]')
-    await discard.click()
-    await save.waitForExist({ timeout: 5000, reverse: true })
-    assert.equal(await dirtyGuardOpen(), false)
-    assert.equal(await isEditable(), true, 'editor must remain writable after Discard')
+    assert.equal(await isEditable(), true, 'editor must remain writable after quiet New')
   })
 
   it('sidebar is a full-height left surface with Files/Outline tabs', async () => {

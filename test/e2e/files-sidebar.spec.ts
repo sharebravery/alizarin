@@ -20,7 +20,7 @@
 // guard and snapshot refresh are all production paths.
 
 import assert from 'node:assert'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { withExecuteOptions } from '@wdio/tauri-service'
@@ -114,7 +114,7 @@ describe('R6B Files sidebar + lifecycle routing (real folder)', () => {
         'b.md must not be active before its switch',
       )
 
-      // 4) Dirty edit → click b.md → Dirty Guard → Discard switches.
+      // 4) Dirty edit → click b.md → quiet transition (no Dirty Guard, autosaves in place).
       const editor = await $(EDITOR_SEL)
       await editor.waitForExist({ timeout: 15000 })
       await typeText('main', 'LOCAL EDIT ')
@@ -123,54 +123,48 @@ describe('R6B Files sidebar + lifecycle routing (real folder)', () => {
         { timeout: 10000, timeoutMsg: 'editing must mark the document dirty' },
       )
       await $('[data-testid="file-row"][data-entry-id="b.md"]').click()
-      const discard = await $('[data-testid="dirty-guard-discard"]')
-      await discard.waitForExist({
-        timeout: 10000,
-        timeoutMsg: 'dirty folder switch must show the Dirty Guard',
-      })
-      await discard.click()
       await browser.waitUntil(
         async () => (await $('[data-testid="titlebar-doc-name"]').getText()) === 'b.md',
-        { timeout: 15000, timeoutMsg: 'Discard must switch to b.md through the lifecycle' },
+        { timeout: 15000, timeoutMsg: 'quiet transition must switch to b.md through the lifecycle' },
+      )
+      assert.equal(
+        await $('[data-testid="dirty-guard-save"]').isExisting(),
+        false,
+        'quiet folder switch must not show the Dirty Guard',
       )
       await browser.waitUntil(
         async () => await $('[data-testid="file-row"][data-entry-id="b.md"][aria-current="true"]').isExisting(),
-        { timeout: 10000, timeoutMsg: 'b.md must become the active file row after Discard' },
+        { timeout: 10000, timeoutMsg: 'b.md must become the active file row after switch' },
+      )
+      assert.ok(
+        readFileSync(fileA, 'utf8').includes('LOCAL EDIT'),
+        'a.md on disk must contain the autosaved edit',
       )
 
-      // 5) Dirty edit again → click a.md → Cancel keeps b.md and its edits.
+      // 5) Dirty edit again on b.md → click a.md → quiet transition (b.md autosaved).
       await typeText('main', 'MORE EDITS ')
       await browser.waitUntil(
         async () => await $('[data-testid="titlebar-dirty-dot"]').isExisting(),
         { timeout: 10000, timeoutMsg: 'second edit must mark the document dirty' },
       )
       await $('[data-testid="file-row"][data-entry-id="a.md"]').click()
-      const cancel = await $('[data-testid="dirty-guard-cancel"]')
-      await cancel.waitForExist({
-        timeout: 10000,
-        timeoutMsg: 'dirty folder switch must show the Dirty Guard again',
-      })
-      await cancel.click()
-      await cancel.waitForExist({ timeout: 10000, reverse: true })
-      assert.equal(
-        await $('[data-testid="titlebar-doc-name"]').getText(),
-        'b.md',
-        'Cancel must keep the current document',
+      await browser.waitUntil(
+        async () => (await $('[data-testid="titlebar-doc-name"]').getText()) === 'a.md',
+        { timeout: 15000, timeoutMsg: 'quiet transition must switch back to a.md' },
       )
       assert.equal(
-        await $('[data-testid="titlebar-dirty-dot"]').isExisting(),
-        true,
-        'Cancel must keep the document dirty',
+        await $('[data-testid="dirty-guard-save"]').isExisting(),
+        false,
+        'quiet folder switch must not show the Dirty Guard',
       )
       assert.equal(
         await $('[data-testid="file-row"][data-entry-id="a.md"][aria-current="true"]').isExisting(),
-        false,
-        'a.md must not become active after Cancel',
-      )
-      assert.equal(
-        await $('[data-testid="file-row"][data-entry-id="b.md"][aria-current="true"]').isExisting(),
         true,
-        'b.md must stay the active row after Cancel',
+        'a.md must stay the active row after switch',
+      )
+      assert.ok(
+        readFileSync(fileB, 'utf8').includes('MORE EDITS'),
+        'b.md on disk must contain the autosaved edit',
       )
     } finally {
       rmSync(dir, { recursive: true, force: true })
