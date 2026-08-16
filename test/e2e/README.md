@@ -26,3 +26,13 @@ contract in `docs/E2E_TESTING.md`; use this file for how to run things on a macO
 
 These tools are supporting evidence only; the product contract is defined by real
 behavior and the binding docs.
+
+## Full-suite runs: keep the app foreground
+
+The full `pnpm test:e2e` suite is timing/focus-sensitive. Intermittent failures
+have been traced to the app window losing OS focus mid-run (in a background
+WKWebView, rAF is throttled, so Base UI popup unmount and focus-dependent
+assertions can stall). Treat "the app stays the foreground window during the
+run" as a host precondition: keep the desktop otherwise idle, and if needed
+re-activate the app between spec files. Do not add retries/pauses or production
+workarounds to paper over focus contention.

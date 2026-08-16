@@ -4,8 +4,6 @@
 // `window.innerWidth` / `window.innerHeight`. `devicePixelRatio` is not part
 // of the Alizarin viewport contract.
 
-import { withExecuteOptions } from '@wdio/tauri-service'
-
 /** Canonical ordinary E2E viewport. Not the product first-launch default. */
 export const E2E_VIEWPORT = {
   width: 1000,
@@ -26,9 +24,9 @@ export const STARTUP_VIEWPORT = {
 } as const
 
 export async function readViewport(): Promise<{ width: number; height: number }> {
-  return browser.tauri.execute(
-    (_tauri: unknown) => ({ width: window.innerWidth, height: window.innerHeight }),
-    withExecuteOptions({ windowLabel: 'main' }),
+  // Current WebDriver browsing context only - never hardcode a window label.
+  return browser.execute(
+    () => ({ width: window.innerWidth, height: window.innerHeight }),
   )
 }
 
@@ -58,10 +56,7 @@ export async function setLogicalViewport(
   //    the driver applies the rect in physical pixels, so scale by DPR. This
   //    is a platform/driver compatibility detail, NOT Alizarin semantics.
   if (!reached && process.platform === 'darwin') {
-    const dpr = await browser.tauri.execute(
-      (_tauri: unknown) => window.devicePixelRatio,
-      withExecuteOptions({ windowLabel: 'main' }),
-    )
+    const dpr = await browser.execute(() => window.devicePixelRatio)
     await browser.setWindowSize(Math.round(width * dpr), Math.round(height * dpr))
   }
 
