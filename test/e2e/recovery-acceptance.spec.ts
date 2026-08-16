@@ -42,6 +42,20 @@ describe('Recovery-error real-app acceptance (runs last; poisons state)', () => 
   it('recovery banner via the real fail-closed path: role/copy/action/readonly', async () => {
     await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
 
+    // 0) Create a surviving editor window BEFORE poisoning: window
+    //    registration locks Documents, which will be poisoned below. It also
+    //    keeps the WebDriver session alive after main is destroyed.
+    await $('[data-testid="document-menu-button"]').click()
+    await $('[data-testid="document-menu-new-window"]').click()
+    await browser.waitUntil(
+      async () => (await browser.tauri.listWindows()).some((w) => w !== 'main'),
+      { timeout: 15000, timeoutMsg: 'editor window must appear' },
+    )
+    const surviving = (await browser.tauri.listWindows()).find(
+      (w) => w !== 'main',
+    ) as string
+    assert.ok(surviving, 'a surviving editor window must exist')
+
     // 1) e2e-only seam: poison the authoritative Documents lock.
     const poisoned = await browser.tauri.execute(
       (_tauri: unknown) =>
@@ -96,9 +110,26 @@ describe('Recovery-error real-app acceptance (runs last; poisons state)', () => 
       'recovery banner must persist',
     )
 
-    // Close Window is wired to the lifecycle recovery close path (destroy
-    // under recovery). Clicking it destroys the main window and the session,
-    // so the wiring itself is covered by the unit tests; here we verify the
-    // action is the only available one.
+    // 3) Real Close Window interaction through the existing recovery close
+    //    path (destroy under recovery, no renderer hook).
+    await closeWindow.click()
+
+    // main is destroyed: from the surviving window, executing in `main` must
+    // fail (window no longer exists).
+    await browser.tauri.switchWindow(surviving)
+    await browser.waitUntil(async () => {
+      try {
+        await browser.tauri.execute(
+          () => 1,
+          withExecuteOptions({ windowLabel: 'main' }),
+        )
+        return false
+      } catch {
+        return true
+      }
+    }, {
+      timeout: 10000,
+      timeoutMsg: 'main window must be destroyed after Close Window',
+    })
   })
 })
