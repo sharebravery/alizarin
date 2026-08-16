@@ -112,6 +112,30 @@ function App() {
   }, [])
 
   useEffect(() => {
+    // `__E2E__` is statically defined by Vite only in the E2E build; the
+    // typeof guard keeps this effect inert in unit tests and normal builds.
+    if (typeof __E2E__ === 'undefined' || !__E2E__) {
+      return
+    }
+    // E2E-only handle so WebdriverIO can adopt a Rust-committed identity
+    // after driving Open through the e2e dialog-bypass seam. It calls the
+    // controller's real public method - no second lifecycle authority - and
+    // is never present outside the E2E build.
+    ;(window as Window & {
+      __alizarinLifecycle?: {
+        applyCommittedFileIdentity: (
+          sessionId: string | null,
+          displayPath: string | null,
+        ) => void
+      }
+    }).__alizarinLifecycle = {
+      applyCommittedFileIdentity: (sessionId, displayPath) => {
+        controllerRef.current?.applyCommittedFileIdentity(sessionId, displayPath)
+      },
+    }
+  }, [])
+
+  useEffect(() => {
     const controller = controllerRef.current
     if (controller === null) {
       return

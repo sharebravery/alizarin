@@ -414,6 +414,86 @@ mod tests {
     }
 
     #[test]
+    fn conflict_stays_conflict_on_repeated_save_without_write() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let (sid, path) = attach(&state, "editor-1", b"original");
+
+        fs::write(&path, b"external overwrite").unwrap();
+
+        assert_eq!(
+            save_document_core(&state, "editor-1", sid, "my edit"),
+            Ok(SaveDocumentResult::Conflict)
+        );
+        // Dismissing the conflict in the renderer changes nothing on this
+        // side: the baseline is untouched, so a second Save must conflict
+        // again instead of absorbing the external state (R5C §3A).
+        assert_eq!(
+            save_document_core(&state, "editor-1", sid, "my edit again"),
+            Ok(SaveDocumentResult::Conflict),
+            "a repeated Save without resolving the external change must still conflict"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"external overwrite",
+            "repeated conflicts must never write the target"
+        );
+        assert_eq!(
+            active_baseline(&state, "editor-1").raw_fingerprint,
+            Some(DiskSnapshot::raw_fingerprint(b"original")),
+            "repeated conflicts must never mutate the authoritative baseline"
+        );
+    }
+
+    #[test]
+    fn raw_byte_changes_with_equivalent_logical_text_are_conflicts() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let (sid, path) = attach(&state, "editor-1", b"# title\n");
+
+        // Every candidate decodes to the same logical Markdown as the
+        // baseline, but differs in raw bytes (BOM, CRLF, extra trailing
+        // newline). FILE_SAFETY.md §4: raw-byte change conflicts even when
+        // decoded logical text would be equivalent - exact disk bytes are
+        // the material authority, never normalized text.
+        for (label, raw) in [
+            ("BOM added", &b"\xEF\xBB\xBF# title\n"[..]),
+            ("CRLF line ending", &b"# title\r\n"[..]),
+            ("extra final newline", &b"# title\n\n"[..]),
+        ] {
+            fs::write(&path, raw).expect("external rewrite");
+            let result = save_document_core(&state, "editor-1", sid, "# title\n");
+            assert_eq!(
+                result,
+                Ok(SaveDocumentResult::Conflict),
+                "{label} must conflict"
+            );
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                raw,
+                "{label} must not be overwritten"
+            );
+            assert_eq!(
+                active_baseline(&state, "editor-1").raw_fingerprint,
+                Some(DiskSnapshot::raw_fingerprint(b"# title\n")),
+                "{label} must leave the baseline untouched"
+            );
+        }
+
+        // Symmetric direction: a BOM + CRLF baseline replaced by the
+        // logically-equivalent plain LF bytes must also conflict.
+        register(&state, "editor-2");
+        let (sid2, path2) = attach(&state, "editor-2", b"\xEF\xBB\xBF# title\r\n");
+        fs::write(&path2, b"# title\n").unwrap();
+        assert_eq!(
+            save_document_core(&state, "editor-2", sid2, "# title\n"),
+            Ok(SaveDocumentResult::Conflict),
+            "plain-LF replacement of a BOM + CRLF baseline is still a raw-byte change"
+        );
+        assert_eq!(fs::read(&path2).unwrap(), b"# title\n");
+    }
+
+    #[test]
     fn deleted_file_conflicts_without_recreate() {
         let state = AppState::new();
         register(&state, "editor-1");

@@ -52,7 +52,7 @@ use commands::{
     open_document, save_as_document, save_document,
 };
 #[cfg(feature = "e2e")]
-use commands::poison_documents;
+use commands::{open_file_for_e2e, poison_documents};
 use state::AppState;
 
 /// Typed result of the R0 `smoke` command. Side-effect free.
@@ -122,7 +122,8 @@ pub fn run() {
             save_as_document,
             commit_save_as,
             abort_save_as,
-            poison_documents
+            poison_documents,
+            open_file_for_e2e
         ]
     }
 
