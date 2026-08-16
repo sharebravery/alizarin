@@ -337,16 +337,13 @@ describe('FilesSidebar', () => {
           activeEntryId: 'a.md',
         })
       }
-      if (cmd === 'open_folder') {
-        return Promise.resolve(ROOT_A)
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A.children })
       }
       return Promise.resolve({ kind: 'none' })
     })
     renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
     await flush()
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
     await flush()
 
     expect(fileRow('a.md')?.getAttribute('aria-current')).toBe('true')
@@ -355,6 +352,72 @@ describe('FilesSidebar', () => {
     expect(
       fileRow('a.md')?.querySelector('[data-testid="active-signal"]'),
     ).not.toBeNull()
+  })
+
+  it('rehydrates the folder presentation from the authoritative snapshot after a remount', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({
+          kind: 'ready',
+          displayName: 'docs-a',
+          activeEntryId: 'a.md',
+        })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A.children })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    await flush()
+    await flush()
+
+    // The Files tab must show the Rust FolderContext again instead of
+    // regressing to the "No folder" empty state.
+    expect(document.querySelector('[data-testid="files-open-folder"]')).toBeNull()
+    expect(document.querySelector('[data-testid="files-folder-name"]')?.textContent).toBe('docs-a')
+    expect(fileRow('a.md')).not.toBeNull()
+    expect(folderRow('sub')).not.toBeNull()
+    expect(fileRow('a.md')?.getAttribute('aria-current')).toBe('true')
+  })
+
+  it('does not clobber a folder adopted while the mount snapshot is in flight', async () => {
+    const snapshot = deferred<{ kind: 'ready'; displayName: string; activeEntryId: string | null }>()
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return snapshot.promise
+      }
+      if (cmd === 'open_folder') {
+        return Promise.resolve(ROOT_A)
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    await flush()
+
+    // The user opens a folder while the mount snapshot is still in flight.
+    act(() => {
+      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
+    })
+    await flush()
+    expect(document.querySelector('[data-testid="files-folder-name"]')?.textContent).toBe('docs-a')
+
+    // The delayed mount snapshot resolves after the adopt; it must not
+    // replace the adopted folder or re-list its children.
+    act(() => {
+      snapshot.resolve({
+        kind: 'ready',
+        displayName: 'docs-a',
+        activeEntryId: 'a.md',
+      })
+    })
+    await flush()
+
+    expect(document.querySelector('[data-testid="files-folder-name"]')?.textContent).toBe('docs-a')
+    expect(fileRow('a.md')).not.toBeNull()
+    expect(
+      mockedInvoke.mock.calls.filter(([cmd]) => cmd === 'list_folder_children').length,
+    ).toBe(0)
   })
 
   it('refreshes the active row when the session identity changes', async () => {
@@ -448,6 +511,9 @@ describe('FilesSidebar', () => {
       if (cmd === 'open_folder') {
         return Promise.resolve(ROOT_A)
       }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A.children })
+      }
       return Promise.resolve({ kind: 'none' })
     })
     const onOpenFolderEntry = vi.fn(() =>
@@ -455,9 +521,6 @@ describe('FilesSidebar', () => {
     )
     renderSidebar(onOpenFolderEntry)
     await flush()
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
     await flush()
     expect(fileRow('a.md')?.getAttribute('aria-current')).toBeNull()
 
