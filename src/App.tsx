@@ -111,7 +111,9 @@ function App() {
   const refreshRecoveryCandidates = useCallback(async () => {
     try {
       const candidates = await platform.recovery.listCandidates()
-      setRecoveryCandidates(candidates)
+      if (Array.isArray(candidates)) {
+        setRecoveryCandidates(candidates)
+      }
     } catch {
       // Background candidate discovery failure leaves candidate list untouched
     }
@@ -126,7 +128,7 @@ function App() {
     if (controller === null) {
       return
     }
-    return controller.onRecoveryCleared(refreshRecoveryCandidates)
+    return controller.onRecoveryChanged(refreshRecoveryCandidates)
   }, [refreshRecoveryCandidates])
 
   useEffect(() => {

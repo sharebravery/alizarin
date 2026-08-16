@@ -37,6 +37,9 @@ const fakePortHarness = vi.hoisted(() => {
   }
   return {
     port,
+    setMarkdown: (next: string) => {
+      markdown = next
+    },
     emitUserEdit: () => {
       for (const listener of listeners) listener()
     },
@@ -107,7 +110,11 @@ const mockedSaveDocument = vi.mocked(platform.documents.saveDocument)
 const mockedOnCloseRequested = vi.mocked(platform.windows.onCloseRequested)
 const mockedListCandidates = vi.mocked(platform.recovery.listCandidates)
 const mockedReadRecovery = vi.mocked(platform.recovery.read)
+const mockedCheckpoint = vi.mocked(platform.recovery.checkpoint)
 const mockedClearActive = vi.mocked(platform.documents.clearActive)
+const mockedOpenDocument = vi.mocked(platform.documents.openDocument)
+const mockedCommitOpen = vi.mocked(platform.documents.commitOpen)
+const mockedMaterializeUntitled = vi.mocked(platform.documents.materializeUntitled)
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -201,6 +208,12 @@ describe('App recovery candidates access (R6.5D1)', () => {
     mockedOnCloseRequested.mockResolvedValue(undefined)
     mockedListCandidates.mockReset()
     mockedReadRecovery.mockReset()
+    mockedOpenDocument.mockReset()
+    mockedCommitOpen.mockReset()
+    mockedMaterializeUntitled.mockReset()
+    mockedMaterializeUntitled.mockResolvedValue({ kind: 'superseded' })
+    mockedCheckpoint.mockReset()
+    mockedCheckpoint.mockResolvedValue({ recoveryId: 'recovery-default-id' })
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -298,6 +311,84 @@ describe('App recovery candidates access (R6.5D1)', () => {
     })
 
     expect(document.querySelector('[data-testid="recovery-notice-banner"]')).toBeNull()
+  })
+
+  it('discovers recovery records during same session after quiet transition without restarting', async () => {
+    mockedListCandidates.mockResolvedValue([])
+
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'selected',
+      opId: 'op-open-live',
+      displayPath: 'live.md',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-open-live',
+      displayPath: 'live.md',
+      markdown: '# live\n',
+    })
+
+    act(() => {
+      root.render(<App />)
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+
+    // Initially, no notice banner because listCandidates was []
+    expect(document.querySelector('[data-testid="recovery-notice-banner"]')).toBeNull()
+
+    // Open a file
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'o',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+
+    // User makes edits in the opened file
+    fakePortHarness.setMarkdown('# live edits that will conflict\n')
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+
+    mockedCheckpoint.mockResolvedValue({ recoveryId: 'rec-live-discovered' })
+    mockedSaveDocument.mockResolvedValue({ kind: 'conflict' })
+    mockedListCandidates.mockResolvedValue([
+      {
+        recoveryId: 'rec-live-discovered',
+        status: 'ready',
+        displayName: 'live.md',
+        updatedAtUnixMs: Date.now(),
+      },
+    ])
+
+    // User triggers New (Cmd+N) -> Quiet New proceeds with journal-only protection
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'n',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    await act(async () => {
+      await flushTicks(30)
+    })
+
+    // Notice banner is NOW visible in the same session without restart!
+    const banner = document.querySelector('[data-testid="recovery-notice-banner"]')
+    expect(banner).not.toBeNull()
+    expect(banner?.textContent).toContain('Recovered changes are available')
   })
 })
 

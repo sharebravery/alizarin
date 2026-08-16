@@ -4487,6 +4487,23 @@ describe('DocumentLifecycleController — R6.5D1 Recovery Access', () => {
     unsubscribe()
   })
 
+  it('notifies recovery changed subscribers when latest checkpoint is retained in journal (journal-only protection)', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('existing')
+    const recoveryListener = vi.fn()
+    controller.onRecoveryChanged(recoveryListener)
+
+    setMarkdown('conflict edits for recovery notice')
+    emitUserEdit()
+
+    mockedCheckpoint.mockResolvedValue({ recoveryId: 'rec-retained-1' })
+    mockedSaveDocument.mockResolvedValue({ kind: 'conflict' })
+
+    await controller.newDocument()
+
+    // Recovery changed was notified because latest checkpoint is kept in journal!
+    expect(recoveryListener).toHaveBeenCalled()
+  })
+
   it('restore passes null as first checkpoint recoveryId, receives new id, clears origin, and subsequent checkpoint reuses new id', async () => {
     const { controller, setMarkdown, emitUserEdit } = makeActiveController('existing')
     mockedMaterializeUntitled.mockRejectedValue({
@@ -4932,6 +4949,156 @@ describe('DocumentLifecycleController — R6.5D2 Quiet New / Open / Restore / Cl
 
     errors.requests[0].resolve('ok')
     await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
+  })
+
+  it('10a. source save returns saved for revision N, but I/O during revision becomes N+1: N does not authorize transition, must protect N+1', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeController('initial')
+    setMarkdown('rev 1 text')
+    emitUserEdit() // revision 1
+
+    let resolveSave1!: (res: { kind: 'saved' }) => void
+    let saveCount = 0
+
+    mockedCheckpoint.mockResolvedValue({ recoveryId: 'rec-10a' })
+    mockedSaveDocument.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          saveCount++
+          if (saveCount === 1) {
+            resolveSave1 = resolve
+          } else {
+            // Second save for rev 2 resolves immediately
+            resolve({ kind: 'saved' })
+          }
+        }),
+    )
+
+    const newPromise = controller.newDocument()
+    await flush()
+
+    // While save for rev 1 is in flight, user types rev 2
+    setMarkdown('rev 2 text')
+    emitUserEdit() // revision 2
+
+    // Save for rev 1 completes with 'saved', but capturedRevision (1) is stale (editRevision is 2)
+    resolveSave1({ kind: 'saved' })
+    await flush()
+
+    // Transition must NOT have finished yet because rev 1 is stale and cannot authorize transition!
+    // Protection gate re-evaluates protection for rev 2:
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+
+    // Verify saveDocument was called twice: first with rev 1 text, then with rev 2 text
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(2)
+    expect(mockedSaveDocument).toHaveBeenNthCalledWith(1, 'session-quiet-1', 'rev 1 text')
+    expect(mockedSaveDocument).toHaveBeenNthCalledWith(2, 'session-quiet-1', 'rev 2 text')
+  })
+
+  it('10b. stale checkpoint/source cycle -> current N+1 protection fails -> user Save As receives fresh N+1 Markdown', async () => {
+    const { controller, errors, setMarkdown, emitUserEdit } = makeController('initial')
+    setMarkdown('rev 1 text')
+    emitUserEdit() // revision 1
+
+    let resolveSave1!: (res: { kind: 'saved' }) => void
+    let saveCount = 0
+
+    mockedCheckpoint.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          if (saveCount === 0) {
+            resolve({ recoveryId: 'rec-stale-cp' })
+          } else {
+            // Rev 2 checkpoint fails
+            reject({ kind: 'write-failed', message: 'rev 2 journal failed' })
+          }
+        }),
+    )
+    mockedSaveDocument.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          saveCount++
+          if (saveCount === 1) {
+            resolveSave1 = resolve
+          } else {
+            // Rev 2 source save fails
+            reject({ kind: 'write-failed', message: 'rev 2 source disk full' })
+          }
+        }),
+    )
+
+    const newPromise = controller.newDocument()
+    await flush()
+
+    // While save for rev 1 is in flight, user types rev 2
+    setMarkdown('rev 2 fresh markdown')
+    emitUserEdit() // revision 2
+
+    // Save for rev 1 completes with 'saved', but it is stale!
+    resolveSave1({ kind: 'saved' })
+    await flush()
+
+    // Rev 2 protection fails -> error dialog surfaces
+    expect(errors.requests).toHaveLength(1)
+    expect(errors.requests[0].surface.kind).toBe('write-error')
+
+    // User chooses Save As
+    mockedSaveAsDocument.mockResolvedValueOnce({
+      kind: 'written',
+      opId: 'op-as-fresh',
+      displayPath: 'saved-fresh.md',
+    })
+    mockedCommitSaveAs.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-as-fresh',
+      displayPath: 'saved-fresh.md',
+    })
+
+    errors.requests[0].resolve('save-as')
+    await flush()
+
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+
+    // CRITICAL: saveAsDocument MUST receive N+1 Markdown ('rev 2 fresh markdown'), NOT N Markdown ('rev 1 text')!
+    expect(mockedSaveAsDocument).toHaveBeenCalledWith('rev 2 fresh markdown')
+    expect(mockedCommitSaveAs).toHaveBeenCalledWith('op-as-fresh')
+  })
+
+  it('10c. Close with stale revision source save re-evaluates protection on latest revision before destroying window', async () => {
+    const { controller, guard, errors, setMarkdown, emitUserEdit } = makeController('initial')
+    setMarkdown('close rev 1')
+    emitUserEdit()
+
+    let resolveSave1!: (res: { kind: 'saved' }) => void
+    let saveCount = 0
+
+    mockedCheckpoint.mockResolvedValue({ recoveryId: 'rec-close-stale' })
+    mockedSaveDocument.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          saveCount++
+          if (saveCount === 1) {
+            resolveSave1 = resolve
+          } else {
+            resolve({ kind: 'saved' })
+          }
+        }),
+    )
+
+    const closePromise = controller.closeWindow()
+    await flush()
+
+    setMarkdown('close rev 2')
+    emitUserEdit()
+
+    resolveSave1({ kind: 'saved' })
+    await flush()
+
+    await expect(closePromise).resolves.toEqual({ kind: 'destroyed' })
+    expect(guard.presenter).not.toHaveBeenCalled()
+    expect(errors.presenter).not.toHaveBeenCalled()
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(2)
+    expect(mockedSaveDocument).toHaveBeenNthCalledWith(2, 'session-quiet-1', 'close rev 2')
+    expect(mockedDestroyCurrent).toHaveBeenCalledTimes(1)
   })
 
   it('11. pending debounce timer is promoted before protection decision', async () => {
