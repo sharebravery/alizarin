@@ -72,6 +72,8 @@ export type TitlebarProps = {
   onOpenFolder: () => void
   onSave: () => void
   onSaveAs: () => void
+  hasRecoveryCandidates?: boolean
+  onRecoverChanges?: () => void
   onNewWindow: () => void
   /** Reopen the existing recoverable conflict/error dialog, when active. */
   onOpenError: () => void
@@ -84,6 +86,8 @@ export function Titlebar({
   onOpenFolder,
   onSave,
   onSaveAs,
+  hasRecoveryCandidates = false,
+  onRecoverChanges,
   onNewWindow,
   onOpenError,
 }: TitlebarProps) {
@@ -272,6 +276,15 @@ export function Titlebar({
             <span>{lifecycleCopy.documentMenu.saveAs}</span>
             <span className="text-[9px] text-faint">{shortcut.saveAs}</span>
           </DropdownMenuItem>
+          {hasRecoveryCandidates && (
+            <DropdownMenuItem
+              className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+              data-testid="document-menu-recover-changes"
+              onClick={() => run(onRecoverChanges ?? (() => {}))}
+            >
+              <span>{lifecycleCopy.documentMenu.recoverChanges}</span>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator className="mx-0.5 my-1 bg-hairline" />
           <DropdownMenuItem
             className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"

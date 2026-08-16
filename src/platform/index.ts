@@ -81,9 +81,17 @@ export { materializeUntitled } from './materialize-document'
 export type {
   CheckpointRecoveryResult,
   ClearRecoveryResult,
+  RecoveryCandidate,
+  RecoveryCandidateStatus,
+  ReadRecoveryResult,
   RecoveryError,
 } from './recovery'
-export { checkpoint as checkpointRecovery, clear as clearRecovery } from './recovery'
+export {
+  checkpoint as checkpointRecovery,
+  clear as clearRecovery,
+  listCandidates as listRecoveryCandidates,
+  read as readRecovery,
+} from './recovery'
 
 export type {
   FolderChild,
@@ -126,6 +134,8 @@ export const platform = {
   recovery: {
     checkpoint: recoveryModule.checkpoint,
     clear: recoveryModule.clear,
+    listCandidates: recoveryModule.listCandidates,
+    read: recoveryModule.read,
   },
   folders: {
     openFolder: folderModule.openFolder,

@@ -84,6 +84,12 @@ vi.mock('@/platform', () => ({
       snapshot: vi.fn(),
       prepareOpenFolderEntry: vi.fn(),
     },
+    recovery: {
+      checkpoint: vi.fn(),
+      clear: vi.fn(),
+      listCandidates: vi.fn(),
+      read: vi.fn(),
+    },
   },
 }))
 
@@ -99,6 +105,9 @@ import App from '../src/App'
 const mockedSnapshot = vi.mocked(platform.folders.snapshot)
 const mockedSaveDocument = vi.mocked(platform.documents.saveDocument)
 const mockedOnCloseRequested = vi.mocked(platform.windows.onCloseRequested)
+const mockedListCandidates = vi.mocked(platform.recovery.listCandidates)
+const mockedReadRecovery = vi.mocked(platform.recovery.read)
+const mockedClearActive = vi.mocked(platform.documents.clearActive)
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -124,6 +133,8 @@ describe('App folder recovery-error routing (R6B)', () => {
     })
     mockedOnCloseRequested.mockReset()
     mockedOnCloseRequested.mockResolvedValue(undefined)
+    mockedListCandidates.mockReset()
+    mockedListCandidates.mockResolvedValue([])
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -170,3 +181,123 @@ describe('App folder recovery-error routing (R6B)', () => {
     expect(fakePortHarness.port.getMarkdown).not.toHaveBeenCalled()
   })
 })
+
+describe('App recovery candidates access (R6.5D1)', () => {
+  beforeEach(() => {
+    fakePortHarness.port.setEditable.mockClear()
+    fakePortHarness.port.getMarkdown.mockClear()
+    fakePortHarness.port.replaceMarkdown.mockClear()
+    mockedSaveDocument.mockReset()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedClearActive.mockReset()
+    mockedClearActive.mockResolvedValue({ kind: 'cleared' })
+    mockedSnapshot.mockReset()
+    mockedSnapshot.mockResolvedValue({
+      folderPath: '/tmp/test',
+      folderDisplayName: 'test',
+      roots: [],
+    })
+    mockedOnCloseRequested.mockReset()
+    mockedOnCloseRequested.mockResolvedValue(undefined)
+    mockedListCandidates.mockReset()
+    mockedReadRecovery.mockReset()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+
+  afterEach(() => {
+    act(() => {
+      root.unmount()
+    })
+    container.remove()
+  })
+
+  it('shows RecoveryNoticeBanner and Document menu item when candidates exist, and opens dialog on Review', async () => {
+    mockedListCandidates.mockResolvedValue([
+      {
+        recoveryId: 'rec-1',
+        status: 'ready',
+        displayName: 'MyDraft.md',
+        updatedAtUnixMs: 1700000000000,
+      },
+    ])
+    mockedReadRecovery.mockResolvedValue({
+      recoveryId: 'rec-1',
+      markdown: '# Recovered from crash\n',
+      editRevision: 5,
+      displayName: 'MyDraft.md',
+    })
+
+    act(() => {
+      root.render(<App />)
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+
+    // Notice banner is visible
+    const banner = document.querySelector('[data-testid="recovery-notice-banner"]')
+    expect(banner).not.toBeNull()
+    expect(banner?.textContent).toContain('Recovered changes are available')
+
+    // Document menu contains Recover Changes…
+    const menuButton = document.querySelector(
+      '[data-testid="document-menu-button"]',
+    ) as HTMLButtonElement
+    act(() => {
+      menuButton.click()
+    })
+    expect(
+      document.querySelector('[data-testid="document-menu-recover-changes"]'),
+    ).not.toBeNull()
+
+    // Click Review on the banner to open dialog
+    const reviewButton = document.querySelector(
+      '[data-testid="recovery-notice-review"]',
+    ) as HTMLButtonElement
+    act(() => {
+      reviewButton.click()
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+
+    const dialog = document.querySelector('[data-testid="recovery-candidates-dialog"]')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.textContent).toContain('MyDraft.md')
+
+    // Click Open on candidate
+    const openCandidateBtn = document.querySelector(
+      '[data-testid="recovery-candidate-open"]',
+    ) as HTMLButtonElement
+    act(() => {
+      openCandidateBtn.click()
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+
+    expect(mockedReadRecovery).toHaveBeenCalledWith('rec-1')
+    expect(fakePortHarness.port.replaceMarkdown).toHaveBeenCalledWith(
+      '# Recovered from crash\n',
+    )
+    expect(document.querySelector('[data-testid="titlebar-doc-name"]')?.textContent).toBe(
+      'Recovered — MyDraft.md',
+    )
+  })
+
+  it('hides RecoveryNoticeBanner when no candidates exist', async () => {
+    mockedListCandidates.mockResolvedValue([])
+
+    act(() => {
+      root.render(<App />)
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+
+    expect(document.querySelector('[data-testid="recovery-notice-banner"]')).toBeNull()
+  })
+})
+

@@ -15,6 +15,7 @@ import type {
   SaveDocumentResult,
   MaterializeUntitledError,
   MaterializeUntitledResult,
+  ReadRecoveryResult,
   RecoveryError,
 } from '@/platform'
 
@@ -206,6 +207,16 @@ export type CloseWindowOutcome =
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
 
+/**
+ * Renderer-owned recovery restore outcome (R6_5D1 §6).
+ */
+export type RestoreRecoveryOutcome =
+  | { kind: 'completed' }
+  | { kind: 'canceled' }
+  | { kind: 'read-failed'; message: string }
+  | { kind: 'editor-unavailable' }
+  | { kind: 'recovery-error' }
+
 type IdentityGateOutcome =
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
@@ -266,6 +277,11 @@ export class DocumentLifecycleController {
   /* ---- R6.5C Autosave + Recovery ---- */
   /** Opaque recovery lineage id, controller-private (R6_5C_AUTOSAVE.md §6). */
   private recoveryId: string | null = null
+  /**
+   * Opaque recovery origin record id from which this detached recovered draft was restored (R6.5D1 review fix).
+   * Never used as mutable checkpoint lineage. Cleared upon first successful durable save / fresh checkpoint.
+   */
+  private recoveryOriginId: string | null = null
   /** The single controller-owned autosave timer (R6_5C_AUTOSAVE.md §3). */
   private autosaveTimerId: ReturnType<typeof setTimeout> | null = null
   /** Absolute time of the first pending edit in the current debounce window. */
@@ -289,6 +305,28 @@ export class DocumentLifecycleController {
     this.listeners.add(listener)
     return () => {
       this.listeners.delete(listener)
+    }
+  }
+
+  private readonly recoveryClearedListeners = new Set<() => void>()
+
+  /**
+   * Subscribe to recovery record clearance events.
+   */
+  onRecoveryCleared(listener: () => void): Unsubscribe {
+    this.recoveryClearedListeners.add(listener)
+    return () => {
+      this.recoveryClearedListeners.delete(listener)
+    }
+  }
+
+  private notifyRecoveryCleared(): void {
+    for (const listener of this.recoveryClearedListeners) {
+      try {
+        listener()
+      } catch {
+        /* subscriber error must not break lifecycle */
+      }
     }
   }
 
@@ -422,6 +460,20 @@ export class DocumentLifecycleController {
       return Promise.resolve({ kind: 'recovery-error' })
     }
     return this.enqueueIdentity(() => this.runSaveAsIdentity())
+  }
+
+  /**
+   * Public restore recovery entry (R6_5D1 §6).
+   *
+   * Adopts a recovery journal record as a new detached recovered document.
+   * Serialized on the existing identity lane and protected by the existing
+   * Dirty Guard in D1. Never overwrites or reattaches to the original source file.
+   */
+  restoreRecovery(recoveryId: string): Promise<RestoreRecoveryOutcome> {
+    if (this.recoveryError) {
+      return Promise.resolve({ kind: 'recovery-error' })
+    }
+    return this.enqueueIdentity(() => this.runRestoreRecoveryIdentity(recoveryId))
   }
 
   /**
@@ -773,6 +825,74 @@ export class DocumentLifecycleController {
 
     this.applyCommittedFileIdentity(null, null)
     this.recoveryId = null
+    this.recoveryOriginId = null
+    return { kind: 'completed' }
+  }
+
+  private runRestoreRecoveryIdentity(
+    recoveryId: string,
+  ): Promise<RestoreRecoveryOutcome> {
+    return this.runIdentityOperation<RestoreRecoveryOutcome>(
+      'opening',
+      true,
+      { kind: 'canceled' },
+      (context) =>
+        this.runRestoreRecoveryCore(
+          recoveryId,
+          context.port,
+          context.previousMarkdown,
+        ),
+    )
+  }
+
+  private async runRestoreRecoveryCore(
+    recoveryId: string,
+    port: DocumentPort,
+    previousMarkdown: string,
+  ): Promise<RestoreRecoveryOutcome> {
+    let readResult: ReadRecoveryResult
+    try {
+      readResult = await platform.recovery.read(recoveryId)
+    } catch (error) {
+      if (isRecoveryPlatformError(error)) {
+        if (error.kind === 'read-failed') {
+          await this.presentLifecycleError({
+            kind: 'read-error',
+            displayPath: this.state.displayPath,
+          })
+          return { kind: 'read-failed', message: error.message }
+        }
+        if (error.kind === 'recovery-error') {
+          this.enterRecoveryError()
+          return { kind: 'recovery-error' }
+        }
+      }
+      this.enterRecoveryError()
+      return { kind: 'recovery-error' }
+    }
+
+    const replacement = port.replaceMarkdown(readResult.markdown)
+    if (!replacement.ok) {
+      return { kind: 'editor-unavailable' }
+    }
+
+    try {
+      await platform.documents.clearActive()
+    } catch {
+      this.failClosedAfterClearActiveFailure(port, previousMarkdown)
+      return { kind: 'recovery-error' }
+    }
+
+    this.patchState({
+      sessionId: null,
+      displayPath: `Recovered — ${readResult.displayName}`,
+      dirty: true,
+      editRevision: Math.max(1, readResult.editRevision),
+      saveState: 'idle',
+    })
+    this.recoveryId = null
+    this.recoveryOriginId = readResult.recoveryId
+
     return { kind: 'completed' }
   }
 
@@ -986,6 +1106,7 @@ export class DocumentLifecycleController {
         committed.displayPath,
       )
       this.recoveryId = null
+      this.recoveryOriginId = null
       return { kind: 'completed' }
     } catch (error) {
       if (isCommitOpenError(error)) {
@@ -1220,9 +1341,9 @@ export class DocumentLifecycleController {
         }
         return { kind: 'conflict' }
       case 'saved-current':
-        return this.handleSaveAsSavedCurrent(capture)
+        return await this.handleSaveAsSavedCurrent(capture)
       case 'written':
-        return this.runSaveAsCommit(result)
+        return await this.runSaveAsCommit(result)
     }
   }
 
@@ -1231,18 +1352,29 @@ export class DocumentLifecycleController {
    * canonical file. Save As never force-overwrites and never re-enters the
    * public Save lane: this is a completed Save As with the identity unchanged.
    */
-  private handleSaveAsSavedCurrent(capture: {
+  private async handleSaveAsSavedCurrent(capture: {
     sessionId: string | null
     revision: number
-  }): SaveAsDocumentOutcome {
+  }): Promise<SaveAsDocumentOutcome> {
     if (this.state.sessionId === capture.sessionId) {
+      const isLatestRevision = this.state.editRevision === capture.revision
       this.patchState({
         saveState: 'idle',
-        dirty:
-          this.state.editRevision === capture.revision
-            ? false
-            : this.state.dirty,
+        dirty: isLatestRevision ? false : this.state.dirty,
       })
+      if (isLatestRevision) {
+        const idsToClear = new Set<string>()
+        if (this.recoveryId !== null) idsToClear.add(this.recoveryId)
+        if (this.recoveryOriginId !== null) idsToClear.add(this.recoveryOriginId)
+        this.recoveryOriginId = null
+        for (const id of idsToClear) {
+          const clearedOk =
+            await this.clearRecoveryRecordInsideCurrentTask(id)
+          if (!clearedOk) {
+            return { kind: 'recovery-error' }
+          }
+        }
+      }
     }
     return { kind: 'completed' }
   }
@@ -1269,6 +1401,17 @@ export class DocumentLifecycleController {
         committed.sessionId,
         committed.displayPath,
       )
+      const idsToClear = new Set<string>()
+      if (this.recoveryId !== null) idsToClear.add(this.recoveryId)
+      if (this.recoveryOriginId !== null) idsToClear.add(this.recoveryOriginId)
+      this.recoveryOriginId = null
+      for (const id of idsToClear) {
+        const clearedOk =
+          await this.clearRecoveryRecordInsideCurrentTask(id)
+        if (!clearedOk) {
+          return { kind: 'recovery-error' }
+        }
+      }
       return { kind: 'completed' }
     }
 
@@ -1582,6 +1725,21 @@ export class DocumentLifecycleController {
       if (this.recoveryId === null) {
         this.recoveryId = cpResult.recoveryId
       }
+
+      // If this checkpoint succeeded and captured revision is still the latest revision,
+      // the new checkpoint is now the durable representation. Best-effort clear origin.
+      if (
+        this.recoveryOriginId !== null &&
+        this.state.editRevision === capturedRevision
+      ) {
+        const originToClear = this.recoveryOriginId
+        this.recoveryOriginId = null
+        const clearedOk =
+          await this.clearRecoveryRecordInsideCurrentTask(originToClear)
+        if (!clearedOk) {
+          return { kind: 'recovery-error' }
+        }
+      }
     } catch (error: unknown) {
       if (
         isRecoveryPlatformError(error) &&
@@ -1645,21 +1803,15 @@ export class DocumentLifecycleController {
         if (isLatestRevision) {
           this.patchState({ dirty: false, saveState: 'idle' })
           // Best-effort clear journal inside the same write-lane task.
-          if (this.recoveryId !== null) {
-            try {
-              await platform.recovery.clear(this.recoveryId)
-            } catch (error: unknown) {
-              if (
-                isRecoveryPlatformError(error) &&
-                (error.kind === 'read-failed' || error.kind === 'write-failed')
-              ) {
-                // Ordinary clear failure: stale journal record left in place.
-                // Retain saved/clean state, do not block editing.
-              } else {
-                // Typed recovery-error or unknown error: enter fail-closed recovery.
-                this.enterRecoveryError()
-                return { kind: 'recovery-error' }
-              }
+          const idsToClear = new Set<string>()
+          if (this.recoveryId !== null) idsToClear.add(this.recoveryId)
+          if (this.recoveryOriginId !== null) idsToClear.add(this.recoveryOriginId)
+          this.recoveryOriginId = null
+          for (const id of idsToClear) {
+            const clearedOk =
+              await this.clearRecoveryRecordInsideCurrentTask(id)
+            if (!clearedOk) {
+              return { kind: 'recovery-error' }
             }
           }
         } else {
@@ -1675,6 +1827,33 @@ export class DocumentLifecycleController {
       this.patchState({ saveState: 'conflict' })
     }
     return { kind: 'conflict' }
+  }
+
+  /**
+   * Clear a recovery record inside the current write-lane / identity task.
+   * Ordinary clear failure (read-failed / write-failed) does not undo durable save;
+   * recovery-error or unknown failure enters fail-closed recovery state.
+   */
+  private async clearRecoveryRecordInsideCurrentTask(
+    recoveryId: string,
+  ): Promise<boolean> {
+    try {
+      await platform.recovery.clear(recoveryId)
+      this.notifyRecoveryCleared()
+      return true
+    } catch (error: unknown) {
+      if (
+        isRecoveryPlatformError(error) &&
+        (error.kind === 'read-failed' || error.kind === 'write-failed')
+      ) {
+        // Ordinary clear failure: stale journal record left in place.
+        // Retain saved/clean state, do not block editing.
+        return true
+      }
+      // Typed recovery-error or unknown error: enter fail-closed recovery.
+      this.enterRecoveryError()
+      return false
+    }
   }
 
   /**
@@ -1740,15 +1919,23 @@ export class DocumentLifecycleController {
       const result = await platform.documents.materializeUntitled(markdown)
       if (result.kind === 'materialized') {
         if (this.state.sessionId === null && !this.recoveryError) {
+          const isLatestRevision =
+            this.state.editRevision === editRevisionAtStart
           this.patchState({
             sessionId: result.sessionId,
             displayPath: result.displayPath,
             saveState: 'idle',
-            dirty:
-              this.state.editRevision === editRevisionAtStart
-                ? false
-                : this.state.dirty,
+            dirty: isLatestRevision ? false : this.state.dirty,
           })
+          if (isLatestRevision) {
+            const idsToClear = new Set<string>()
+            if (this.recoveryId !== null) idsToClear.add(this.recoveryId)
+            if (this.recoveryOriginId !== null) idsToClear.add(this.recoveryOriginId)
+            this.recoveryOriginId = null
+            for (const id of idsToClear) {
+              await this.clearRecoveryRecordInsideCurrentTask(id)
+            }
+          }
         }
       }
     } catch (error) {

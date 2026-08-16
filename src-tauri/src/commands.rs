@@ -51,8 +51,9 @@ use crate::open::{
     OpenDocumentError, OpenDocumentResult,
 };
 use crate::recovery::{
-    checkpoint_recovery_flow, clear_recovery_flow, CheckpointRecoveryResult, ClearRecoveryResult,
-    RecoveryError,
+    checkpoint_recovery_flow, clear_recovery_flow, list_recovery_candidates_flow,
+    read_recovery_flow, CheckpointRecoveryResult, ClearRecoveryResult, ReadRecoveryResult,
+    RecoveryCandidate, RecoveryError,
 };
 use crate::save::{save_document_core, SaveDocumentError, SaveDocumentResult};
 use crate::save_as::{
@@ -320,6 +321,35 @@ pub async fn clear_recovery(
     recovery_id: Uuid,
 ) -> Result<ClearRecoveryResult, RecoveryError> {
     clear_recovery_flow(&state, &app, window.label(), recovery_id)
+}
+
+/// List recovery candidates from app-private Recovery Journal (R6_5D1 §3).
+///
+/// Caller identity is derived from the invoking `WebviewWindow`.
+/// Returns metadata for discovered recovery records, newest-first.
+/// Missing recovery directory returns empty list.
+#[tauri::command]
+pub async fn list_recovery_candidates(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<RecoveryCandidate>, RecoveryError> {
+    list_recovery_candidates_flow(&state, &app, window.label())
+}
+
+/// Read a recovery record by recoveryId (R6_5D1 §3).
+///
+/// Caller identity is derived from the invoking `WebviewWindow`.
+/// Returns logical Markdown and presentation metadata only.
+/// Preserves the record on disk.
+#[tauri::command]
+pub async fn read_recovery(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    recovery_id: Uuid,
+) -> Result<ReadRecoveryResult, RecoveryError> {
+    read_recovery_flow(&state, &app, window.label(), recovery_id)
 }
 
 /// E2E-only failure injection: poison `AppState.documents` so the next normal

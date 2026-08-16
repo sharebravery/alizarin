@@ -59,9 +59,9 @@ use tauri::Manager;
 
 use commands::{
     abort_open, abort_save_as, checkpoint_recovery, clear_active, clear_recovery, commit_open,
-    commit_save_as, folder_snapshot, identity, list_folder_children, materialize_untitled,
-    new_window, open_document, open_folder, prepare_open_folder_entry, save_as_document,
-    save_document,
+    commit_save_as, folder_snapshot, identity, list_folder_children, list_recovery_candidates,
+    materialize_untitled, new_window, open_document, open_folder, prepare_open_folder_entry,
+    read_recovery, save_as_document, save_document,
 };
 #[cfg(feature = "e2e")]
 use commands::{open_file_for_e2e, open_folder_for_e2e, poison_documents};
@@ -130,6 +130,8 @@ pub fn run() {
             materialize_untitled,
             checkpoint_recovery,
             clear_recovery,
+            list_recovery_candidates,
+            read_recovery,
             open_document,
             commit_open,
             abort_open,
@@ -157,6 +159,8 @@ pub fn run() {
             materialize_untitled,
             checkpoint_recovery,
             clear_recovery,
+            list_recovery_candidates,
+            read_recovery,
             open_document,
             commit_open,
             abort_open,

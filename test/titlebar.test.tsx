@@ -54,6 +54,8 @@ function renderTitlebar(
       | 'onOpenFolder'
       | 'onSave'
       | 'onSaveAs'
+      | 'hasRecoveryCandidates'
+      | 'onRecoverChanges'
       | 'onNewWindow'
       | 'onOpenError'
     >
@@ -66,6 +68,8 @@ function renderTitlebar(
     onOpenFolder: vi.fn(),
     onSave: vi.fn(),
     onSaveAs: vi.fn(),
+    hasRecoveryCandidates: false,
+    onRecoverChanges: vi.fn(),
     onNewWindow: vi.fn(),
     onOpenError: vi.fn(),
     ...handlers,
@@ -300,4 +304,31 @@ describe('Titlebar overflow menu (R4F)', () => {
     expect(menuItem('document-menu')).toBeNull()
     expect(handlers.onNewDocument).not.toHaveBeenCalled()
   })
+
+  it('renders Recover Changes… when hasRecoveryCandidates is true and routes to onRecoverChanges', () => {
+    const handlers = renderTitlebar(state(), { hasRecoveryCandidates: true })
+    openMenu()
+
+    const menu = menuItem('document-menu')
+    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(7)
+    const recoverItem = menuItem('document-menu-recover-changes')
+    expect(recoverItem).not.toBeNull()
+    expect(recoverItem?.textContent).toContain('Recover Changes…')
+
+    act(() => {
+      ;(recoverItem as HTMLButtonElement).click()
+    })
+
+    expect(handlers.onRecoverChanges).toHaveBeenCalledTimes(1)
+    expect(menuItem('document-menu')).toBeNull()
+  })
+
+  it('does not render Recover Changes… when hasRecoveryCandidates is false', () => {
+    renderTitlebar(state(), { hasRecoveryCandidates: false })
+    openMenu()
+
+    expect(menuItem('document-menu-recover-changes')).toBeNull()
+    expect(menuItem('document-menu')?.querySelectorAll('[role="menuitem"]')).toHaveLength(6)
+  })
 })
+
