@@ -14,7 +14,7 @@ Read in this order:
 6. `docs/DESIGN_HANDOFF.md`
 7. `docs/IMPLEMENTATION_PLAN.md`
 8. `docs/E2E_TESTING.md` for desktop E2E viewport/focus and verification-gate rules
-9. the current phase/checkpoint specification, when one exists (currently `docs/UI_FOUNDATION.md`)
+9. the current phase/checkpoint specification, when one exists
 
 If binding documents conflict, stop implementation and surface the conflict. Do not invent policy. For E2E viewport/focus and verification-gate semantics, `docs/E2E_TESTING.md` is authoritative over older checkpoint-specific instructions.
 
@@ -81,9 +81,11 @@ Do not rerun the entire suite after every small edit.
 
 Before requesting review, provide affected regression and acceptance evidence. Choose the gate by risk:
 
-- **Low risk** — docs, copy, isolated styles, test-only changes: only applicable static/targeted checks.
+- **Low risk** — docs, copy, isolated styles, or isolated test-only changes that do not alter shared harness/driver behavior: only applicable static/targeted checks.
 - **Normal risk** — localized product behavior: typecheck when applicable, affected unit/regression tests, affected E2E/real-app checks, and build only when production compilation/bundling is plausibly affected.
 - **High risk/shared boundary** — architecture, lifecycle/file safety, editor authority/history/composition, shared UI/focus primitives, shared E2E driver infrastructure, Rust/Tauri boundaries, Native/WebView or cross-platform behavior: targeted evidence before review, then one final full regression at the merge gate.
+
+Risk is determined by impact, not file type. A test-only change to shared E2E infrastructure is high risk.
 
 Do not run a full suite merely because a PR exists.
 
