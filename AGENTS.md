@@ -106,3 +106,6 @@ keys) is not an acceptance boundary.
 - Do not merge your own implementation PR unless explicitly instructed.
 - State scope, dependencies, tests, real-app acceptance and remaining known gaps.
 - Do not claim a phase complete if required platform/manual acceptance remains outstanding.
+- Review comments must be answered, not just fixed: reply to each comment with how it
+  was addressed (or a concrete disagreement), keep the PR description in sync, then push.
+  Do not push code changes without responding to the review thread.
