@@ -12,11 +12,12 @@ Read in this order:
 4. `docs/DOCUMENT_LIFECYCLE.md`
 5. `docs/FILE_SAFETY.md`
 6. `docs/DESIGN_HANDOFF.md`
-7. `docs/IMPLEMENTATION_PLAN.md`
-8. `docs/E2E_TESTING.md` for desktop E2E viewport/focus and verification mechanics
-9. the current phase/checkpoint specification, when one exists
+7. `docs/UI_COMPONENT_POLICY.md`
+8. `docs/IMPLEMENTATION_PLAN.md`
+9. `docs/E2E_TESTING.md` for desktop E2E viewport/focus and verification mechanics
+10. the current phase/checkpoint specification, when one exists
 
-If binding documents conflict, stop implementation and surface the conflict. Do not invent policy. `docs/REVIEW_PROCESS.md` is authoritative for review/acceptance sequencing; `docs/E2E_TESTING.md` is authoritative for desktop E2E viewport/focus and test-harness semantics over older checkpoint-specific instructions.
+If binding documents conflict, stop implementation and surface the conflict. Do not invent policy. `docs/REVIEW_PROCESS.md` is authoritative for review/acceptance sequencing; `docs/E2E_TESTING.md` is authoritative for desktop E2E viewport/focus and test-harness semantics over older checkpoint-specific instructions; `docs/UI_COMPONENT_POLICY.md` is authoritative for shadcn/Base UI/Tailwind reuse policy over older checkpoint-specific component lists.
 
 ## Architecture invariants
 
@@ -30,14 +31,17 @@ If binding documents conflict, stop implementation and surface the conflict. Do 
 
 ## UI implementation rules
 
-- Tailwind CSS v4 is the primary styling mechanism for ordinary application UI.
+- Tailwind CSS v4 is the primary styling mechanism for ordinary React-owned application UI.
 - Tailwind v4 is CSS-first; do not add a legacy JS config unless a reviewed requirement needs it.
 - `src/styles/theme.css` is the Alizarin semantic-token authority.
-- Prefer shadcn/ui project-owned components on Base UI for conventional controls when an appropriate primitive exists.
+- Prefer official shadcn/ui project-owned components on Base UI for conventional controls when an appropriate primitive exists.
+- Reuse order is: existing shadcn component → add official shadcn component → compose shadcn primitives → custom implementation only for genuinely product/editor-specific behavior or when no suitable primitive exists.
 - Do not mix Radix and Base UI implementations.
-- Do not hand-roll generic Button/Dialog/Menu/Tabs/focus/keyboard mechanics when the approved primitive already provides them.
-- Business components stay Alizarin-owned and compose generic primitives.
-- Milkdown/ProseMirror generated DOM and editor-internal UI may keep dedicated CSS/editor-native extension points where necessary.
+- Direct Base UI imports belong in `src/components/ui/` unless a reviewed exception is documented.
+- Do not hand-roll generic Button/Dialog/Menu/Tabs/Tooltip/Collapsible/Sidebar/focus/keyboard mechanics when the approved primitive already provides them.
+- Business components stay Alizarin-owned and compose generic primitives; shadcn demos/default visual language are not product authority.
+- Do not delete mature upstream component capability merely because it is outside current scope if it can remain dormant without affecting supported behavior. Adapt only conflicting defaults such as persistence, shortcuts, breakpoints or product semantics.
+- Milkdown/ProseMirror generated DOM and editor-internal UI may keep dedicated CSS/editor-native extension points where necessary; do not force generic component migration when it would weaken editor focus/selection semantics.
 - Do not add speculative components or dependencies for future phases.
 
 ## Complex/high-risk work
