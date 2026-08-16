@@ -57,3 +57,43 @@ export interface DocumentPort {
    */
   onUserEdit(listener: () => void): Unsubscribe
 }
+
+/**
+ * One projection of a heading in the active ProseMirror document
+ * (R6C_OUTLINE.md §2, R6_FOLDER_SIDEBAR.md §8).
+ *
+ * `position` is an editor navigation position owned/interpreted by
+ * `OutlinePort` - it is not a renderer file/document identity.
+ */
+export type OutlineItem = {
+  level: 1 | 2 | 3 | 4 | 5 | 6
+  text: string
+  position: number
+}
+
+/**
+ * Editor-facing outline boundary (R6C_OUTLINE.md §2).
+ *
+ * Presentation/navigation only: it projects H1-H6 from the live ProseMirror
+ * document and can move the editor caret to a heading. No Markdown string,
+ * ProseMirror `Node`/`EditorState`/`EditorView`/transaction/schema type or DOM
+ * node crosses into React business components through this port, and lifecycle
+ * code has no reason to know about headings.
+ */
+export interface OutlinePort {
+  /** Current heading projection in document order. Never throws. */
+  getItems(): readonly OutlineItem[]
+  /**
+   * Subscribe to heading-projection changes. Fires for document-content
+   * changes only (including programmatic `replaceMarkdown()`), never for
+   * selection/focus-only activity. Returns an idempotent unsubscribe.
+   */
+  onChange(listener: (items: readonly OutlineItem[]) => void): Unsubscribe
+  /**
+   * Move the editor caret to the heading at `position`, scroll it into view
+   * and restore editor focus through supported ProseMirror APIs. A stale or
+   * invalid position returns an explicit `EditorResult` failure and never
+   * throws into React.
+   */
+  navigateTo(position: number): EditorResult
+}

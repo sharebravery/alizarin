@@ -1,6 +1,8 @@
 import { useUiStore, type SidebarView } from '@/stores/ui-store'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { FilesSidebar, type FilesSidebarProps } from '@/components/FilesSidebar'
+import { OutlineSidebar } from '@/components/OutlineSidebar'
+import type { OutlinePort } from '@/editor'
 import {
   Sidebar as SidebarPrimitive,
   SidebarContent,
@@ -94,7 +96,8 @@ export function Sidebar({
   sessionId,
   onOpenFolderEntry,
   onRecoveryError,
-}: FilesSidebarProps) {
+  outlinePort,
+}: FilesSidebarProps & { outlinePort?: OutlinePort | null }) {
   const sidebarView = useUiStore((s) => s.sidebarView)
   const setSidebarView = useUiStore((s) => s.setSidebarView)
 
@@ -120,7 +123,11 @@ export function Sidebar({
         >
           <TabsList aria-label="Sidebar views">
             {TABS.map((t) => (
-              <TabsTrigger key={t.id} value={t.id}>
+              <TabsTrigger
+                key={t.id}
+                value={t.id}
+                data-testid={`sidebar-tab-${t.id}`}
+              >
                 {t.label}
               </TabsTrigger>
             ))}
@@ -152,9 +159,7 @@ export function Sidebar({
                 sidebarView !== 'outline' && 'hidden',
               )}
             >
-              <p className="m-0 text-[10.5px] leading-[1.5] text-faint">
-                No document open.
-              </p>
+              <OutlineSidebar outlinePort={outlinePort ?? null} />
             </div>
           </SidebarGroupContent>
         </SidebarGroup>
