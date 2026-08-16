@@ -13,10 +13,10 @@ Read in this order:
 5. `docs/FILE_SAFETY.md`
 6. `docs/DESIGN_HANDOFF.md`
 7. `docs/IMPLEMENTATION_PLAN.md`
-8. `docs/E2E_TESTING.md` for desktop E2E viewport/focus and verification-gate rules
+8. `docs/E2E_TESTING.md` for desktop E2E viewport/focus and verification mechanics
 9. the current phase/checkpoint specification, when one exists
 
-If binding documents conflict, stop implementation and surface the conflict. Do not invent policy. For E2E viewport/focus and verification-gate semantics, `docs/E2E_TESTING.md` is authoritative over older checkpoint-specific instructions.
+If binding documents conflict, stop implementation and surface the conflict. Do not invent policy. `docs/REVIEW_PROCESS.md` is authoritative for review/acceptance sequencing; `docs/E2E_TESTING.md` is authoritative for desktop E2E viewport/focus and test-harness semantics over older checkpoint-specific instructions.
 
 ## Architecture invariants
 
@@ -79,15 +79,15 @@ Do not rerun the entire suite after every small edit.
 
 ### PR ready gate
 
-Before requesting review, provide affected regression and acceptance evidence. Choose the gate by risk:
+Before requesting review, provide affected **automated** regression evidence. Choose the gate by risk:
 
 - **Low risk** — docs, copy, isolated styles, or isolated test-only changes that do not alter shared harness/driver behavior: only applicable static/targeted checks.
-- **Normal risk** — localized product behavior: typecheck when applicable, affected unit/regression tests, affected E2E/real-app checks, and build only when production compilation/bundling is plausibly affected.
-- **High risk/shared boundary** — architecture, lifecycle/file safety, editor authority/history/composition, shared UI/focus primitives, shared E2E driver infrastructure, Rust/Tauri boundaries, Native/WebView or cross-platform behavior: targeted evidence before review, then one final full regression at the merge gate.
+- **Normal risk** — localized product behavior: typecheck when applicable, affected unit/regression tests, affected E2E, and build only when production compilation/bundling is plausibly affected.
+- **High risk/shared boundary** — architecture, lifecycle/file safety, editor authority/history/composition, shared UI/focus primitives, shared E2E driver infrastructure, Rust/Tauri boundaries, Native/WebView or cross-platform behavior: targeted automated evidence before review, then one final full automated regression at the merge gate.
 
 Risk is determined by impact, not file type. A test-only change to shared E2E infrastructure is high risk.
 
-Do not run a full suite merely because a PR exists.
+Do not run a full suite merely because a PR exists. Do not perform full real-product acceptance while the implementation is still changing. An early real-app check is allowed only as a small feasibility smoke check when a platform/API behavior must be proven before continuing.
 
 ### Review-fix loop
 
@@ -97,13 +97,19 @@ Escalate to broader verification only when the fix changes a shared/high-risk bo
 
 ### Final merge gate
 
-After all review blockers are cleared, run **one final risk-appropriate gate**:
+After all review blockers are cleared and the implementation is code-frozen:
+
+1. run one final risk-appropriate automated verification gate;
+2. perform the required real Tauri/native/real-input/platform Acceptance Gate once;
+3. obtain explicit final `PASS` before merge.
+
+Gate by risk:
 
 - low risk → no project-wide full regression unless a concrete risk requires it;
-- normal risk → affected regression plus required real-app acceptance;
-- high risk/shared boundary → one full desktop regression plus required real-app/platform acceptance.
+- normal risk → affected automated regression, then required final real-product acceptance;
+- high risk/shared boundary → one full desktop automated regression, then required final real-app/platform acceptance.
 
-For a high-risk desktop PR, the full gate normally means:
+For a high-risk desktop PR, the automated full gate normally means:
 
 ```bash
 pnpm typecheck
@@ -116,6 +122,8 @@ Add relevant Rust/Tauri checks when Rust/platform code changed.
 
 Do not run both a full PR-ready gate and another identical full merge gate by default. Repeat a full gate only after a failure, a subsequent high-risk/shared change, or a newly discovered concrete risk.
 
+If final real-product acceptance finds a defect, fix it, run targeted automated regression plus targeted real-product re-check, and repeat the full gate only when that fix invalidates shared/high-risk evidence.
+
 Desktop E2E rules:
 
 - canonical ordinary E2E viewport is `1000 × 700` logical/CSS px;
@@ -125,15 +133,15 @@ Desktop E2E rules:
 - DPR/physical-pixel conversion, if a driver requires it, stays inside the shared E2E driver adapter and is not product semantics;
 - autofocus acceptance must not click or call `focus()` before asserting the writing surface owns focus.
 
-See `docs/E2E_TESTING.md` for the binding details, including flaky-test handling and verification gates.
+See `docs/E2E_TESTING.md` for the binding desktop E2E details and flaky-test handling.
 
-Visible UI work requires real Tauri visual/interaction verification when that behavior is part of the changed risk surface. Accessibility AI/WebDriver may assist acceptance but must not define production behavior.
+Visible UI work requires real Tauri visual/interaction verification at the final Acceptance Gate when that behavior is part of the changed risk surface. Accessibility AI/WebDriver may assist acceptance but must not define production behavior.
 
 Before marking an acceptance item "manual", probe host capabilities first: real-input verification is possible on a desktop host with system-level input and accessibility tooling. A tool limitation (e.g. WKWebView ignores WebDriver keys) is not an acceptance boundary. Host-specific commands and local acceptance techniques live in test documentation, not here.
 
 ## PR handoff
 
 - Do not merge your own implementation PR unless explicitly instructed.
-- State scope, risk level, dependencies, tests, real-app acceptance and remaining known gaps.
+- State scope, risk level, dependencies, automated tests, final real-app acceptance and remaining known gaps.
 - Do not claim a phase complete if required platform/manual acceptance remains outstanding.
 - Review comments must be answered, not just fixed: reply to each comment with how it was addressed (or a concrete disagreement), keep the PR description in sync, then push. Do not push code changes without responding to the review thread.
