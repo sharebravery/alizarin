@@ -76,11 +76,11 @@ No product feature was added. Both fixes reuse existing typed platform APIs and 
 
 ## 5. Real-app acceptance journey
 
-Performed in the real Tauri application on macOS/WKWebView (WebdriverIO + embedded WebDriver; native Open Folder picker cannot be driven cross-platform, so FolderContext is established through the e2e-only Rust seam that reuses `open_folder_core`, then the production adoption path; everything after listing is the production path — row clicks, Dirty Guard, lifecycle Open, snapshot refresh, owner focus). Real fixture folder contained nested folders, `.md`/`.markdown` files, multi-heading documents, and unsupported files.
+Performed in the real Tauri application on macOS/WKWebView (WebdriverIO + embedded WebDriver for app UI, plus real host-level input into the native panels where noted). Real fixture folder contained nested folders, `.md`/`.markdown` files, multi-heading documents, and unsupported files.
 
 Completed continuous journey (`test/e2e/r6d-integration.spec.ts` plus the R6B/R6C specs):
 
-1. launch → sidebar collapsed → open folder → expand nested folder → unsupported file never becomes a row
+1. launch → sidebar collapsed → open folder (native picker, §5.1) → expand nested folder → unsupported file never becomes a row
 2. open Markdown → edit → Save → switch file without Dirty Guard → active row follows
 3. dirty switch → Cancel keeps document/dirty/active row; dirty switch → Discard switches (R6B spec)
 4. Files → Outline → Files: tree state survives; Outline matches current document headings and levels
@@ -89,6 +89,26 @@ Completed continuous journey (`test/e2e/r6d-integration.spec.ts` plus the R6B/R6
 7. Change Folder → active document untouched
 8. New Window → independent FolderContext; selecting the file owned by window 1 → owner focused, no second writer; window 2's folder change and close never mutate window 1
 9. recovery-error path verified fail-closed with Close Window (recovery spec)
+
+### 5.1 Native Open Folder dialog — real panel, real input
+
+The real native folder picker (NSOpenPanel via the production `open_folder` command) was driven with actual system input on this host (AppleScript / System Events accessibility keystrokes; the panel is attached as a sheet of the main window):
+
+```text
+Open Folder… → native sheet attached (verified: 1 sheet on the main window)
+→ Escape (Cancel) → sheet closed (verified: 0 sheets)
+→ Open Folder… → Go to Folder (Cmd+Shift+G) → typed directory A → confirmed
+→ Change Folder… → Go to Folder → typed directory B → confirmed
+```
+
+Observations at every step:
+
+- **Cancel**: the empty Files state stays, no `FolderContext` is created, no error surface appears, and the native sheet is confirmed closed by Escape.
+- **Open Folder → directory A**: Files adopts directory A (`docs-a` display name) and lists its `.md` child; no document change.
+- **Change Folder → directory B**: Files switches to `docs-b` and lists its `.md` child; no document change.
+- **Document preservation**: the active document (a real `FileSession` for `doc.md` opened through the production Open lifecycle, locally edited and dirty) keeps its titlebar identity, its dirty flag, and byte-identical editor Markdown across all three native-dialog steps.
+
+This closes the previous note that the picker could only be exercised through the e2e seam: the seam remains the cross-platform WebDriver path, while real native-dialog acceptance is now evidenced on macOS with host-level input.
 
 ## 6. Visual / responsive acceptance
 
@@ -110,7 +130,7 @@ Screenshots: `/tmp/r6d-visual-final/files-{1260x824,1000x700,720x480}.png`, `out
 
 - Pre-existing Vite chunk-size warning (bundle > 500 kB); not R6-related, not blocking.
 - Pre-existing Rust test-only warning (`irrefutable_let_patterns` in `open.rs` tests); not production, not blocking.
-- WebDriver typing uses the repository's established `execCommand` input helper because WKWebView ignores WebDriver key events; typing fidelity is covered by the existing editor corpus. Native pointer clicks are real pointer actions.
+- WebDriver typing uses the repository's established `execCommand` input helper because WKWebView ignores WebDriver key events; typing fidelity is covered by the existing editor corpus. Native pointer clicks are real pointer actions. The native Open Folder panel is driven by host-level accessibility keystrokes (macOS System Events), which required accessibility permission on the host and is therefore documented here rather than added to the cross-platform E2E suite.
 - Windows 11 / WebView2 compatibility (including the previously deferred R5 platform gate) remains an open release obligation and must not be read as passed.
 
 ## 8. Final recommendation
