@@ -467,16 +467,26 @@ pub(crate) fn list_recovery_candidates_at(
     validate_caller_registered(state, caller)?;
 
     let recovery_dir = base_local_data_dir.join("recovery").join("v1");
-    if !recovery_dir.exists() {
-        return Ok(Vec::new());
+    match recovery_dir.try_exists() {
+        Ok(true) => {}
+        Ok(false) => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(RecoveryError::read_failed(format!(
+                "cannot check recovery directory {}: {err}",
+                recovery_dir.display()
+            )));
+        }
     }
 
-    let read_dir = match std::fs::read_dir(&recovery_dir) {
+    let canonical_recovery_dir = canonicalize_existing(&recovery_dir)
+        .map_err(|err| RecoveryError::read_failed(format!("cannot canonicalize recovery directory: {err}")))?;
+
+    let read_dir = match std::fs::read_dir(&canonical_recovery_dir) {
         Ok(rd) => rd,
         Err(err) => {
             return Err(RecoveryError::read_failed(format!(
                 "cannot read recovery directory {}: {err}",
-                recovery_dir.display()
+                canonical_recovery_dir.display()
             )));
         }
     };
@@ -489,29 +499,36 @@ pub(crate) fn list_recovery_candidates_at(
             Err(_) => continue,
         };
 
-        let path = entry.path();
-        if !path.is_file() {
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+
+        if file_type.is_symlink() || !file_type.is_file() {
             continue;
         }
 
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-            continue;
-        }
-
-        let stem = match path.file_stem().and_then(|s| s.to_str()) {
+        let file_name = entry.file_name();
+        let file_name_str = match file_name.to_str() {
             Some(s) => s,
             None => continue,
         };
 
+        if !file_name_str.ends_with(".json") {
+            continue;
+        }
+
+        let stem = &file_name_str[..file_name_str.len() - 5];
         let file_uuid = match Uuid::parse_str(stem) {
             Ok(u) => u,
             Err(_) => continue,
         };
 
-        let lane = state.path_lanes().acquire(&path);
+        let record_path = canonical_recovery_dir.join(format!("{file_uuid}.json"));
+        let lane = state.path_lanes().acquire(&record_path);
         let _lock = lane.lock();
 
-        match read_recovery_record_file(&path, file_uuid) {
+        match read_recovery_record_file(&record_path, file_uuid) {
             Ok(record) => {
                 let display_name = display_name_from_source(&record.source);
                 candidates.push(RecoveryCandidate {
@@ -555,18 +572,24 @@ pub(crate) fn read_recovery_at(
     validate_caller_registered(state, caller)?;
 
     let recovery_dir = base_local_data_dir.join("recovery").join("v1");
-    if !recovery_dir.exists() {
-        return Err(RecoveryError::read_failed(format!(
-            "recovery record {recovery_id} not found"
-        )));
+    match recovery_dir.try_exists() {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(RecoveryError::read_failed(format!(
+                "recovery record {recovery_id} not found"
+            )));
+        }
+        Err(err) => {
+            return Err(RecoveryError::read_failed(format!(
+                "cannot check recovery directory: {err}"
+            )));
+        }
     }
 
-    let record_path = recovery_dir.join(format!("{recovery_id}.json"));
-    if !record_path.exists() {
-        return Err(RecoveryError::read_failed(format!(
-            "recovery record {recovery_id} not found"
-        )));
-    }
+    let canonical_recovery_dir = canonicalize_existing(&recovery_dir)
+        .map_err(|err| RecoveryError::read_failed(format!("cannot canonicalize recovery directory: {err}")))?;
+
+    let record_path = canonical_recovery_dir.join(format!("{recovery_id}.json"));
 
     let lane = state.path_lanes().acquire(&record_path);
     let _lock = lane.lock();
@@ -575,7 +598,7 @@ pub(crate) fn read_recovery_at(
     let display_name = display_name_from_source(&record.source);
 
     Ok(ReadRecoveryResult {
-        recovery_id: record.recovery_id,
+        recovery_id,
         markdown: record.markdown,
         edit_revision: record.edit_revision,
         display_name,
@@ -1317,4 +1340,37 @@ mod tests {
             .expect_err("must fail");
         assert!(matches!(err_read, RecoveryError::RecoveryError { .. }));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_skips_symlink_records_and_subdirectories() {
+        let state = setup_state_with_window("main");
+        let base_dir = test_dir("symlink-recovery");
+        let recovery_v1 = base_dir.join("recovery").join("v1");
+        fs::create_dir_all(&recovery_v1).unwrap();
+
+        // 1. Regular valid record
+        let valid_res = checkpoint_recovery_at(&state, &base_dir, "main", None, 1, "# Valid")
+            .expect("checkpoint");
+        let CheckpointRecoveryResult::Checkpointed { recovery_id: valid_id } = valid_res;
+
+        // 2. Symlink to a valid json file with a UUID name
+        let symlink_id = Uuid::new_v4();
+        let target_file = base_dir.join("outside.json");
+        fs::write(&target_file, "{}").unwrap();
+        let symlink_path = recovery_v1.join(format!("{symlink_id}.json"));
+        std::os::unix::fs::symlink(&target_file, &symlink_path).unwrap();
+
+        // 3. Subdirectory with a UUID name
+        let subdir_id = Uuid::new_v4();
+        let subdir_path = recovery_v1.join(format!("{subdir_id}.json"));
+        fs::create_dir(&subdir_path).unwrap();
+
+        let candidates = list_recovery_candidates_at(&state, &base_dir, "main")
+            .expect("list candidates");
+
+        assert_eq!(candidates.len(), 1, "must skip symlinks and subdirectories");
+        assert_eq!(candidates[0].recovery_id, valid_id);
+    }
 }
+

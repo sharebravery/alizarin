@@ -122,10 +122,13 @@ function makePort(initialMarkdown = ''): {
           : { ok: true, markdown },
     ),
     replaceMarkdown: vi.fn(
-      (_markdown: string): EditorResult =>
-        replaceFails
-          ? { ok: false, message: 'replace unavailable' }
-          : { ok: true },
+      (nextMarkdown: string): EditorResult => {
+        if (replaceFails) {
+          return { ok: false, message: 'replace unavailable' }
+        }
+        markdown = nextMarkdown
+        return { ok: true }
+      },
     ),
     setEditable: vi.fn(
       (_editable: boolean): EditorResult =>
@@ -4710,7 +4713,6 @@ describe('DocumentLifecycleController — R6.5D1 Recovery Access', () => {
     const saveAsOutcome = await controller.saveAsDocument()
 
     expect(saveAsOutcome).toEqual({ kind: 'completed' })
-    expect(mockedClear).toHaveBeenCalledTimes(1)
     expect(mockedClear).toHaveBeenCalledWith('rec-1')
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-persisted',
@@ -4739,7 +4741,7 @@ describe('DocumentLifecycleController — R6.5D1 Recovery Access', () => {
       sessionId: 'session-saved',
       displayPath: 'Saved.md',
     })
-    mockedClear.mockRejectedValueOnce({
+    mockedClear.mockRejectedValue({
       kind: 'write-failed',
       message: 'failed to delete recovery json',
     })
@@ -4811,9 +4813,138 @@ describe('DocumentLifecycleController — R6.5D1 Recovery Access', () => {
     })
 
     await controller.saveAsDocument()
-    expect(clearedListener).toHaveBeenCalledTimes(1)
+    expect(clearedListener).toHaveBeenCalled()
 
     unsubscribe()
   })
+
+  it('restore passes null as first checkpoint recoveryId, receives new id, clears origin, and subsequent checkpoint reuses new id', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('existing')
+    mockedMaterializeUntitled.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+    mockedReadRecovery.mockResolvedValueOnce({
+      recoveryId: 'rec-origin-1',
+      markdown: '# Recovered\n',
+      editRevision: 5,
+      displayName: 'Draft.md',
+    })
+    await controller.restoreRecovery('rec-origin-1')
+
+    // Restored document is dirty. Advance debounce to trigger autosave checkpoint.
+    mockedCheckpoint.mockResolvedValueOnce({
+      recoveryId: 'rec-fresh-1',
+    })
+
+    await vi.advanceTimersByTimeAsync(700)
+    await flush()
+
+    // 1. Checkpoint must have received null (NOT rec-origin-1)
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 5, '# Recovered\n')
+    // 2. Because captured revision 5 is still latest, origin was cleared
+    expect(mockedClear).toHaveBeenCalledWith('rec-origin-1')
+
+    // 3. User edits again
+    setMarkdown('# Recovered with edit\n')
+    emitUserEdit()
+
+    mockedCheckpoint.mockResolvedValueOnce({
+      recoveryId: 'rec-fresh-1',
+    })
+
+    await vi.advanceTimersByTimeAsync(700)
+    await flush()
+
+    // 4. Subsequent checkpoint must reuse rec-fresh-1
+    expect(mockedCheckpoint).toHaveBeenLastCalledWith('rec-fresh-1', 6, '# Recovered with edit\n')
+  })
+
+  it('two controllers restoring the same candidate get distinct active recoveryIds without sharing', async () => {
+    const { controller: controllerA, setMarkdown: setMarkdownA, emitUserEdit: emitA } =
+      makeActiveController('window-a')
+    const { controller: controllerB, setMarkdown: setMarkdownB, emitUserEdit: emitB } =
+      makeActiveController('window-b')
+
+    mockedMaterializeUntitled.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+
+    mockedReadRecovery.mockResolvedValue({
+      recoveryId: 'rec-shared-origin',
+      markdown: '# Shared Candidate\n',
+      editRevision: 1,
+      displayName: 'Shared.md',
+    })
+
+    await controllerA.restoreRecovery('rec-shared-origin')
+    await controllerB.restoreRecovery('rec-shared-origin')
+
+    // Initial autosave after restore: each controller passes null (not rec-shared-origin)
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'rec-fresh-a' })
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'rec-fresh-b' })
+
+    await vi.advanceTimersByTimeAsync(700)
+    await flush()
+
+    expect(mockedCheckpoint).toHaveBeenNthCalledWith(1, null, 1, '# Shared Candidate\n')
+    expect(mockedCheckpoint).toHaveBeenNthCalledWith(2, null, 1, '# Shared Candidate\n')
+
+    // Subsequent edit in Controller A reuses rec-fresh-a
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'rec-fresh-a' })
+    setMarkdownA('# Candidate A edited\n')
+    emitA()
+    await vi.advanceTimersByTimeAsync(700)
+    await flush()
+    expect(mockedCheckpoint).toHaveBeenLastCalledWith('rec-fresh-a', 2, '# Candidate A edited\n')
+
+    // Subsequent edit in Controller B reuses rec-fresh-b
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'rec-fresh-b' })
+    setMarkdownB('# Candidate B edited\n')
+    emitB()
+    await vi.advanceTimersByTimeAsync(700)
+    await flush()
+    expect(mockedCheckpoint).toHaveBeenLastCalledWith('rec-fresh-b', 2, '# Candidate B edited\n')
+  })
+
+  it('fresh checkpoint becoming stale during I/O does not clear origin', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('existing')
+    mockedMaterializeUntitled.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+    mockedReadRecovery.mockResolvedValueOnce({
+      recoveryId: 'rec-origin-1',
+      markdown: '# Recovered\n',
+      editRevision: 5,
+      displayName: 'Draft.md',
+    })
+    await controller.restoreRecovery('rec-origin-1')
+
+    let resolveCheckpoint!: (res: { recoveryId: string }) => void
+    mockedCheckpoint.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCheckpoint = resolve
+        }),
+    )
+
+    // Trigger autosave
+    await vi.advanceTimersByTimeAsync(700)
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 5, '# Recovered\n')
+
+    // While checkpoint is in-flight, user edits to revision 6
+    setMarkdown('# Recovered with edit\n')
+    emitUserEdit()
+
+    // Checkpoint for revision 5 finishes
+    resolveCheckpoint({ recoveryId: 'rec-fresh-1' })
+    await flush()
+
+    // Origin must NOT be cleared because revision 5 is stale (current is 6)
+    expect(mockedClear).not.toHaveBeenCalledWith('rec-origin-1')
+  })
 })
+
 

@@ -277,6 +277,11 @@ export class DocumentLifecycleController {
   /* ---- R6.5C Autosave + Recovery ---- */
   /** Opaque recovery lineage id, controller-private (R6_5C_AUTOSAVE.md §6). */
   private recoveryId: string | null = null
+  /**
+   * Opaque recovery origin record id from which this detached recovered draft was restored (R6.5D1 review fix).
+   * Never used as mutable checkpoint lineage. Cleared upon first successful durable save / fresh checkpoint.
+   */
+  private recoveryOriginId: string | null = null
   /** The single controller-owned autosave timer (R6_5C_AUTOSAVE.md §3). */
   private autosaveTimerId: ReturnType<typeof setTimeout> | null = null
   /** Absolute time of the first pending edit in the current debounce window. */
@@ -820,6 +825,7 @@ export class DocumentLifecycleController {
 
     this.applyCommittedFileIdentity(null, null)
     this.recoveryId = null
+    this.recoveryOriginId = null
     return { kind: 'completed' }
   }
 
@@ -884,7 +890,8 @@ export class DocumentLifecycleController {
       editRevision: Math.max(1, readResult.editRevision),
       saveState: 'idle',
     })
-    this.recoveryId = readResult.recoveryId
+    this.recoveryId = null
+    this.recoveryOriginId = readResult.recoveryId
 
     return { kind: 'completed' }
   }
@@ -1099,6 +1106,7 @@ export class DocumentLifecycleController {
         committed.displayPath,
       )
       this.recoveryId = null
+      this.recoveryOriginId = null
       return { kind: 'completed' }
     } catch (error) {
       if (isCommitOpenError(error)) {
@@ -1354,12 +1362,17 @@ export class DocumentLifecycleController {
         saveState: 'idle',
         dirty: isLatestRevision ? false : this.state.dirty,
       })
-      if (isLatestRevision && this.recoveryId !== null) {
-        const clearedOk = await this.clearRecoveryRecordInsideCurrentTask(
-          this.recoveryId,
-        )
-        if (!clearedOk) {
-          return { kind: 'recovery-error' }
+      if (isLatestRevision) {
+        const idsToClear = new Set<string>()
+        if (this.recoveryId !== null) idsToClear.add(this.recoveryId)
+        if (this.recoveryOriginId !== null) idsToClear.add(this.recoveryOriginId)
+        this.recoveryOriginId = null
+        for (const id of idsToClear) {
+          const clearedOk =
+            await this.clearRecoveryRecordInsideCurrentTask(id)
+          if (!clearedOk) {
+            return { kind: 'recovery-error' }
+          }
         }
       }
     }
@@ -1388,10 +1401,13 @@ export class DocumentLifecycleController {
         committed.sessionId,
         committed.displayPath,
       )
-      if (this.recoveryId !== null) {
-        const clearedOk = await this.clearRecoveryRecordInsideCurrentTask(
-          this.recoveryId,
-        )
+      const idsToClear = new Set<string>()
+      if (this.recoveryId !== null) idsToClear.add(this.recoveryId)
+      if (this.recoveryOriginId !== null) idsToClear.add(this.recoveryOriginId)
+      this.recoveryOriginId = null
+      for (const id of idsToClear) {
+        const clearedOk =
+          await this.clearRecoveryRecordInsideCurrentTask(id)
         if (!clearedOk) {
           return { kind: 'recovery-error' }
         }
@@ -1709,6 +1725,21 @@ export class DocumentLifecycleController {
       if (this.recoveryId === null) {
         this.recoveryId = cpResult.recoveryId
       }
+
+      // If this checkpoint succeeded and captured revision is still the latest revision,
+      // the new checkpoint is now the durable representation. Best-effort clear origin.
+      if (
+        this.recoveryOriginId !== null &&
+        this.state.editRevision === capturedRevision
+      ) {
+        const originToClear = this.recoveryOriginId
+        this.recoveryOriginId = null
+        const clearedOk =
+          await this.clearRecoveryRecordInsideCurrentTask(originToClear)
+        if (!clearedOk) {
+          return { kind: 'recovery-error' }
+        }
+      }
     } catch (error: unknown) {
       if (
         isRecoveryPlatformError(error) &&
@@ -1772,9 +1803,13 @@ export class DocumentLifecycleController {
         if (isLatestRevision) {
           this.patchState({ dirty: false, saveState: 'idle' })
           // Best-effort clear journal inside the same write-lane task.
-          if (this.recoveryId !== null) {
+          const idsToClear = new Set<string>()
+          if (this.recoveryId !== null) idsToClear.add(this.recoveryId)
+          if (this.recoveryOriginId !== null) idsToClear.add(this.recoveryOriginId)
+          this.recoveryOriginId = null
+          for (const id of idsToClear) {
             const clearedOk =
-              await this.clearRecoveryRecordInsideCurrentTask(this.recoveryId)
+              await this.clearRecoveryRecordInsideCurrentTask(id)
             if (!clearedOk) {
               return { kind: 'recovery-error' }
             }
@@ -1892,8 +1927,14 @@ export class DocumentLifecycleController {
             saveState: 'idle',
             dirty: isLatestRevision ? false : this.state.dirty,
           })
-          if (isLatestRevision && this.recoveryId !== null) {
-            await this.clearRecoveryRecordInsideCurrentTask(this.recoveryId)
+          if (isLatestRevision) {
+            const idsToClear = new Set<string>()
+            if (this.recoveryId !== null) idsToClear.add(this.recoveryId)
+            if (this.recoveryOriginId !== null) idsToClear.add(this.recoveryOriginId)
+            this.recoveryOriginId = null
+            for (const id of idsToClear) {
+              await this.clearRecoveryRecordInsideCurrentTask(id)
+            }
           }
         }
       }

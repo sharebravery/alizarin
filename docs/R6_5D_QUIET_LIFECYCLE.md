@@ -155,37 +155,38 @@ displayPath = "Recovered — <displayName>"
 dirty = true
 editRevision = max(1, recovered editRevision)
 saveState = idle
-recoveryId = recovered recoveryId
+recoveryId = null
+recoveryOriginId = recovered recoveryId (origin token only)
 ```
 
 The programmatic restore must not emit a user-edit signal.
 
-The existing recovery record remains in place after Open. It is the durable copy until another durable representation exists.
+The existing recovery record remains in place after Open as an immutable origin token (`recoveryOriginId`). It is the durable copy until another durable representation exists. The active mutable `recoveryId` is reset to `null` so that Rust generates a fresh, distinct UUID for this window/lineage on its next autosave or explicit save checkpoint. Multiple windows restoring the same candidate therefore never share a mutable journal id or race against each other's checkpoints/clears.
 
 The recovered document is detached from its original source. Explicit Save therefore follows the existing no-session Save As path. A later real user edit may use the existing B1 materialization path because this is now a new recovered logical document, not an Open of the original external file.
 
 ## 7. Clearing recovery after durable representation
 
-D1 must close two stale-record holes introduced by restoring an existing lineage.
+D1 closes stale-record holes introduced by restoring an existing lineage.
 
-### Successful Save As
+### Successful Fresh Checkpoint
 
-If a current recovery lineage exists and Save As successfully persists the exact current revision:
-
-- keep the opaque `recoveryId` token in memory;
-- await `platform.recovery.clear(recoveryId)` before leaving the owned identity operation;
-- ordinary typed read/write clear failure does not undo the successful Save As;
+When a restored document performs its first checkpoint and receives a new active `recoveryId`:
+- if the captured revision is still the latest revision, the new checkpoint is now the durable representation;
+- await `platform.recovery.clear(recoveryOriginId)` in the same write-lane task;
+- ordinary typed read/write clear failure leaves the stale origin record without failing the cycle;
 - `recovery-error` or unknown clear error enters fail-closed recovery.
 
-### Successful first-edit materialization of a restored document
+### Successful Save As / Save / Materialization
 
-If materialization persists the exact latest revision and therefore clears dirty, and `recoveryId != null`:
+If a current recovery lineage (`recoveryId` and/or `recoveryOriginId`) exists and Save As / Save / Materialization successfully persists the exact current revision:
 
-- clear that recovery record inside the same existing write-lane task before the task finishes;
-- ordinary typed read/write clear failure leaves a stale record but does not re-dirty the durable source;
+- clear the set of active `recoveryId` and `recoveryOriginId` tokens;
+- await `platform.recovery.clear(id)` before leaving the owned identity / write-lane task;
+- ordinary typed read/write clear failure does not undo the successful durable save;
 - `recovery-error` or unknown clear error enters fail-closed recovery.
 
-If materialization saved an older revision while a newer edit exists, do **not** clear the journal.
+If materialization or save saved an older revision while a newer edit exists, do **not** clear the journal.
 
 No fire-and-forget clear is allowed.
 
