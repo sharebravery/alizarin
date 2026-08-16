@@ -209,9 +209,9 @@ Escalate to broader verification when the review fix changes a shared/high-risk 
 
 ### 9.4 Final merge gate — one risk-appropriate gate
 
-After all review blockers are cleared, run one final verification gate selected by risk:
+After all review blockers are cleared, run one final verification gate selected by risk. Risk is determined by impact, not by whether the changed file is product code, test code, or documentation.
 
-**Low risk** — docs, copy, isolated styles, test-only changes:
+**Low risk** — docs, copy, isolated styles, or isolated test-only changes that do not alter shared harness/driver behavior:
 
 - only applicable static/targeted checks;
 - no project-wide full regression by default.
