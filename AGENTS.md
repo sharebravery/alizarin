@@ -7,13 +7,14 @@ This file is the repository entrypoint for execution agents. It does not replace
 Read in this order:
 
 1. `docs/PRD.md`
-2. `docs/ARCHITECTURE.md`
-3. `docs/DOCUMENT_LIFECYCLE.md`
-4. `docs/FILE_SAFETY.md`
-5. `docs/DESIGN_HANDOFF.md`
-6. `docs/IMPLEMENTATION_PLAN.md`
-7. `docs/E2E_TESTING.md` for desktop E2E viewport/focus and verification-gate rules
-8. the current phase/checkpoint specification, when one exists (currently `docs/UI_FOUNDATION.md`)
+2. `docs/REVIEW_PROCESS.md`
+3. `docs/ARCHITECTURE.md`
+4. `docs/DOCUMENT_LIFECYCLE.md`
+5. `docs/FILE_SAFETY.md`
+6. `docs/DESIGN_HANDOFF.md`
+7. `docs/IMPLEMENTATION_PLAN.md`
+8. `docs/E2E_TESTING.md` for desktop E2E viewport/focus and verification-gate rules
+9. the current phase/checkpoint specification, when one exists (currently `docs/UI_FOUNDATION.md`)
 
 If binding documents conflict, stop implementation and surface the conflict. Do not invent policy. For E2E viewport/focus and verification-gate semantics, `docs/E2E_TESTING.md` is authoritative over older checkpoint-specific instructions.
 
@@ -61,35 +62,46 @@ Execution agents implement that specification; they do not redesign it.
 
 ## Verification
 
-Verification is **risk-based and staged**. Do not rerun the entire suite after every small edit.
+Verification is **risk-based and staged**. More tests are not automatically better. Use the smallest set that gives credible evidence for the changed risk surface.
 
 ### Development loop
 
-Run only the tests that directly cover the changed behavior. Prefer the smallest relevant unit/spec/E2E target while iterating.
+Run only the tests that directly cover the behavior being changed or diagnosed.
 
 Examples:
 
 - component behavior → affected component/unit tests;
-- one desktop interaction → affected E2E spec;
+- one desktop interaction → affected E2E spec/test;
 - Rust/file path → affected Rust tests;
-- styling-only change → typecheck plus the relevant visual/interaction check.
+- styling-only change → relevant static/visual/interaction check.
 
-### Commit / push checkpoint
-
-Before submitting a coherent fix, run:
-
-- `pnpm typecheck` when TypeScript changed;
-- affected unit/regression tests;
-- affected E2E spec(s) when desktop interaction changed;
-- relevant Rust checks/tests when Rust/file/platform code changed.
-
-Run `pnpm build` when build configuration, dependencies, bundling, application entrypoints, or changes likely to affect production compilation are involved. Do not require a full build for every isolated test-only or local behavior fix.
+Do not rerun the entire suite after every small edit.
 
 ### PR ready gate
 
-When a PR is first declared ready for review, run one full automated regression appropriate to the PR plus all required real-app acceptance for the changed risk surface.
+Before requesting review, provide affected regression and acceptance evidence. Choose the gate by risk:
 
-For the current desktop app this normally means:
+- **Low risk** — docs, copy, isolated styles, test-only changes: only applicable static/targeted checks.
+- **Normal risk** — localized product behavior: typecheck when applicable, affected unit/regression tests, affected E2E/real-app checks, and build only when production compilation/bundling is plausibly affected.
+- **High risk/shared boundary** — architecture, lifecycle/file safety, editor authority/history/composition, shared UI/focus primitives, shared E2E driver infrastructure, Rust/Tauri boundaries, Native/WebView or cross-platform behavior: targeted evidence before review, then one final full regression at the merge gate.
+
+Do not run a full suite merely because a PR exists.
+
+### Review-fix loop
+
+After review feedback, default to **targeted regression only** for the exact fix.
+
+Escalate to broader verification only when the fix changes a shared/high-risk boundary or reveals a new regression risk.
+
+### Final merge gate
+
+After all review blockers are cleared, run **one final risk-appropriate gate**:
+
+- low risk → no project-wide full regression unless a concrete risk requires it;
+- normal risk → affected regression plus required real-app acceptance;
+- high risk/shared boundary → one full desktop regression plus required real-app/platform acceptance.
+
+For a high-risk desktop PR, the full gate normally means:
 
 ```bash
 pnpm typecheck
@@ -100,23 +112,7 @@ pnpm test:e2e
 
 Add relevant Rust/Tauri checks when Rust/platform code changed.
 
-### Review-fix loop
-
-After review feedback, default to **targeted regression only** for the exact fix. Do not rerun the entire full suite after each review edit.
-
-Escalate back to broader/full verification only when the fix touches a shared or high-risk boundary such as:
-
-- `DocumentLifecycleController` or file-safety state;
-- shared editor authority/history/composition code;
-- shared UI primitives/focus infrastructure;
-- shared E2E driver infrastructure;
-- Rust command/state/filesystem boundaries;
-- Tauri/Vite/build configuration or dependencies;
-- cross-platform behavior.
-
-### Final merge gate
-
-After all review blockers are cleared, run **one final full regression** plus the required final real-app acceptance. This is the merge gate. Do not repeat the full gate multiple times without a specific new risk or failure to investigate.
+Do not run both a full PR-ready gate and another identical full merge gate by default. Repeat a full gate only after a failure, a subsequent high-risk/shared change, or a newly discovered concrete risk.
 
 Desktop E2E rules:
 
@@ -129,19 +125,13 @@ Desktop E2E rules:
 
 See `docs/E2E_TESTING.md` for the binding details, including flaky-test handling and verification gates.
 
-Visible UI work requires real Tauri visual/interaction verification at the appropriate PR-ready/final gate. Accessibility AI/WebDriver may assist acceptance but must not define production behavior.
+Visible UI work requires real Tauri visual/interaction verification when that behavior is part of the changed risk surface. Accessibility AI/WebDriver may assist acceptance but must not define production behavior.
 
-Before marking an acceptance item "manual", probe host capabilities first: real-input
-verification is possible on a desktop host with system-level input and accessibility
-tooling. A tool limitation (e.g. WKWebView ignores WebDriver keys) is not an acceptance
-boundary. Host-specific commands and local acceptance techniques live in test
-documentation, not here.
+Before marking an acceptance item "manual", probe host capabilities first: real-input verification is possible on a desktop host with system-level input and accessibility tooling. A tool limitation (e.g. WKWebView ignores WebDriver keys) is not an acceptance boundary. Host-specific commands and local acceptance techniques live in test documentation, not here.
 
 ## PR handoff
 
 - Do not merge your own implementation PR unless explicitly instructed.
-- State scope, dependencies, tests, real-app acceptance and remaining known gaps.
+- State scope, risk level, dependencies, tests, real-app acceptance and remaining known gaps.
 - Do not claim a phase complete if required platform/manual acceptance remains outstanding.
-- Review comments must be answered, not just fixed: reply to each comment with how it
-  was addressed (or a concrete disagreement), keep the PR description in sync, then push.
-  Do not push code changes without responding to the review thread.
+- Review comments must be answered, not just fixed: reply to each comment with how it was addressed (or a concrete disagreement), keep the PR description in sync, then push. Do not push code changes without responding to the review thread.
