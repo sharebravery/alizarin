@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 @import "./styles/theme.css";
 @import "./styles/app.css";
 
@@ -64,6 +66,17 @@
   --color-faint: var(--faint);
   --color-accent-strong: var(--accent-strong);
   --color-scrim: var(--scrim);
+
+  /* Official shadcn Sidebar token aliases -> Alizarin semantics
+     (R6B_SHADCN_SIDEBAR.md §5). `--sidebar-accent` stays neutral so hover is
+     restrained; the active file row uses `data-active:bg-accent` (accent-soft)
+     plus the small signal dot in the Files composition. */
+  --color-sidebar: var(--paper-raised);
+  --color-sidebar-foreground: var(--ink-2);
+  --color-sidebar-accent: var(--paper-soft);
+  --color-sidebar-accent-foreground: var(--ink-2);
+  --color-sidebar-border: var(--hairline);
+  --color-sidebar-ring: color-mix(in srgb, var(--accent) 42%, transparent);
 
   --font-ui: var(--ui-font);
 

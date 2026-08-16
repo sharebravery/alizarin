@@ -11,6 +11,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: vi.fn(),
+  Window: { getByLabel: vi.fn() },
 }))
 
 import {
@@ -30,13 +31,16 @@ import {
   abortSaveAs,
   openFolder,
   listFolderChildren,
+  snapshot,
   prepareOpenFolderEntry,
+  focusByLabel,
   toCommandError,
 } from '../src/platform'
-import { getCurrentWindow } from '@tauri-apps/api/window'
+import { getCurrentWindow, Window } from '@tauri-apps/api/window'
 
 const mockedInvoke = vi.mocked(invoke)
 const mockedGetCurrentWindow = vi.mocked(getCurrentWindow)
+const mockedGetByLabel = vi.mocked(Window.getByLabel)
 
 // Default happy-path for the R0 smoke command. Per-call overrides
 // (mockResolvedValueOnce) drive the window-command assertions below.
@@ -162,6 +166,31 @@ describe('platform.windows guarded close boundary (R4E4D)', () => {
 
     await expect(platform.windows.destroyCurrent()).resolves.toBeUndefined()
     expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('focusByLabel focuses the official Tauri window by label', async () => {
+    const setFocus = vi.fn(async () => undefined)
+    mockedGetByLabel.mockResolvedValue({ setFocus } as never)
+
+    await expect(platform.windows.focusByLabel('editor-1')).resolves.toBeUndefined()
+    expect(mockedGetByLabel).toHaveBeenCalledWith('editor-1')
+    expect(setFocus).toHaveBeenCalledTimes(1)
+  })
+
+  it('focusByLabel rejects for a missing window and propagates focus failure', async () => {
+    mockedGetByLabel.mockResolvedValue(null)
+    await expect(platform.windows.focusByLabel('ghost')).rejects.toThrow(
+      'window not found: ghost',
+    )
+
+    mockedGetByLabel.mockResolvedValue({
+      setFocus: vi.fn(async () => {
+        throw new Error('focus failed')
+      }),
+    } as never)
+    await expect(platform.windows.focusByLabel('editor-1')).rejects.toThrow(
+      'focus failed',
+    )
   })
 })
 
@@ -620,12 +649,14 @@ describe('platform.folders boundary (R6A)', () => {
     mockedInvoke.mockImplementation(() => Promise.resolve({ kind: 'canceled' }))
   })
 
-  it('exposes typed openFolder/listFolderChildren/prepareOpenFolderEntry entries', () => {
+  it('exposes typed openFolder/listFolderChildren/snapshot/prepareOpenFolderEntry entries', () => {
     expect(typeof platform.folders.openFolder).toBe('function')
     expect(typeof platform.folders.listFolderChildren).toBe('function')
+    expect(typeof platform.folders.snapshot).toBe('function')
     expect(typeof platform.folders.prepareOpenFolderEntry).toBe('function')
     expect(platform.folders.openFolder).toBe(openFolder)
     expect(platform.folders.listFolderChildren).toBe(listFolderChildren)
+    expect(platform.folders.snapshot).toBe(snapshot)
     expect(platform.folders.prepareOpenFolderEntry).toBe(prepareOpenFolderEntry)
   })
 
@@ -723,6 +754,44 @@ describe('platform.folders boundary (R6A)', () => {
       kind: 'recovery-error',
       message: 'boom',
     })
+  })
+
+  it('snapshot invokes folder_snapshot with no args and resolves none/ready', async () => {
+    mockedInvoke.mockResolvedValueOnce({ kind: 'none' })
+    const none = await platform.folders.snapshot()
+    expect(mockedInvoke).toHaveBeenCalledWith('folder_snapshot')
+    expect(none).toEqual({ kind: 'none' })
+
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'ready',
+      displayName: 'docs',
+      activeEntryId: 'sub/a.md',
+    })
+    await expect(platform.folders.snapshot()).resolves.toEqual({
+      kind: 'ready',
+      displayName: 'docs',
+      activeEntryId: 'sub/a.md',
+    })
+
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'ready',
+      displayName: 'docs',
+      activeEntryId: null,
+    })
+    await expect(platform.folders.snapshot()).resolves.toEqual({
+      kind: 'ready',
+      displayName: 'docs',
+      activeEntryId: null,
+    })
+  })
+
+  it('snapshot rejects only recovery-error and never takes a path argument', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
+    await expect(platform.folders.snapshot()).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'boom',
+    })
+    expect(snapshot.length).toBe(0)
   })
 
   it('prepareOpenFolderEntry passes exactly the relative entryId - never a path', async () => {

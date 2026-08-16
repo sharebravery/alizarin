@@ -58,6 +58,23 @@ export type ListFolderChildrenError =
   | { kind: 'recovery-error'; message: string }
 
 /**
+ * Typed folder/active-file presentation snapshot (R6B).
+ *
+ * `none` means this window has no `FolderContext`. `ready` carries the
+ * renderer-facing display name plus `activeEntryId` - the active document's
+ * relative navigation id under the canonical root, or `null` when the active
+ * document is outside the folder. Rust derives `activeEntryId` from the
+ * authoritative `FolderContext` root + active `FileSession` canonical path;
+ * absolute paths are never exposed and no new file authority is created.
+ */
+export type FolderSnapshot =
+  | { kind: 'none' }
+  | { kind: 'ready'; displayName: string; activeEntryId: string | null }
+
+/** Stable semantic snapshot errors. */
+export type FolderSnapshotError = { kind: 'recovery-error'; message: string }
+
+/**
  * Typed outcome of `prepareOpenFolderEntry()`. Mirrors the existing Open
  * surface exactly (`prepared` / `already-open` / `busy`), because Rust
  * delegates into the same Open preparation authority.
@@ -96,6 +113,16 @@ export function listFolderChildren(
   return invoke<ListFolderChildrenResult>('list_folder_children', {
     parentEntryId,
   })
+}
+
+/**
+ * Read the caller window's folder/active-file presentation snapshot. Pure
+ * read: no filesystem work, no mutation and no path arguments. The sidebar
+ * refreshes its active-file highlight through this after mount, on document
+ * session identity changes and after a successful folder-entry switch.
+ */
+export function snapshot(): Promise<FolderSnapshot> {
+  return invoke<FolderSnapshot>('folder_snapshot')
 }
 
 /**

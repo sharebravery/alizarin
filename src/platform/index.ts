@@ -19,7 +19,10 @@
  * `destroyCurrent` (force destroy after the guard confirms). R6A adds the
  * narrow folder boundary: `openFolder` / `listFolderChildren` /
  * `prepareOpenFolderEntry` - the renderer passes only relative navigation
- * ids, never absolute paths (R6_FOLDER_SIDEBAR.md §4).
+ * ids, never absolute paths (R6_FOLDER_SIDEBAR.md §4). R6B adds
+ * `folders.snapshot()` (active-file highlight derived in Rust from the
+ * authoritative FolderContext + FileSession) and `windows.focusByLabel()`
+ * (already-open owner focus through the official Tauri Window API).
  */
 
 import { smoke } from './smoke'
@@ -39,7 +42,7 @@ export type {
   CloseRequestedHandler,
   WindowUnlisten,
 } from './windows'
-export { newWindow, identity, onCloseRequested, destroyCurrent } from './windows'
+export { newWindow, identity, onCloseRequested, destroyCurrent, focusByLabel } from './windows'
 
 export type { SaveDocumentResult, SaveDocumentError } from './save-document'
 export { saveDocument } from './save-document'
@@ -74,10 +77,12 @@ export type {
   OpenFolderError,
   ListFolderChildrenResult,
   ListFolderChildrenError,
+  FolderSnapshot,
+  FolderSnapshotError,
   PrepareFolderEntryResult,
   PrepareFolderEntryError,
 } from './folder'
-export { openFolder, listFolderChildren, prepareOpenFolderEntry } from './folder'
+export { openFolder, listFolderChildren, snapshot, prepareOpenFolderEntry } from './folder'
 
 export type { CommandError } from './errors'
 export { toCommandError } from './errors'
@@ -90,6 +95,7 @@ export const platform = {
     identity: windows.identity,
     onCloseRequested: windows.onCloseRequested,
     destroyCurrent: windows.destroyCurrent,
+    focusByLabel: windows.focusByLabel,
   },
   documents: {
     saveDocument: saveDocumentModule.saveDocument,
@@ -104,6 +110,7 @@ export const platform = {
   folders: {
     openFolder: folderModule.openFolder,
     listFolderChildren: folderModule.listFolderChildren,
+    snapshot: folderModule.snapshot,
     prepareOpenFolderEntry: folderModule.prepareOpenFolderEntry,
   },
 }

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { getCurrentWindow } from '@tauri-apps/api/window'
+import { getCurrentWindow, Window } from '@tauri-apps/api/window'
 
 /**
  * Typed wrappers for the R1 window commands (`src-tauri/src/commands.rs`).
@@ -83,4 +83,21 @@ export async function onCloseRequested(
  */
 export function destroyCurrent(): Promise<void> {
   return getCurrentWindow().destroy()
+}
+
+/**
+ * Focus the window with `label`, using the official Tauri
+ * `Window.getByLabel(label)` + `setFocus()` API.
+ *
+ * This is the ONLY owner-focus entry in the renderer boundary; components
+ * must never import the Tauri Window API directly. A missing window or a
+ * failed focus request rejects - callers treat it as best-effort: it must
+ * never change the current document or create a second writer.
+ */
+export async function focusByLabel(label: string): Promise<void> {
+  const window = await Window.getByLabel(label)
+  if (window === null) {
+    throw new Error(`window not found: ${label}`)
+  }
+  await window.setFocus()
 }

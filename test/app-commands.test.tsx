@@ -42,6 +42,22 @@ const fakePortHarness = vi.hoisted(() => {
   }
 })
 
+// The shadcn Sidebar provider (App shell) reads `window.matchMedia` through
+// `useIsMobile`; jsdom does not implement it, so stub a desktop match.
+Object.defineProperty(window, 'matchMedia', {
+  writable: true,
+  value: vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })),
+})
+
 vi.mock('@/platform', () => ({
   platform: {
     windows: {

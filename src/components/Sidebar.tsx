@@ -1,5 +1,14 @@
 import { useUiStore, type SidebarView } from '@/stores/ui-store'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { FilesSidebar, type FilesSidebarProps } from '@/components/FilesSidebar'
+import {
+  Sidebar as SidebarPrimitive,
+  SidebarContent,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarHeader,
+} from '@/components/ui/sidebar'
+import { cn } from '@/lib/utils'
 
 const TABS: { id: SidebarView; label: string }[] = [
   { id: 'files', label: 'Files' },
@@ -81,26 +90,25 @@ function FloralWatermark() {
   )
 }
 
-export function Sidebar() {
-  const sidebarOpen = useUiStore((s) => s.sidebarOpen)
+export function Sidebar({
+  sessionId,
+  onOpenFolderEntry,
+  onRecoveryError,
+}: FilesSidebarProps) {
   const sidebarView = useUiStore((s) => s.sidebarView)
   const setSidebarView = useUiStore((s) => s.setSidebarView)
 
   return (
-    <aside
-      className={`shrink-0 overflow-hidden border-r bg-paper-raised transition-[width] duration-150 ${
-        sidebarOpen
-          ? 'w-[var(--sidebar-width)] border-hairline max-lg:w-[var(--sidebar-width-compact)]'
-          : 'w-0 border-r-0 border-transparent'
-      }`}
+    <SidebarPrimitive
       aria-label="Sidebar"
+      data-testid="sidebar"
     >
-      <div className="relative flex h-full w-[var(--sidebar-width)] max-lg:w-[var(--sidebar-width-compact)] flex-col overflow-hidden px-2.5 pb-2.5">
+      <SidebarHeader className="gap-0 p-0">
         {/* Native/titlebar chrome spacer: keeps brand/tabs clear of the macOS
             traffic lights and stays draggable when the Sidebar is open. Only
             this strip is a drag region - the rest of the Sidebar is not. */}
         <div className="h-[var(--titlebar-height)] shrink-0" data-tauri-drag-region />
-        <div className="relative z-[1] mb-[9px] flex h-[29px] items-center gap-2 px-[7px] text-foreground">
+        <div className="relative z-[1] mb-[9px] mt-[7px] flex h-[29px] items-center gap-2 px-[13px] text-foreground">
           <BrandMark />
           <span className="text-[10px] font-[640] tracking-[0.015em]">Alizarin</span>
         </div>
@@ -118,17 +126,41 @@ export function Sidebar() {
             ))}
           </TabsList>
         </Tabs>
+      </SidebarHeader>
 
-        <div className="relative z-[1] px-2 py-1.5">
-          {sidebarView === 'files' ? (
-            <p className="m-0 text-[10.5px] leading-[1.5] text-faint">No folder open.</p>
-          ) : (
-            <p className="m-0 text-[10.5px] leading-[1.5] text-faint">No document open.</p>
-          )}
-        </div>
+      <SidebarContent className="overflow-y-auto pb-2">
+        <SidebarGroup className="p-0">
+          <SidebarGroupContent>
+            {/* Both panels stay mounted so FilesSidebar keeps its folder/tree
+                state while the Outline tab is active; only the inactive panel
+                is hidden (R6B review blocker: Open Folder → expand → Outline
+                → Files must preserve the tree). */}
+            <div
+              data-testid="sidebar-files-panel"
+              className={cn(sidebarView !== 'files' && 'hidden')}
+            >
+              <FilesSidebar
+                sessionId={sessionId}
+                onOpenFolderEntry={onOpenFolderEntry}
+                onRecoveryError={onRecoveryError}
+              />
+            </div>
+            <div
+              data-testid="sidebar-outline-panel"
+              className={cn(
+                'px-2 py-1.5',
+                sidebarView !== 'outline' && 'hidden',
+              )}
+            >
+              <p className="m-0 text-[10.5px] leading-[1.5] text-faint">
+                No document open.
+              </p>
+            </div>
+          </SidebarGroupContent>
+        </SidebarGroup>
+      </SidebarContent>
 
-        <FloralWatermark />
-      </div>
-    </aside>
+      <FloralWatermark />
+    </SidebarPrimitive>
   )
 }

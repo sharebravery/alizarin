@@ -174,6 +174,55 @@ impl ListFolderChildrenError {
     }
 }
 
+/// Typed snapshot of the caller window's folder/active-file presentation
+/// (R6B).
+///
+/// This is a pure read of authoritative state - no filesystem work, no
+/// re-validation and no mutation. `None` means the window has no
+/// `FolderContext`. `Ready` carries the renderer-facing display name plus the
+/// active document's relative entry id when its canonical path is inside the
+/// canonical folder root (`None` otherwise). The relative entry id is a
+/// navigation identifier, never a path: absolute paths are never exposed to
+/// the renderer, and no new file authority is created (R6_FOLDER_SIDEBAR.md
+/// §3-4).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum FolderSnapshot {
+    /// The caller window has no `FolderContext`.
+    None,
+    /// The caller window has a `FolderContext`; `active_entry_id` is the
+    /// active document's relative entry id when it is inside the folder root.
+    Ready {
+        display_name: String,
+        active_entry_id: Option<String>,
+    },
+}
+
+/// Stable semantic errors of `folder_snapshot`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum FolderSnapshotError {
+    /// Authoritative document state cannot be trusted (poisoned `Documents`
+    /// lock or unregistered caller). Fail closed; never silently recover.
+    RecoveryError { message: String },
+}
+
+impl FolderSnapshotError {
+    fn recovery_error(message: impl Into<String>) -> Self {
+        FolderSnapshotError::RecoveryError {
+            message: message.into(),
+        }
+    }
+}
+
 /// Stable semantic errors of `prepare_open_folder_entry`.
 ///
 /// The `prepared` / `already-open` / `busy` / `read-failed` / `superseded`
@@ -308,6 +357,35 @@ pub fn list_folder_children_core(
     let children =
         list_children_under(&root, &directory).map_err(ListFolderChildrenError::read_failed)?;
     Ok(ListFolderChildrenResult::Children { children })
+}
+
+/// Compute the caller window's folder/active-file presentation snapshot.
+///
+/// Pure state read: no filesystem access, no stored-root re-validation and no
+/// mutation. The active entry id is derived from the authoritative
+/// `FolderContext.canonical_root` plus the active `FileSession.canonical_path`
+/// (R6_FOLDER_SIDEBAR.md §3) - never from renderer-supplied display paths or
+/// file names. A document outside the folder root yields `None`; a window
+/// without a folder yields `FolderSnapshot::None`.
+pub fn folder_snapshot_core(
+    state: &AppState,
+    caller: &str,
+) -> Result<FolderSnapshot, FolderSnapshotError> {
+    let documents = lock_documents(state)?;
+    let window = documents
+        .window(&caller.to_owned())
+        .ok_or_else(|| FolderSnapshotError::recovery_error("caller window is not registered"))?;
+    let Some(folder) = window.folder.as_ref() else {
+        return Ok(FolderSnapshot::None);
+    };
+    let active_entry_id = window
+        .active
+        .as_ref()
+        .and_then(|session| relative_id_if_inside(&folder.canonical_root, &session.canonical_path));
+    Ok(FolderSnapshot::Ready {
+        display_name: folder.display_name.clone(),
+        active_entry_id,
+    })
 }
 
 /// Prepare an Open identity transition for a folder entry by delegating into
@@ -655,6 +733,16 @@ fn relative_id(root: &Path, path: &Path) -> String {
         .into_owned()
 }
 
+/// Relative navigation id of a canonical path when it is inside `root`, or
+/// `None` when it is outside. Component-wise containment only - no string
+/// case-folding or lexical path guessing (R6_FOLDER_SIDEBAR.md §5).
+fn relative_id_if_inside(root: &Path, canonical_path: &Path) -> Option<String> {
+    if !contains(root, canonical_path) {
+        return None;
+    }
+    Some(relative_id(root, canonical_path))
+}
+
 /// The renderer-facing folder name: the canonical root's file name, with the
 /// full path as a fallback for filesystem roots.
 fn display_name(root: &Path) -> String {
@@ -700,6 +788,14 @@ impl From<DocumentsLockError> for ListFolderChildrenError {
 impl From<DocumentsLockError> for PrepareFolderEntryError {
     fn from(_: DocumentsLockError) -> Self {
         PrepareFolderEntryError::recovery_error(
+            "Documents lock is poisoned; authoritative state cannot be trusted",
+        )
+    }
+}
+
+impl From<DocumentsLockError> for FolderSnapshotError {
+    fn from(_: DocumentsLockError) -> Self {
+        FolderSnapshotError::recovery_error(
             "Documents lock is poisoned; authoritative state cannot be trusted",
         )
     }
@@ -1501,5 +1597,201 @@ mod tests {
             .expect("serialize"),
             r#"{"kind":"read-failed","message":"boom"}"#
         );
+    }
+
+    #[test]
+    fn folder_snapshot_returns_none_without_a_folder_context() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let root = fixture_tree();
+        let canonical = canonicalize_existing(&root).expect("canonical root");
+        attach_session(&state, "editor-1", &canonical.join("a.md"));
+
+        // A window with an active document but no folder has no snapshot.
+        assert_eq!(
+            folder_snapshot_core(&state, "editor-1"),
+            Ok(FolderSnapshot::None)
+        );
+    }
+
+    #[test]
+    fn folder_snapshot_reports_active_entry_inside_the_root() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let root = fixture_tree();
+        let canonical = canonicalize_existing(&root).expect("canonical root");
+        open_folder(&state, "editor-1", &root);
+
+        // Root file: relative entry id is the file name.
+        attach_session(&state, "editor-1", &canonical.join("a.md"));
+        assert_eq!(
+            folder_snapshot_core(&state, "editor-1"),
+            Ok(FolderSnapshot::Ready {
+                display_name: canonical
+                    .file_name()
+                    .expect("scratch dir has a file name")
+                    .to_string_lossy()
+                    .into_owned(),
+                active_entry_id: Some("a.md".to_owned()),
+            })
+        );
+
+        // Nested file: relative entry id keeps the folder components.
+        attach_session(&state, "editor-1", &canonical.join("sub").join("inner").join("deep.md"));
+        assert_eq!(
+            folder_snapshot_core(&state, "editor-1"),
+            Ok(FolderSnapshot::Ready {
+                display_name: canonical
+                    .file_name()
+                    .expect("scratch dir has a file name")
+                    .to_string_lossy()
+                    .into_owned(),
+                active_entry_id: Some("sub/inner/deep.md".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn folder_snapshot_reports_null_for_active_file_outside_the_root() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let root = fixture_tree();
+        let outside = test_dir("outside-doc");
+        fs::write(outside.join("elsewhere.md"), "# elsewhere\n").unwrap();
+        open_folder(&state, "editor-1", &root);
+
+        // Active file lives outside the folder root: no active entry id, and
+        // no absolute path is ever exposed.
+        attach_session(&state, "editor-1", &canonicalize_existing(&outside.join("elsewhere.md")).unwrap());
+        let snapshot = folder_snapshot_core(&state, "editor-1").expect("snapshot");
+        let FolderSnapshot::Ready {
+            display_name,
+            active_entry_id,
+        } = snapshot
+        else {
+            panic!("expected Ready snapshot")
+        };
+        assert!(!display_name.is_empty());
+        assert_eq!(active_entry_id, None);
+    }
+
+    #[test]
+    fn folder_snapshot_reports_null_without_an_active_session() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let root = fixture_tree();
+        open_folder(&state, "editor-1", &root);
+
+        let snapshot = folder_snapshot_core(&state, "editor-1").expect("snapshot");
+        assert_eq!(
+            snapshot,
+            FolderSnapshot::Ready {
+                display_name: canonicalize_existing(&root)
+                    .expect("canonical root")
+                    .file_name()
+                    .expect("scratch dir has a file name")
+                    .to_string_lossy()
+                    .into_owned(),
+                active_entry_id: None,
+            }
+        );
+    }
+
+    #[test]
+    fn folder_snapshot_is_per_window() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        register(&state, "editor-2");
+        let root_a = fixture_tree();
+        let root_b = test_dir("other-root");
+        fs::write(root_b.join("other.md"), "# other\n").unwrap();
+        let canonical_a = canonicalize_existing(&root_a).expect("canonical a");
+        let canonical_b = canonicalize_existing(&root_b).expect("canonical b");
+
+        open_folder(&state, "editor-1", &root_a);
+        open_folder(&state, "editor-2", &root_b);
+        attach_session(&state, "editor-1", &canonical_a.join("a.md"));
+
+        // editor-1's snapshot reflects its own folder and session.
+        assert_eq!(
+            folder_snapshot_core(&state, "editor-1"),
+            Ok(FolderSnapshot::Ready {
+                display_name: canonical_a
+                    .file_name()
+                    .expect("scratch dir has a file name")
+                    .to_string_lossy()
+                    .into_owned(),
+                active_entry_id: Some("a.md".to_owned()),
+            })
+        );
+        // editor-2's snapshot is independent: its own folder, no active file.
+        assert_eq!(
+            folder_snapshot_core(&state, "editor-2"),
+            Ok(FolderSnapshot::Ready {
+                display_name: canonical_b
+                    .file_name()
+                    .expect("scratch dir has a file name")
+                    .to_string_lossy()
+                    .into_owned(),
+                active_entry_id: None,
+            })
+        );
+    }
+
+    #[test]
+    fn folder_snapshot_serializes_with_stable_kinds_and_never_exposes_paths() {
+        assert_eq!(
+            serde_json::to_string(&FolderSnapshot::None).expect("serialize"),
+            r#"{"kind":"none"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&FolderSnapshot::Ready {
+                display_name: "docs".to_owned(),
+                active_entry_id: Some("sub/a.md".to_owned()),
+            })
+            .expect("serialize"),
+            r#"{"kind":"ready","displayName":"docs","activeEntryId":"sub/a.md"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&FolderSnapshot::Ready {
+                display_name: "docs".to_owned(),
+                active_entry_id: None,
+            })
+            .expect("serialize"),
+            r#"{"kind":"ready","displayName":"docs","activeEntryId":null}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&FolderSnapshotError::RecoveryError {
+                message: "boom".to_owned()
+            })
+            .expect("serialize"),
+            r#"{"kind":"recovery-error","message":"boom"}"#
+        );
+    }
+
+    #[test]
+    fn folder_snapshot_fails_closed_on_poisoned_documents_and_unknown_callers() {
+        let state = Arc::new(AppState::new());
+        register(&state, "editor-1");
+
+        let state_for_panic = Arc::clone(&state);
+        let handle = thread::spawn(move || {
+            let _guard = state_for_panic
+                .lock_documents()
+                .expect("fresh Documents lock");
+            panic!("holder dies while holding Documents");
+        });
+        assert!(handle.join().is_err(), "holder must panic");
+
+        assert!(matches!(
+            folder_snapshot_core(&state, "editor-1"),
+            Err(FolderSnapshotError::RecoveryError { .. })
+        ));
+
+        let fresh = AppState::new();
+        assert!(matches!(
+            folder_snapshot_core(&fresh, "editor-99"),
+            Err(FolderSnapshotError::RecoveryError { .. })
+        ));
     }
 }

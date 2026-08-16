@@ -56,12 +56,12 @@ use serde::Serialize;
 use tauri::Manager;
 
 use commands::{
-    abort_open, abort_save_as, clear_active, commit_open, commit_save_as, identity, new_window,
-    list_folder_children, open_document, open_folder, prepare_open_folder_entry, save_as_document,
-    save_document,
+    abort_open, abort_save_as, clear_active, commit_open, commit_save_as, folder_snapshot,
+    identity, list_folder_children, new_window, open_document, open_folder,
+    prepare_open_folder_entry, save_as_document, save_document,
 };
 #[cfg(feature = "e2e")]
-use commands::{open_file_for_e2e, poison_documents};
+use commands::{open_file_for_e2e, open_folder_for_e2e, poison_documents};
 use state::AppState;
 
 /// Typed result of the R0 `smoke` command. Side-effect free.
@@ -133,9 +133,11 @@ pub fn run() {
             abort_save_as,
             open_folder,
             list_folder_children,
+            folder_snapshot,
             prepare_open_folder_entry,
             poison_documents,
-            open_file_for_e2e
+            open_file_for_e2e,
+            open_folder_for_e2e
         ]
     }
 
@@ -155,6 +157,7 @@ pub fn run() {
             abort_save_as,
             open_folder,
             list_folder_children,
+            folder_snapshot,
             prepare_open_folder_entry
         ]
     }
