@@ -26,6 +26,8 @@ const fakePortHarness = vi.hoisted(() => {
     }),
     setEditable: vi.fn(() => ({ ok: true as const })),
     focus: vi.fn(() => ({ ok: true as const })),
+    isComposing: vi.fn(() => false),
+    onCompositionEnd: vi.fn(() => () => {}),
     getMode: vi.fn(() => 'wysiwyg' as const),
     onUserEdit: vi.fn((listener: () => void) => {
       listeners.add(listener)

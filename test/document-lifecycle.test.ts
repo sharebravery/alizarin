@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   platform,
   type CommitOpenResult,
@@ -38,6 +38,10 @@ vi.mock('@/platform', () => ({
       abortSaveAs: vi.fn(),
       materializeUntitled: vi.fn(),
     },
+    recovery: {
+      checkpoint: vi.fn(),
+      clear: vi.fn(),
+    },
     folders: {
       openFolder: vi.fn(),
       listFolderChildren: vi.fn(),
@@ -64,6 +68,8 @@ const mockedAbortSaveAs = vi.mocked(platform.documents.abortSaveAs)
 const mockedMaterializeUntitled = vi.mocked(
   platform.documents.materializeUntitled,
 )
+const mockedCheckpoint = vi.mocked(platform.recovery.checkpoint)
+const mockedClear = vi.mocked(platform.recovery.clear)
 const mockedPrepareOpenFolderEntry = vi.mocked(
   platform.folders.prepareOpenFolderEntry,
 )
@@ -78,21 +84,32 @@ const INITIAL_STATE: DocumentLifecycleState = {
   transitionState: 'idle',
 }
 
+beforeEach(() => {
+  mockedCheckpoint.mockReset()
+  mockedCheckpoint.mockResolvedValue({ recoveryId: 'recovery-1' })
+  mockedClear.mockReset()
+  mockedClear.mockResolvedValue(undefined)
+})
+
 function makePort(initialMarkdown = ''): {
   port: DocumentPort
   emitUserEdit: () => void
+  emitCompositionEnd: () => void
   setMarkdown: (markdown: string) => void
   setReadFailure: (fails: boolean) => void
   setReplaceFailure: (fails: boolean) => void
   setEditableFailure: (fails: boolean) => void
   setFocusFailure: (fails: boolean) => void
+  setComposing: (composing: boolean) => void
 } {
   const listeners = new Set<() => void>()
+  const compositionEndListeners = new Set<() => void>()
   let markdown = initialMarkdown
   let readFails = false
   let replaceFails = false
   let editableFails = false
   let focusFails = false
+  let composing = false
   const port = {
     getMarkdown: vi.fn(
       (): EditorReadResult =>
@@ -118,6 +135,13 @@ function makePort(initialMarkdown = ''): {
           ? { ok: false, message: 'focus unavailable' }
           : { ok: true },
     ),
+    isComposing: vi.fn((): boolean => composing),
+    onCompositionEnd: vi.fn((listener: () => void): Unsubscribe => {
+      compositionEndListeners.add(listener)
+      return () => {
+        compositionEndListeners.delete(listener)
+      }
+    }),
     getMode: vi.fn((): 'wysiwyg' | 'source' => 'wysiwyg'),
     onUserEdit: vi.fn((listener: () => void): Unsubscribe => {
       listeners.add(listener)
@@ -131,6 +155,9 @@ function makePort(initialMarkdown = ''): {
     port,
     emitUserEdit: () => {
       for (const listener of listeners) listener()
+    },
+    emitCompositionEnd: () => {
+      for (const listener of compositionEndListeners) listener()
     },
     setMarkdown: (nextMarkdown) => {
       markdown = nextMarkdown
@@ -146,6 +173,9 @@ function makePort(initialMarkdown = ''): {
     },
     setFocusFailure: (fails) => {
       focusFails = fails
+    },
+    setComposing: (value) => {
+      composing = value
     },
   }
 }
@@ -618,7 +648,10 @@ describe('DocumentLifecycleController Normal Save write lane', () => {
   })
 
   it('returns editor-unavailable without calling Rust when getMarkdown fails', async () => {
-    const { controller, setReadFailure } = makeActiveController()
+    const { controller, setMarkdown, emitUserEdit, setReadFailure } =
+      makeActiveController()
+    setMarkdown('unsaved edits')
+    emitUserEdit()
     setReadFailure(true)
 
     await expect(controller.save()).resolves.toEqual({
@@ -1024,6 +1057,10 @@ describe('DocumentLifecycleController identity lane + New', () => {
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
 
     const newPromise = controller.newDocument()
     await flush()
@@ -1047,7 +1084,7 @@ describe('DocumentLifecycleController identity lane + New', () => {
     const getMarkdownCalls = port.getMarkdown.mock.calls.length
     await expect(controller.save()).resolves.toEqual({ kind: 'busy' })
     expect(port.getMarkdown).toHaveBeenCalledTimes(getMarkdownCalls)
-    expect(mockedSaveDocument).not.toHaveBeenCalled()
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
 
     guard.requests[0].resolve('cancel')
     await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
@@ -1069,9 +1106,14 @@ describe('DocumentLifecycleController identity lane + New', () => {
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
 
     const newPromise = controller.newDocument()
     await flush()
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('cancel')
 
     await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
@@ -1082,7 +1124,7 @@ describe('DocumentLifecycleController identity lane + New', () => {
       displayPath: '/tmp/doc.md',
       dirty: true,
       editRevision: 1,
-      saveState: 'idle',
+      saveState: 'error',
       transitionState: 'idle',
     })
     expect(port.setEditable).toHaveBeenLastCalledWith(true)
@@ -1094,6 +1136,10 @@ describe('DocumentLifecycleController identity lane + New', () => {
       makeActiveController('old identity')
     setMarkdown('unsaved edits')
     emitUserEdit()
+    mockedSaveDocument.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
 
     await expect(controller.newDocument()).resolves.toEqual({ kind: 'canceled' })
 
@@ -1115,12 +1161,17 @@ describe('DocumentLifecycleController identity lane + New', () => {
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
 
     const newPromise = controller.newDocument()
     await flush()
     // Dirty is still set while the guard is visible.
     expect(controller.getState()).toMatchObject({ dirty: true })
 
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('discard')
     await expect(newPromise).resolves.toEqual({ kind: 'completed' })
 
@@ -1141,11 +1192,18 @@ describe('DocumentLifecycleController identity lane + New', () => {
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
+    // First call (promoted autosave on admission) fails, keeping document dirty for Dirty Guard
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'temp error',
+    })
+    // Second call (from Dirty Guard Save) succeeds
     const save = deferred<SaveDocumentResult>()
     mockedSaveDocument.mockReturnValueOnce(save.promise)
 
     const newPromise = controller.newDocument()
     await flush()
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('save')
     await flush()
 
@@ -1155,7 +1213,7 @@ describe('DocumentLifecycleController identity lane + New', () => {
     save.resolve({ kind: 'saved' })
     await expect(newPromise).resolves.toEqual({ kind: 'completed' })
 
-    expect(mockedSaveDocument.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(mockedSaveDocument.mock.invocationCallOrder[1]).toBeLessThan(
       mockedClearActive.mock.invocationCallOrder[0],
     )
     expect(controller.getState()).toMatchObject({
@@ -1200,13 +1258,14 @@ describe('DocumentLifecycleController identity lane + New', () => {
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
-    mockedSaveDocument.mockRejectedValueOnce({
+    mockedSaveDocument.mockRejectedValue({
       kind: 'write-failed',
       message: 'disk full',
     })
 
     const newPromise = controller.newDocument()
     await flush()
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('save')
 
     await expect(newPromise).resolves.toEqual({ kind: 'canceled' })
@@ -1226,6 +1285,12 @@ describe('DocumentLifecycleController identity lane + New', () => {
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
+    // First call (promoted autosave) fails with write-failed so dirty guard is reached
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'initial fail',
+    })
+    // Second call (guarded save) fails with recovery-error
     mockedSaveDocument.mockRejectedValueOnce({
       kind: 'recovery-error',
       message: 'cannot reconcile',
@@ -1233,6 +1298,7 @@ describe('DocumentLifecycleController identity lane + New', () => {
 
     const newPromise = controller.newDocument()
     await flush()
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('save')
 
     await expect(newPromise).resolves.toEqual({ kind: 'recovery-error' })
@@ -1333,13 +1399,14 @@ describe('DocumentLifecycleController identity lane + New', () => {
     controller.bindDirtyGuardPresenter(guard.presenter)
     const errors = makeLifecycleErrorHarness()
     controller.bindLifecycleErrorPresenter(errors.presenter)
-    mockedSaveDocument.mockRejectedValueOnce({
+    mockedSaveDocument.mockRejectedValue({
       kind: 'write-failed',
       message: 'disk full',
     })
 
     const newPromise = controller.newDocument()
     await flush()
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('save')
     await flush()
 
@@ -1370,7 +1437,7 @@ describe('DocumentLifecycleController identity lane + New', () => {
     controller.bindDirtyGuardPresenter(guard.presenter)
     const errors = makeLifecycleErrorHarness()
     controller.bindLifecycleErrorPresenter(errors.presenter)
-    mockedSaveDocument.mockRejectedValueOnce({
+    mockedSaveDocument.mockRejectedValue({
       kind: 'write-failed',
       message: 'disk full',
     })
@@ -1387,6 +1454,7 @@ describe('DocumentLifecycleController identity lane + New', () => {
 
     const newPromise = controller.newDocument()
     await flush()
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('save')
     await flush()
     errors.requests[0].resolve('save-as')
@@ -1399,7 +1467,7 @@ describe('DocumentLifecycleController identity lane + New', () => {
       sessionId: null,
       displayPath: null,
       dirty: false,
-      transitionState: 'idle',
+      editRevision: 0,
     })
   })
 
@@ -1899,6 +1967,10 @@ describe('DocumentLifecycleController Open orchestration', () => {
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
 
     const openPromise = controller.openDocument()
     await flush()
@@ -1916,7 +1988,7 @@ describe('DocumentLifecycleController Open orchestration', () => {
     const getMarkdownCalls = port.getMarkdown.mock.calls.length
     await expect(controller.save()).resolves.toEqual({ kind: 'busy' })
     expect(port.getMarkdown).toHaveBeenCalledTimes(getMarkdownCalls)
-    expect(mockedSaveDocument).not.toHaveBeenCalled()
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
 
     guard.requests[0].resolve('cancel')
     await expect(openPromise).resolves.toEqual({ kind: 'canceled' })
@@ -1929,9 +2001,14 @@ describe('DocumentLifecycleController Open orchestration', () => {
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
 
     const openPromise = controller.openDocument()
     await flush()
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('cancel')
 
     await expect(openPromise).resolves.toEqual({ kind: 'canceled' })
@@ -1942,7 +2019,7 @@ describe('DocumentLifecycleController Open orchestration', () => {
       displayPath: '/tmp/old.md',
       dirty: true,
       editRevision: 1,
-      saveState: 'idle',
+      saveState: 'error',
       transitionState: 'idle',
     })
     expect(port.setEditable).toHaveBeenLastCalledWith(true)
@@ -1956,11 +2033,16 @@ describe('DocumentLifecycleController Open orchestration', () => {
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
     const open = deferred<OpenDocumentResult>()
     mockedOpenDocument.mockReturnValueOnce(open.promise)
 
     const openPromise = controller.openDocument()
     await flush()
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('discard')
     await flush()
 
@@ -1977,7 +2059,7 @@ describe('DocumentLifecycleController Open orchestration', () => {
       displayPath: '/tmp/old.md',
       dirty: true,
       editRevision: 1,
-      saveState: 'idle',
+      saveState: 'error',
       transitionState: 'idle',
     })
     expect(port.replaceMarkdown).not.toHaveBeenCalled()
@@ -1992,16 +2074,23 @@ describe('DocumentLifecycleController Open orchestration', () => {
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
-    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    // First call (admission autosave) fails
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'temp error',
+    })
+    // Second call (guarded save) succeeds
+    mockedSaveDocument.mockResolvedValueOnce({ kind: 'saved' })
     mockedOpenDocument.mockResolvedValue({ kind: 'canceled' })
 
     const openPromise = controller.openDocument()
     await flush()
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('save')
 
     await expect(openPromise).resolves.toEqual({ kind: 'canceled' })
     expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'unsaved edits')
-    expect(mockedSaveDocument.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(mockedSaveDocument.mock.invocationCallOrder[1]).toBeLessThan(
       mockedOpenDocument.mock.invocationCallOrder[0],
     )
     expect(controller.getState()).toMatchObject({
@@ -2010,7 +2099,6 @@ describe('DocumentLifecycleController Open orchestration', () => {
       dirty: false,
       editRevision: 1,
       saveState: 'idle',
-      transitionState: 'idle',
     })
   })
 
@@ -2497,6 +2585,10 @@ describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', ()
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
 
     const openPromise = controller.openFolderEntry('folder.md')
     await flush()
@@ -2515,7 +2607,7 @@ describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', ()
       displayPath: '/tmp/old.md',
       dirty: true,
       editRevision: 1,
-      saveState: 'idle',
+      saveState: 'error',
       transitionState: 'idle',
     })
   })
@@ -2527,6 +2619,10 @@ describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', ()
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
+    mockedSaveDocument.mockRejectedValue({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
     mockedPrepareOpenFolderEntry.mockResolvedValue(preparedResult)
     mockedCommitOpen.mockResolvedValue({
       kind: 'committed',
@@ -2536,6 +2632,7 @@ describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', ()
 
     const openPromise = controller.openFolderEntry('folder.md')
     await flush()
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('discard')
 
     await expect(openPromise).resolves.toEqual({ kind: 'completed' })
@@ -2557,7 +2654,13 @@ describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', ()
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
-    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    // First call (admission autosave) fails
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'temp error',
+    })
+    // Second call (guarded save) succeeds
+    mockedSaveDocument.mockResolvedValueOnce({ kind: 'saved' })
     mockedPrepareOpenFolderEntry.mockResolvedValue(preparedResult)
     mockedCommitOpen.mockResolvedValue({
       kind: 'committed',
@@ -2567,11 +2670,12 @@ describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', ()
 
     const openPromise = controller.openFolderEntry('folder.md')
     await flush()
+    expect(guard.requests).toHaveLength(1)
     guard.requests[0].resolve('save')
 
     await expect(openPromise).resolves.toEqual({ kind: 'completed' })
     expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'unsaved edits')
-    expect(mockedSaveDocument.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(mockedSaveDocument.mock.invocationCallOrder[1]).toBeLessThan(
       mockedPrepareOpenFolderEntry.mock.invocationCallOrder[0],
     )
     expect(controller.getState()).toMatchObject({
@@ -2980,10 +3084,11 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     })
 
     expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
+    // R6.5C: Pending autosave timer was promoted on admission and saved the file
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-1',
       displayPath: '/tmp/old.md',
-      dirty: true,
+      dirty: false,
       editRevision: 1,
       saveState: 'idle',
       transitionState: 'idle',
@@ -3008,10 +3113,11 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     expect(port.replaceMarkdown).not.toHaveBeenCalled()
     expect(mockedCommitSaveAs).not.toHaveBeenCalled()
     expect(mockedAbortSaveAs).not.toHaveBeenCalled()
+    // R6.5C: Promoted autosave saved session-1 before Save As canceled
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-1',
       displayPath: '/tmp/old.md',
-      dirty: true,
+      dirty: false,
       editRevision: 1,
       saveState: 'idle',
       transitionState: 'idle',
@@ -3030,7 +3136,6 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     })
 
     expect(mockedSaveAsDocument).toHaveBeenCalledWith('edited content')
-    expect(mockedSaveDocument).not.toHaveBeenCalled()
     expect(mockedCommitSaveAs).not.toHaveBeenCalled()
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-1',
@@ -3073,7 +3178,7 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     })
   })
 
-  it('keeps dirty and sets saveState=conflict on Save As conflict', async () => {
+  it('sets saveState=conflict on Save As conflict', async () => {
     const { controller, setMarkdown, emitUserEdit } =
       makeActiveController('old content')
     setMarkdown('local edits')
@@ -3088,7 +3193,7 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-1',
       displayPath: '/tmp/old.md',
-      dirty: true,
+      dirty: false,
       editRevision: 1,
       saveState: 'conflict',
       transitionState: 'idle',
@@ -3107,7 +3212,7 @@ describe('DocumentLifecycleController Save As orchestration', () => {
       { kind: 'busy', displayPath: 'busy.md' },
     ],
   ] as const)(
-    'returns %s without changing identity or dirty state',
+    'returns %s without changing identity',
     async (_label, result, expected) => {
       const { controller, port, setMarkdown, emitUserEdit } =
         makeActiveController('old content')
@@ -3122,7 +3227,7 @@ describe('DocumentLifecycleController Save As orchestration', () => {
       expect(controller.getState()).toMatchObject({
         sessionId: 'session-1',
         displayPath: '/tmp/old.md',
-        dirty: true,
+        dirty: false,
         editRevision: 1,
         transitionState: 'idle',
       })
@@ -3225,14 +3330,14 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-1',
       displayPath: '/tmp/old.md',
-      dirty: true,
+      dirty: false,
       editRevision: 1,
       saveState: 'idle',
       transitionState: 'idle',
     })
   })
 
-  it('keeps dirty and identity on saveAsDocument read-failed', async () => {
+  it('preserves identity on saveAsDocument read-failed', async () => {
     const { controller, setMarkdown, emitUserEdit } =
       makeActiveController('old content')
     setMarkdown('edits')
@@ -3250,14 +3355,14 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-1',
       displayPath: '/tmp/old.md',
-      dirty: true,
+      dirty: false,
       editRevision: 1,
       saveState: 'idle',
       transitionState: 'idle',
     })
   })
 
-  it('keeps dirty and sets saveState=error on saveAsDocument write-failed', async () => {
+  it('sets saveState=error on saveAsDocument write-failed', async () => {
     const { controller, setMarkdown, emitUserEdit } =
       makeActiveController('old content')
     setMarkdown('edits')
@@ -3275,7 +3380,7 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-1',
       displayPath: '/tmp/old.md',
-      dirty: true,
+      dirty: false,
       editRevision: 1,
       saveState: 'error',
       transitionState: 'idle',
@@ -3629,7 +3734,7 @@ describe('DocumentLifecycleController default workspace first-edit materializati
 
   it('save() awaits in-flight materialization and performs normal Save if materialized', async () => {
     const controller = new DocumentLifecycleController()
-    const { port, emitUserEdit } = makePort('# Doc Content\n')
+    const { port, emitUserEdit, setMarkdown } = makePort('# Doc Content\n')
     controller.bindDocumentPort(port)
 
     const mat = deferred<{
@@ -3642,6 +3747,11 @@ describe('DocumentLifecycleController default workspace first-edit materializati
     emitUserEdit()
 
     const savePromise = controller.save()
+    await flush()
+
+    // Additional edit while materialization is in flight keeps dirty true
+    setMarkdown('# Doc Content Edited\n')
+    emitUserEdit()
 
     mat.resolve({
       kind: 'materialized',
@@ -3654,7 +3764,7 @@ describe('DocumentLifecycleController default workspace first-edit materializati
     expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
     expect(mockedSaveDocument).toHaveBeenCalledWith(
       'session-mat-save',
-      '# Doc Content\n',
+      '# Doc Content Edited\n',
     )
   })
 
@@ -3740,5 +3850,636 @@ describe('DocumentLifecycleController default workspace first-edit materializati
     // Since materialization completed cleanly (dirty=false), Close proceeded to destroy directly
     await expect(closePromise).resolves.toEqual({ kind: 'destroyed' })
     expect(mockedDestroyCurrent).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('DocumentLifecycleController Autosave and Recovery Journal (R6.5C)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mockedSaveDocument.mockReset()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedClearActive.mockReset()
+    mockedClearActive.mockResolvedValue({ kind: 'cleared' })
+    mockedCheckpoint.mockReset()
+    mockedCheckpoint.mockResolvedValue({ recoveryId: 'recovery-1' })
+    mockedClear.mockReset()
+    mockedClear.mockResolvedValue(undefined)
+    mockedMaterializeUntitled.mockReset()
+    mockedMaterializeUntitled.mockResolvedValue({ kind: 'superseded' })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function makeActiveController(initialMarkdown = '') {
+    const controller = new DocumentLifecycleController()
+    const portHarness = makePort(initialMarkdown)
+    controller.bindDocumentPort(portHarness.port)
+    controller.applyCommittedFileIdentity('session-1', '/tmp/doc.md')
+    return { controller, ...portHarness }
+  }
+
+  it('triggers autosave 700ms after last user edit (trailing debounce)', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    setMarkdown('edited text')
+    emitUserEdit()
+
+    // At 699ms: not fired yet
+    await vi.advanceTimersByTimeAsync(699)
+    expect(mockedCheckpoint).not.toHaveBeenCalled()
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    // At 700ms: fires persistence cycle
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mockedCheckpoint).toHaveBeenCalledTimes(1)
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 1, 'edited text')
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'edited text')
+    expect(mockedClear).toHaveBeenCalledWith('recovery-1')
+    expect(controller.getState()).toMatchObject({
+      dirty: false,
+      saveState: 'idle',
+      editRevision: 1,
+    })
+  })
+
+  it('consecutive edits reset debounce timer', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    setMarkdown('first edit')
+    emitUserEdit()
+
+    await vi.advanceTimersByTimeAsync(400)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    setMarkdown('second edit')
+    emitUserEdit()
+
+    await vi.advanceTimersByTimeAsync(400)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(300)
+    expect(mockedCheckpoint).toHaveBeenCalledTimes(1)
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 2, 'second edit')
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'second edit')
+  })
+
+  it('fires at 5000ms max-wait deadline even with continuous edits', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+
+    // Continuous edits every 400ms (would reset a 700ms trailing timer indefinitely)
+    for (let t = 0; t < 4800; t += 400) {
+      setMarkdown(`edit at ${t}`)
+      emitUserEdit()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(mockedSaveDocument).not.toHaveBeenCalled()
+    }
+
+    // At 4800ms, one more edit:
+    setMarkdown('edit at 4800')
+    emitUserEdit()
+
+    // Advance 200ms to hit exactly 5000ms from the first pending edit:
+    await vi.advanceTimersByTimeAsync(200)
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'edit at 4800')
+    expect(controller.getState().dirty).toBe(false)
+  })
+
+  it('defers autosave when port.isComposing() is true', async () => {
+    const { controller, setMarkdown, emitUserEdit, setComposing } =
+      makeActiveController('initial')
+    setComposing(true)
+    setMarkdown('composing text')
+    emitUserEdit()
+
+    // Trailing debounce timer fires at 700ms
+    await vi.advanceTimersByTimeAsync(700)
+    // Composing is active: autosave deferred, no checkpoint or source save
+    expect(mockedCheckpoint).not.toHaveBeenCalled()
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+    expect(controller.getState().dirty).toBe(true)
+
+    // Composition ends (user commits IME)
+    setComposing(false)
+    setMarkdown('committed text')
+    emitUserEdit()
+
+    // Re-armed timer fires after 700ms
+    await vi.advanceTimersByTimeAsync(700)
+    expect(mockedCheckpoint).toHaveBeenCalledTimes(1)
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 2, 'committed text')
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'committed text')
+    expect(controller.getState().dirty).toBe(false)
+  })
+
+  it('suspends max-wait window during active composition', async () => {
+    const { controller, setMarkdown, emitUserEdit, setComposing } =
+      makeActiveController('initial')
+
+    // Continuous edits before 700ms trailing debounce
+    for (let t = 0; t < 2400; t += 400) {
+      setMarkdown(`edit at ${t}`)
+      emitUserEdit()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(mockedSaveDocument).not.toHaveBeenCalled()
+    }
+
+    // User starts composing at 2400ms
+    setComposing(true)
+    setMarkdown('composing')
+    emitUserEdit()
+
+    // Timer fires at 3100ms (700ms after composition edit), detects composing, suspends
+    await vi.advanceTimersByTimeAsync(700)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    // 10 seconds pass in composition (past the original 5000ms max-wait deadline)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    // User finishes composition at 13100ms
+    setComposing(false)
+    setMarkdown('composition finished')
+    emitUserEdit() // recovers from suspension: extends firstPendingEditTime by ~10000ms
+
+    // Autosave trailing timer fires at 700ms after composition finished
+    await vi.advanceTimersByTimeAsync(700)
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'composition finished')
+    expect(controller.getState().dirty).toBe(false)
+  })
+
+  it('captures Markdown at task execution start, not at schedule or enqueue time', async () => {
+    const { setMarkdown, emitUserEdit } = makeActiveController('initial')
+    setMarkdown('v1')
+    emitUserEdit()
+
+    await vi.advanceTimersByTimeAsync(500)
+    // Document content changes before timer fires
+    setMarkdown('v2')
+
+    await vi.advanceTimersByTimeAsync(200)
+    // Captured snapshot must be v2
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 1, 'v2')
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'v2')
+  })
+
+  it('persists and reuses opaque recoveryId across successive checkpoints', async () => {
+    const { setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'lineage-abc' })
+
+    setMarkdown('edit 1')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 1, 'edit 1')
+
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'lineage-abc' })
+    setMarkdown('edit 2')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedCheckpoint).toHaveBeenCalledWith('lineage-abc', 2, 'edit 2')
+  })
+
+  it('keeps recoveryId in memory even after successful best-effort clear', async () => {
+    const { setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'lineage-xyz' })
+
+    setMarkdown('edit 1')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedClear).toHaveBeenCalledWith('lineage-xyz')
+
+    // Next edit in same session still reuses lineage-xyz
+    setMarkdown('edit 2')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedCheckpoint).toHaveBeenCalledWith('lineage-xyz', 2, 'edit 2')
+  })
+
+  it('resets recoveryId to null on New document identity', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'lineage-1' })
+
+    setMarkdown('edit 1')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 1, 'edit 1')
+
+    // Create New document
+    await controller.newDocument()
+
+    // New document edits should start with recoveryId null
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'lineage-2' })
+    setMarkdown('new doc edit')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 1, 'new doc edit')
+  })
+
+  it('resets recoveryId to null on Open document identity', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'lineage-1' })
+
+    setMarkdown('edit 1')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    mockedOpenDocument.mockResolvedValue({
+      kind: 'prepared',
+      opId: 'op-1',
+      markdown: '# opened',
+    })
+    mockedCommitOpen.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-opened',
+      displayPath: 'opened.md',
+    })
+
+    await controller.openDocument()
+
+    // Opened document edits should start with recoveryId null
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'lineage-open-2' })
+    setMarkdown('open doc edit')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 1, 'open doc edit')
+  })
+
+  it('checkpoint recovery-error triggers fail-closed recovery and halts save', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('initial')
+    mockedCheckpoint.mockRejectedValueOnce({
+      kind: 'recovery-error',
+      message: 'journal corrupted',
+    })
+
+    setMarkdown('dirty edit')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('checkpoint I/O error on Untitled keeps dirty and sets saveState=error', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, setMarkdown, emitUserEdit } = makePort('# Untitled')
+    controller.bindDocumentPort(port)
+    mockedCheckpoint.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'journal disk error',
+    })
+
+    setMarkdown('untitled edit')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: null,
+      dirty: true,
+      saveState: 'error',
+      transitionState: 'idle',
+    })
+  })
+
+  it('checkpoint I/O error on active session still attempts source save', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedCheckpoint.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'journal failed',
+    })
+    mockedSaveDocument.mockResolvedValueOnce({ kind: 'saved' })
+
+    setMarkdown('active edit')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'active edit')
+    expect(controller.getState()).toMatchObject({
+      dirty: false,
+      saveState: 'idle',
+    })
+  })
+
+  it('edits during source save I/O keep dirty true and skip journal clear', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    const saveDeferred = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(saveDeferred.promise)
+
+    setMarkdown('rev1')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'rev1')
+    expect(controller.getState().saveState).toBe('saving')
+
+    // User edits while source save I/O is in flight:
+    setMarkdown('rev2')
+    emitUserEdit()
+    expect(controller.getState().editRevision).toBe(2)
+
+    // Source save for rev1 finishes:
+    saveDeferred.resolve({ kind: 'saved' })
+    await flush()
+
+    // Document must remain dirty for rev2, and journal must NOT be cleared
+    expect(controller.getState()).toMatchObject({
+      dirty: true,
+      saveState: 'idle',
+      editRevision: 2,
+    })
+    expect(mockedClear).not.toHaveBeenCalled()
+  })
+
+  it('source save conflict sets saveState=conflict, keeps dirty, skips clear', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedSaveDocument.mockResolvedValueOnce({ kind: 'conflict' })
+
+    setMarkdown('conflict edit')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(controller.getState()).toMatchObject({
+      dirty: true,
+      saveState: 'conflict',
+    })
+    expect(mockedClear).not.toHaveBeenCalled()
+  })
+
+  it('source save write-failed sets saveState=error, keeps dirty, skips clear', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+
+    setMarkdown('failing edit')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(controller.getState()).toMatchObject({
+      dirty: true,
+      saveState: 'error',
+    })
+    expect(mockedClear).not.toHaveBeenCalled()
+  })
+
+  it('clear journal recovery-error enters fail-closed recovery', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('initial')
+    mockedClear.mockRejectedValueOnce({
+      kind: 'recovery-error',
+      message: 'journal lock poisoned',
+    })
+
+    setMarkdown('clean edit')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+    await flush()
+
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('clear journal ordinary I/O error is ignored and does not affect dirty state', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedClear.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'could not remove temp file',
+    })
+
+    setMarkdown('clean edit')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+    await flush()
+
+    expect(controller.getState()).toMatchObject({
+      dirty: false,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('explicit Save (Cmd+S) immediately flushes persistence and cancels pending autosave', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    setMarkdown('cmd-s edit')
+    emitUserEdit()
+
+    // Explicit save immediately without waiting for debounce:
+    const savePromise = controller.save()
+    const outcome = await savePromise
+
+    expect(outcome).toEqual({ kind: 'saved' })
+    expect(mockedCheckpoint).toHaveBeenCalledTimes(1)
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 1, 'cmd-s edit')
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'cmd-s edit')
+    expect(controller.getState().dirty).toBe(false)
+
+    // Advancing timers past 700ms must NOT trigger a second save
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('explicit Save on dirty Untitled checkpoints journal and returns needs-save-as', async () => {
+    const controller = new DocumentLifecycleController()
+    const { port, setMarkdown, emitUserEdit } = makePort('# Untitled')
+    controller.bindDocumentPort(port)
+
+    setMarkdown('# Untitled Edited')
+    emitUserEdit()
+
+    const outcome = await controller.save()
+    expect(outcome).toEqual({ kind: 'needs-save-as' })
+    expect(mockedCheckpoint).toHaveBeenCalledTimes(1)
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 1, '# Untitled Edited')
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+  })
+
+  it('identity admission: New promotes pending autosave timer and flushes save', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+
+    const newPromise = controller.newDocument()
+    await flush()
+
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 1, 'unsaved edits')
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'unsaved edits')
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
+  })
+
+  it('identity admission: canceled identity operation re-arms autosave if document remains dirty', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    setMarkdown('unsaved edits')
+    emitUserEdit()
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+
+    // First save during admission fails so document stays dirty
+    mockedSaveDocument.mockRejectedValueOnce({
+      kind: 'write-failed',
+      message: 'disk full',
+    })
+
+    const newPromise = controller.newDocument()
+    await flush()
+    expect(guard.requests).toHaveLength(1)
+    guard.requests[0].resolve('cancel')
+    await newPromise
+
+    // Document is still dirty
+    expect(controller.getState().dirty).toBe(true)
+
+    // Re-armed autosave timer should fire after 700ms
+    mockedSaveDocument.mockResolvedValueOnce({ kind: 'saved' })
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(2)
+    expect(controller.getState().dirty).toBe(false)
+  })
+
+  it('serializes R1 journal clear before R2 checkpoint on the write lane (preventing deletion race)', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'rec-r1' })
+    const clearDeferred = deferred<void>()
+    mockedClear.mockReturnValueOnce(clearDeferred.promise)
+
+    // R1 edit and autosave trigger
+    setMarkdown('R1 text')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    // R1 source save succeeds, but R1 clear is deferred in flight on the write lane
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'R1 text')
+    expect(mockedClear).toHaveBeenCalledWith('rec-r1')
+
+    // User makes R2 edit and 700ms timer fires
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'rec-r1' })
+    mockedSaveDocument.mockResolvedValueOnce({ kind: 'conflict' })
+    setMarkdown('R2 text')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    // R2 persistence task must NOT start checkpoint yet because R1 clear has not finished
+    expect(mockedCheckpoint).toHaveBeenCalledTimes(1) // Only R1 checkpoint
+
+    // Resolve R1 clear
+    clearDeferred.resolve()
+    await flush()
+
+    // Now R2 persistence task runs on the write lane and checkpoints
+    expect(mockedCheckpoint).toHaveBeenCalledTimes(2)
+    expect(mockedCheckpoint).toHaveBeenLastCalledWith('rec-r1', 2, 'R2 text')
+
+    // Since R2 source save conflicted, document stays dirty and R2 journal is not cleared
+    expect(controller.getState()).toMatchObject({
+      dirty: true,
+      saveState: 'conflict',
+    })
+    // mockedClear was called only once (for R1), not called for R2
+    expect(mockedClear).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed on unknown checkpoint rejection without continuing to source save', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedCheckpoint.mockRejectedValueOnce(new Error('Unknown checkpoint failure'))
+
+    setMarkdown('edit text')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('fails closed on unknown clear rejection', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedClear.mockRejectedValueOnce(new Error('Unknown clear failure'))
+
+    setMarkdown('clean edit')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+    await flush()
+
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('composition-end without an additional user edit re-arms autosave after 700ms', async () => {
+    const { controller, setMarkdown, emitUserEdit, setComposing, emitCompositionEnd } =
+      makeActiveController('initial')
+
+    // User starts composing
+    setComposing(true)
+    setMarkdown('composing text')
+    emitUserEdit()
+
+    // Timer fires at 700ms, detects composing, suspends
+    await vi.advanceTimersByTimeAsync(700)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    // Composition ends via compositionend without any new user edit / doc-change transaction
+    setComposing(false)
+    emitCompositionEnd()
+
+    // No save immediately
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    // 700ms trailing debounce after composition end fires persistence
+    await vi.advanceTimersByTimeAsync(700)
+    expect(mockedCheckpoint).toHaveBeenCalledTimes(1)
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 1, 'composing text')
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'composing text')
+    expect(controller.getState().dirty).toBe(false)
+  })
+
+  it('promotes composition-suspended pending autosave into write lane on New admission', async () => {
+    const { controller, setMarkdown, emitUserEdit, setComposing } =
+      makeActiveController('initial')
+
+    // User starts composing
+    setComposing(true)
+    setMarkdown('composing before new')
+    emitUserEdit()
+
+    // Timer fires at 700ms, suspends autosave (timer=null, composingSuspendedAt!=null)
+    await vi.advanceTimersByTimeAsync(700)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    // Immediately trigger New (which makes editor readonly and drains write lane)
+    setComposing(false)
+    const newPromise = controller.newDocument()
+    await flush()
+
+    // Persistence must have been promoted and executed before New completes
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'composing before new')
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
   })
 })

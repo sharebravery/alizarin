@@ -48,6 +48,19 @@ export interface DocumentPort {
    * queries the contenteditable DOM or reaches into ProseMirror internals.
    */
   focus(): EditorResult
+  /**
+   * Whether the editor is currently in an IME composition.
+   * Lifecycle code uses this to defer autosave during active composition
+   * (R6_5C_AUTOSAVE.md §4). The adapter queries the editor engine's native
+   * composition state; lifecycle code never inspects DOM events directly.
+   */
+  isComposing(): boolean
+  /**
+   * Subscribe to IME composition end notifications.
+   * Lifecycle code uses this to resume/re-arm deferred autosave windows after
+   * composition finishes without faking a user edit (R6_5C_AUTOSAVE.md §4).
+   */
+  onCompositionEnd(listener: () => void): Unsubscribe
   /** `'wysiwyg'` in R3.5B. `'source'` arrives with the R7 CodeMirror adapter. */
   getMode(): 'wysiwyg' | 'source'
   /**
