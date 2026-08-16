@@ -25,44 +25,61 @@ export const STARTUP_VIEWPORT = {
   height: 700,
 } as const
 
-export async function readViewport(
-  label = 'main',
-): Promise<{ width: number; height: number }> {
+export async function readViewport(): Promise<{ width: number; height: number }> {
   return browser.tauri.execute(
     (_tauri: unknown) => ({ width: window.innerWidth, height: window.innerHeight }),
-    withExecuteOptions({ windowLabel: label }),
+    withExecuteOptions({ windowLabel: 'main' }),
   )
 }
 
 /**
- * Set a window to the requested logical/CSS viewport and verify it was
- * reached. This is the ONLY place that may adapt to driver/WebView quirks.
+ * Set the CURRENT WebDriver window to the requested logical/CSS viewport and
+ * verify it was reached. There is no label parameter: this helper only adjusts
+ * the window the WebDriver session is currently on; callers switch windows
+ * explicitly when needed.
  *
- * macOS embedded WebDriver compatibility implementation detail: the driver
- * applies `setWindowSize` in physical pixels, so the request is scaled by
- * `devicePixelRatio` to obtain the target CSS viewport. This is NOT Alizarin
- * viewport semantics; do not assume Windows/WebView2 needs the same DPR
- * conversion.
+ * Standard semantics first: `setWindowSize` uses logical/CSS px per the
+ * WebDriver spec, then the CSS viewport is verified through
+ * `window.innerWidth`/`innerHeight`. Only when the target is NOT reached on a
+ * macOS host - the confirmed broken embedded-WebDriver path where Set Window
+ * Rect is interpreted in physical pixels - does a driver-compatibility
+ * fallback scale the request by `devicePixelRatio` and verify again.
+ * Windows/WebView2 must never multiply by DPR.
  */
 export async function setLogicalViewport(
   width: number,
   height: number,
-  label = 'main',
 ): Promise<void> {
-  const dpr = await browser.tauri.execute(
-    (_tauri: unknown) => window.devicePixelRatio,
-    withExecuteOptions({ windowLabel: label }),
-  )
-  await browser.setWindowSize(width * dpr, height * dpr)
+  // 1) Standard WebDriver semantics: logical/CSS px.
+  await browser.setWindowSize(width, height)
+  const reached = await viewportMatches(width, height)
+
+  // 2) macOS embedded WebDriver compatibility fallback (confirmed broken path):
+  //    the driver applies the rect in physical pixels, so scale by DPR. This
+  //    is a platform/driver compatibility detail, NOT Alizarin semantics.
+  if (!reached && process.platform === 'darwin') {
+    const dpr = await browser.tauri.execute(
+      (_tauri: unknown) => window.devicePixelRatio,
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    await browser.setWindowSize(Math.round(width * dpr), Math.round(height * dpr))
+  }
+
+  // 3) Verify the final CSS viewport; fail loudly if it cannot be reached.
   await browser.waitUntil(
-    async () => {
-      const viewport = await readViewport(label)
-      return viewport.width === width && viewport.height === height
-    },
+    () => viewportMatches(width, height),
     {
       timeout: 10000,
       timeoutMsg: `window must reach ${width}x${height} logical/CSS px`,
     },
   )
   await browser.pause(200)
+}
+
+async function viewportMatches(
+  width: number,
+  height: number,
+): Promise<boolean> {
+  const viewport = await readViewport()
+  return viewport.width === width && viewport.height === height
 }

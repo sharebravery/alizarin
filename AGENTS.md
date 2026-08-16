@@ -87,19 +87,10 @@ Run Rust tests when Rust/file/platform code is changed.
 Visible UI work requires real Tauri visual/interaction verification. Accessibility AI/WebDriver may assist acceptance but must not define production behavior.
 
 Before marking an acceptance item "manual", probe host capabilities first: real-input
-verification is possible on a desktop host (macOS: Accessibility/AX via AppleScript +
-CGEvent; Windows: UIAutomation). A tool limitation (e.g. WKWebView ignores WebDriver
-keys) is not an acceptance boundary.
-
-## Launching the desktop app for real-app checks
-
-- Never `open -n <bare executable>`: LaunchServices routes non-bundle executables to the
-  default terminal (Ghostty), spawning a blank terminal window per call. `open` is only
-  safe on a `.app` bundle.
-- Fast iteration: `pnpm tauri dev`.
-- Detached real-input acceptance: build the debug bundle (`pnpm tauri build --debug`) and
-  `open src-tauri/target/debug/bundle/macos/Alizarin.app`; bare-binary `nohup` launches
-  get reaped by the host and are unreliable.
+verification is possible on a desktop host with system-level input and accessibility
+tooling. A tool limitation (e.g. WKWebView ignores WebDriver keys) is not an acceptance
+boundary. Host-specific commands and local acceptance techniques live in test
+documentation, not here.
 
 ## PR handoff
 
