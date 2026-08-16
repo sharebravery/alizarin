@@ -74,6 +74,7 @@ vi.mock('@/platform', () => ({
       saveAsDocument: vi.fn(),
       commitSaveAs: vi.fn(),
       abortSaveAs: vi.fn(),
+      materializeUntitled: vi.fn(),
     },
     folders: {
       openFolder: vi.fn(),

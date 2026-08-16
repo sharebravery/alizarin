@@ -29,6 +29,7 @@ import {
   saveAsDocument,
   commitSaveAs,
   abortSaveAs,
+  materializeUntitled,
   openFolder,
   listFolderChildren,
   snapshot,
@@ -640,6 +641,69 @@ describe('platform.documents Save As boundary (R4D2)', () => {
     expect(saveAsDocument.length).toBe(1)
     expect(commitSaveAs.length).toBe(1)
     expect(abortSaveAs.length).toBe(1)
+  })
+})
+
+describe('platform.documents materializeUntitled boundary (R6.5B1)', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset()
+    mockedInvoke.mockImplementation(() =>
+      Promise.resolve({
+        kind: 'materialized',
+        sessionId: '55555555-5555-4555-8555-555555555555',
+        displayPath: 'Untitled.md',
+      }),
+    )
+  })
+
+  it('exposes a typed materializeUntitled entry on platform.documents', () => {
+    expect(typeof platform.documents.materializeUntitled).toBe('function')
+    expect(platform.documents.materializeUntitled).toBe(materializeUntitled)
+  })
+
+  it('materializeUntitled invokes materialize_untitled with exactly markdown', async () => {
+    const result = await platform.documents.materializeUntitled('# Untitled Text\n')
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('materialize_untitled')
+    expect(Object.keys(args).sort()).toEqual(['markdown'])
+    expect(args.markdown).toBe('# Untitled Text\n')
+    expect(result).toEqual({
+      kind: 'materialized',
+      sessionId: '55555555-5555-4555-8555-555555555555',
+      displayPath: 'Untitled.md',
+    })
+    expect(materializeUntitled.length).toBe(1)
+  })
+
+  it('materializeUntitled resolves with superseded', async () => {
+    mockedInvoke.mockResolvedValueOnce({ kind: 'superseded' })
+    const result = await platform.documents.materializeUntitled('# Stale Text\n')
+    expect(result).toEqual({ kind: 'superseded' })
+  })
+
+  it('materializeUntitled rejects read-failed / write-failed / recovery-error', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'read boom' })
+    await expect(platform.documents.materializeUntitled('# text')).rejects.toEqual({
+      kind: 'read-failed',
+      message: 'read boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'write-failed', message: 'write boom' })
+    await expect(platform.documents.materializeUntitled('# text')).rejects.toEqual({
+      kind: 'write-failed',
+      message: 'write boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'lock boom' })
+    await expect(platform.documents.materializeUntitled('# text')).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'lock boom',
+    })
   })
 })
 

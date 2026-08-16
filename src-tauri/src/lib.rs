@@ -46,6 +46,7 @@ pub mod documents;
 mod error;
 mod folder;
 pub mod files;
+mod materialize;
 mod new;
 mod open;
 mod save;
@@ -57,7 +58,7 @@ use tauri::Manager;
 
 use commands::{
     abort_open, abort_save_as, clear_active, commit_open, commit_save_as, folder_snapshot,
-    identity, list_folder_children, new_window, open_document, open_folder,
+    identity, list_folder_children, materialize_untitled, new_window, open_document, open_folder,
     prepare_open_folder_entry, save_as_document, save_document,
 };
 #[cfg(feature = "e2e")]
@@ -124,6 +125,7 @@ pub fn run() {
             new_window,
             identity,
             save_document,
+            materialize_untitled,
             open_document,
             commit_open,
             abort_open,
@@ -148,6 +150,7 @@ pub fn run() {
             new_window,
             identity,
             save_document,
+            materialize_untitled,
             open_document,
             commit_open,
             abort_open,

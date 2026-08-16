@@ -29,6 +29,7 @@ export const config = {
     './test/e2e/files-sidebar.spec.ts',
     './test/e2e/outline.spec.ts',
     './test/e2e/r6d-integration.spec.ts',
+    './test/e2e/r6-5b1-materialize.spec.ts',
     // recovery-acceptance irreversibly poisons the Documents lock and
     // destroys the main window, so it must run after every spec that needs a
     // healthy main window.
