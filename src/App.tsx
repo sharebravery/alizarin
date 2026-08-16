@@ -4,7 +4,6 @@ import { useUiStore } from '@/stores/ui-store'
 import { Titlebar } from '@/components/Titlebar'
 import { Sidebar } from '@/components/Sidebar'
 import { EditorPane } from '@/components/EditorPane'
-import { DirtyGuardDialog } from '@/components/DirtyGuardDialog'
 import { LifecycleErrorDialog } from '@/components/LifecycleErrorDialog'
 import { RecoveryErrorBanner } from '@/components/RecoveryErrorBanner'
 import { RecoveryNoticeBanner } from '@/components/RecoveryNoticeBanner'
@@ -14,7 +13,6 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import type { FolderOpenSeam } from '@/components/FilesSidebar'
 import { platform, type RecoveryCandidate } from '@/platform'
 import type {
-  DirtyGuardChoice,
   DocumentLifecycleState,
   FolderEntryOpenOutcome,
   LifecycleErrorChoice,
@@ -32,10 +30,8 @@ import { DocumentLifecycleController } from '@/lifecycle/document-lifecycle-cont
  * stays minimal: titlebar (sidebar toggle + New Window), the Files/Outline
  * sidebar, and the editor surface. Each window owns one
  * `DocumentLifecycleController`; R4E1 wires dirty/revision observation to the
- * editor port, and R4E4B mounts the Dirty Guard dialog and routes its
- * Save / Discard / Cancel choices back to the controller's presentation seam.
- * R4E4C mounts the compact conflict / read-write error dialog through the
- * same seam and renders the persistent recovery-error banner from lifecycle
+ * editor port. R4E4C mounts the compact conflict / read-write error dialog through the
+ * presentation seam and renders the persistent recovery-error banner from lifecycle
  * state. All dialogs stay pure presentation surfaces - the controller decides
  * what each choice does while it owns the identity lane.
  * R4E4D wires the native close request (always prevented by the typed
@@ -100,15 +96,13 @@ function App() {
   // straight down to the Outline tab. Zustand keeps owning shared shell UI
   // state only (sidebarOpen / sidebarView).
   const [outlinePort, setOutlinePort] = useState<OutlinePort | null>(null)
-  const dirtyGuardResolverRef = useRef<((choice: DirtyGuardChoice) => void) | null>(null)
-  const [dirtyGuard, setDirtyGuard] = useState<{ displayPath: string | null } | null>(null)
   const lifecycleErrorResolverRef = useRef<((choice: LifecycleErrorChoice) => void) | null>(null)
   const [lifecycleError, setLifecycleError] = useState<LifecycleErrorSurface | null>(null)
   const [lifecycleState, setLifecycleState] = useState<DocumentLifecycleState | null>(null)
   const [recoveryCandidates, setRecoveryCandidates] = useState<RecoveryCandidate[]>([])
   const [recoveryDialogOpen, setRecoveryDialogOpen] = useState(false)
   const blockingDialogOpen =
-    dirtyGuard !== null || lifecycleError !== null || recoveryDialogOpen
+    lifecycleError !== null || recoveryDialogOpen
   // Read live at keydown time so the single registered listener always sees
   // the current blocking-dialog state without re-subscribing on every toggle.
   const blockingDialogOpenRef = useRef(blockingDialogOpen)
@@ -134,15 +128,6 @@ function App() {
     }
     return controller.onRecoveryCleared(refreshRecoveryCandidates)
   }, [refreshRecoveryCandidates])
-
-  useEffect(() => {
-    controllerRef.current?.bindDirtyGuardPresenter((displayPath) => {
-      return new Promise<DirtyGuardChoice>((resolve) => {
-        dirtyGuardResolverRef.current = resolve
-        setDirtyGuard({ displayPath })
-      })
-    })
-  }, [])
 
   useEffect(() => {
     const controller = controllerRef.current
@@ -391,12 +376,6 @@ function App() {
     setOutlinePort(port)
   }, [])
 
-  const resolveDirtyGuard = useCallback((choice: DirtyGuardChoice) => {
-    dirtyGuardResolverRef.current?.(choice)
-    dirtyGuardResolverRef.current = null
-    setDirtyGuard(null)
-  }, [])
-
   const resolveLifecycleError = useCallback((choice: LifecycleErrorChoice) => {
     lifecycleErrorResolverRef.current?.(choice)
     lifecycleErrorResolverRef.current = null
@@ -455,13 +434,6 @@ function App() {
             />
           </div>
         </div>
-        <DirtyGuardDialog
-          open={dirtyGuard !== null}
-          displayPath={dirtyGuard?.displayPath ?? null}
-          onSave={() => resolveDirtyGuard('save')}
-          onDiscard={() => resolveDirtyGuard('discard')}
-          onCancel={() => resolveDirtyGuard('cancel')}
-        />
         <LifecycleErrorDialog
           open={lifecycleError !== null}
           surface={lifecycleError}
