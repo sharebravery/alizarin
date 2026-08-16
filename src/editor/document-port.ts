@@ -38,6 +38,7 @@ const userEditKey = new PluginKey('alizarin-user-edit')
 export class MilkdownDocumentPort implements DocumentPort {
   private editor: Editor | null = null
   private readonly listeners = new Set<() => void>()
+  private readonly compositionEndListeners = new Set<() => void>()
   /** True only while a programmatic `replaceMarkdown()` dispatch is in flight. */
   private suppressing = false
   /** Current editability, kept in sync with `setEditable()` and read by the
@@ -57,8 +58,8 @@ export class MilkdownDocumentPort implements DocumentPort {
 
   /**
    * The first-party ProseMirror observer that turns real document changes into
-   * `onUserEdit()` signals. Added through the centralized `createEditor` path
-   * before `editor.create()`.
+   * `onUserEdit()` signals and intercepts `compositionend` for autosave recovery.
+   * Added through the centralized `createEditor` path before `editor.create()`.
    */
   userEditPlugin(): MilkdownPlugin {
     const port = this
@@ -66,6 +67,15 @@ export class MilkdownDocumentPort implements DocumentPort {
       () =>
         new Plugin({
           key: userEditKey,
+          props: {
+            handleDOMEvents: {
+              compositionend(_view, _event) {
+                if (port.destroyed) return false
+                port.fireCompositionEnd()
+                return false
+              },
+            },
+          },
           view: () => ({
             update(view, prevState) {
               if (port.destroyed) return
@@ -84,6 +94,17 @@ export class MilkdownDocumentPort implements DocumentPort {
    * cannot break the editor's change pipeline. */
   private fireUserEdit(): void {
     for (const listener of this.listeners) {
+      try {
+        listener()
+      } catch {
+        /* a subscriber fault must not halt other subscribers */
+      }
+    }
+  }
+
+  /** Notify composition end subscribers. */
+  private fireCompositionEnd(): void {
+    for (const listener of this.compositionEndListeners) {
       try {
         listener()
       } catch {
@@ -200,6 +221,13 @@ export class MilkdownDocumentPort implements DocumentPort {
     }
   }
 
+  onCompositionEnd(listener: () => void): Unsubscribe {
+    this.compositionEndListeners.add(listener)
+    return () => {
+      this.compositionEndListeners.delete(listener)
+    }
+  }
+
   /**
    * Mark the adapter destroyed and drop subscribers. Invoked from a Milkdown
    * plugin cleanup wired in {@link createEditor}, which runs only when the
@@ -212,6 +240,7 @@ export class MilkdownDocumentPort implements DocumentPort {
     if (this.destroyed) return
     this.destroyed = true
     this.listeners.clear()
+    this.compositionEndListeners.clear()
     this.editor = null
   }
 }

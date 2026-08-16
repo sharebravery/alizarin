@@ -55,6 +55,12 @@ export interface DocumentPort {
    * composition state; lifecycle code never inspects DOM events directly.
    */
   isComposing(): boolean
+  /**
+   * Subscribe to IME composition end notifications.
+   * Lifecycle code uses this to resume/re-arm deferred autosave windows after
+   * composition finishes without faking a user edit (R6_5C_AUTOSAVE.md §4).
+   */
+  onCompositionEnd(listener: () => void): Unsubscribe
   /** `'wysiwyg'` in R3.5B. `'source'` arrives with the R7 CodeMirror adapter. */
   getMode(): 'wysiwyg' | 'source'
   /**

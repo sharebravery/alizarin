@@ -446,3 +446,62 @@ describe('R5B frontmatter read-only block', () => {
     expect(md(handle.port)).toContain('Body text. edited')
   })
 })
+
+describe('DocumentPort composition seam (R6.5C)', () => {
+  let handle: EditorHandle & { port: DocumentPort }
+  let view: import('@milkdown/kit/prose/view').EditorView
+
+  beforeEach(async () => {
+    handle = await boot('Initial text\n')
+    view = viewOf(handle)
+  })
+
+  afterEach(async () => {
+    await handle.editor.destroy()
+    document.body.innerHTML = ''
+  })
+
+  it('isComposing() queries live ProseMirror view composing state', () => {
+    expect(handle.port.isComposing()).toBe(false)
+
+    // Simulate active IME composition on the real ProseMirror view
+    const spy = vi.spyOn(view, 'composing', 'get').mockReturnValue(true)
+    expect(handle.port.isComposing()).toBe(true)
+
+    spy.mockReturnValue(false)
+    expect(handle.port.isComposing()).toBe(false)
+    spy.mockRestore()
+  })
+
+  it('onCompositionEnd fires when ProseMirror view receives compositionend', () => {
+    const listener = vi.fn()
+    const unsubscribe = handle.port.onCompositionEnd(listener)
+
+    // Dispatch a real compositionend event to the ProseMirror contenteditable DOM
+    const event = new CompositionEvent('compositionend', {
+      bubbles: true,
+      cancelable: true,
+      data: 'test',
+    })
+    view.dom.dispatchEvent(event)
+
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    // Unsubscribe stops notifications
+    unsubscribe()
+    view.dom.dispatchEvent(event)
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it('destroyed port returns isComposing=false and clears composition subscribers', async () => {
+    const listener = vi.fn()
+    handle.port.onCompositionEnd(listener)
+
+    await handle.editor.destroy()
+    expect(handle.port.isComposing()).toBe(false)
+
+    const event = new CompositionEvent('compositionend', { bubbles: true })
+    view.dom.dispatchEvent(event)
+    expect(listener).not.toHaveBeenCalled()
+  })
+})

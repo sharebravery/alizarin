@@ -254,6 +254,7 @@ export class DocumentLifecycleController {
   private readonly listeners = new Set<DocumentLifecycleListener>()
   private port: DocumentPort | null = null
   private unsubscribeUserEdit: Unsubscribe | null = null
+  private unsubscribeCompositionEnd: Unsubscribe | null = null
   private dirtyGuardPresenter: DirtyGuardPresenter | null = null
   private lifecycleErrorPresenter: LifecycleErrorPresenter | null = null
   private writeTail: Promise<void> = Promise.resolve()
@@ -449,14 +450,15 @@ export class DocumentLifecycleController {
    * - destroy failure → fail-closed recovery-error, never a fake "closed".
    */
   closeWindow(): Promise<CloseWindowOutcome> {
+    if (this.recoveryError) {
+      return this.destroyCurrentWindow()
+    }
     return this.enqueueIdentity(() => this.runCloseIdentity())
   }
 
   /**
-   * Bind this controller to the current window's `DocumentPort`.
+   * Bind the document port adapter.
    *
-   * Registration only observes real user edits. It does not focus the editor,
-   * read or replace Markdown, change editability, or mutate document identity.
    * A rebind replaces the previous user-edit subscription before installing the
    * new one, so StrictMode remounts and editor replacements cannot leave a
    * stale listener mutating this window's lifecycle state.
@@ -464,9 +466,14 @@ export class DocumentLifecycleController {
   bindDocumentPort(port: DocumentPort): void {
     this.unsubscribeUserEdit?.()
     this.unsubscribeUserEdit = null
+    this.unsubscribeCompositionEnd?.()
+    this.unsubscribeCompositionEnd = null
     this.port = port
     this.unsubscribeUserEdit = port.onUserEdit(() => {
       this.handleUserEdit()
+    })
+    this.unsubscribeCompositionEnd = port.onCompositionEnd(() => {
+      this.handleCompositionEnd()
     })
   }
 
@@ -482,9 +489,6 @@ export class DocumentLifecycleController {
       return { kind: 'recovery-error' }
     }
 
-    // R6.5C: Cancel pending debounce timer so it does not fire a second task later.
-    this.cancelAutosaveTimer()
-
     // B1: Wait for in-flight materialization.
     if (this.state.sessionId === null && this.materializationPromise !== null) {
       await this.materializationPromise
@@ -496,6 +500,10 @@ export class DocumentLifecycleController {
     if (this.identityActive) {
       return { kind: 'busy' }
     }
+
+    // R6.5C: Cancel pending debounce timer so it does not fire a second task later.
+    // Done after materialization await + identityActive check, right before enqueueing.
+    this.cancelAutosaveTimer()
 
     // Enqueue the same persistence cycle used by autosave.
     return this.enqueueWrite(() => this.runPersistenceCycle())
@@ -1434,6 +1442,20 @@ export class DocumentLifecycleController {
   }
 
   /**
+   * Notification from DocumentPort that IME composition has ended.
+   * Re-arms trailing debounce if autosave was deferred/suspended,
+   * without faking a user edit or incrementing editRevision.
+   */
+  private handleCompositionEnd(): void {
+    if (this.recoveryError || !this.state.dirty) {
+      return
+    }
+    if (this.composingSuspendedAt !== null || this.autosaveTimerId !== null) {
+      this.armAutosave()
+    }
+  }
+
+  /**
    * Autosave timer callback. Checks composition state and enqueues
    * the persistence task. Never reads Markdown or calls Rust.
    */
@@ -1446,7 +1468,7 @@ export class DocumentLifecycleController {
     if (this.port && !this.identityActive) {
       try {
         if (this.port.isComposing()) {
-          // Suspend max-wait; the next handleUserEdit() re-arms.
+          // Suspend max-wait; handleCompositionEnd() or handleUserEdit() re-arms.
           this.composingSuspendedAt = Date.now()
           return
         }
@@ -1476,14 +1498,26 @@ export class DocumentLifecycleController {
   }
 
   /**
-   * Promote any pending autosave timer into the write lane.
+   * Check if the autosave scheduler has pending work (active timer or
+   * suspended composition window).
+   */
+  private hasPendingAutosave(): boolean {
+    return (
+      this.autosaveTimerId !== null ||
+      this.composingSuspendedAt !== null ||
+      (this.state.dirty && this.firstPendingEditTime !== null)
+    )
+  }
+
+  /**
+   * Promote any pending autosave into the write lane.
    *
    * Called before identity-lane drain so the pending persistence opportunity
    * is not discarded or allowed to cross a document identity boundary
    * (R6_5C_AUTOSAVE.md §11).
    */
   private promoteAutosaveToWriteLane(): void {
-    if (this.autosaveTimerId === null) {
+    if (!this.hasPendingAutosave()) {
       return
     }
 
@@ -1519,18 +1553,18 @@ export class DocumentLifecycleController {
       return { kind: 'editor-unavailable' }
     }
 
+    // If nothing is dirty, skip immediately before reading Markdown (R6_5C_AUTOSAVE.md §5).
+    if (!this.state.dirty) {
+      return this.state.sessionId === null
+        ? { kind: 'needs-save-as' }
+        : { kind: 'saved' }
+    }
+
     // --- Capture snapshot ---
     const read = port.getMarkdown()
     if (!read.ok) {
       this.patchState({ saveState: 'error' })
       return { kind: 'editor-unavailable' }
-    }
-
-    // If nothing is dirty, skip. For untitled document, return needs-save-as.
-    if (!this.state.dirty) {
-      return this.state.sessionId === null
-        ? { kind: 'needs-save-as' }
-        : { kind: 'saved' }
     }
 
     const markdown = read.markdown
@@ -1551,21 +1585,22 @@ export class DocumentLifecycleController {
     } catch (error: unknown) {
       if (
         isRecoveryPlatformError(error) &&
-        error.kind === 'recovery-error'
+        (error.kind === 'read-failed' || error.kind === 'write-failed')
       ) {
-        // Fail closed — do not continue to source save.
+        // Ordinary journal read-failed / write-failed:
+        // If no FileSession, keep dirty + surface error.
+        if (capturedSessionId === null) {
+          if (!this.recoveryError) {
+            this.patchState({ saveState: 'error' })
+          }
+          return { kind: 'write-failed', message: 'journal checkpoint failed' }
+        }
+        // With FileSession, still attempt source save.
+      } else {
+        // Typed recovery-error OR any unknown exception must fail closed and NOT continue to source save.
         this.enterRecoveryError()
         return { kind: 'recovery-error' }
       }
-      // read-failed / write-failed:
-      // If no FileSession, keep dirty + surface error.
-      if (capturedSessionId === null) {
-        if (!this.recoveryError) {
-          this.patchState({ saveState: 'error' })
-        }
-        return { kind: 'write-failed', message: 'journal checkpoint failed' }
-      }
-      // With FileSession, still attempt source save.
     }
 
     // --- 2. Source save if FileSession exists ---
@@ -1582,7 +1617,7 @@ export class DocumentLifecycleController {
         capturedSessionId,
         markdown,
       )
-      return this.handlePersistenceSaveResult(result, {
+      return await this.handlePersistenceSaveResult(result, {
         sessionId: capturedSessionId,
         revision: capturedRevision,
       })
@@ -1597,10 +1632,10 @@ export class DocumentLifecycleController {
    * Handle a successful or conflict result from the source save
    * within a persistence cycle.
    */
-  private handlePersistenceSaveResult(
+  private async handlePersistenceSaveResult(
     result: SaveDocumentResult,
     capture: { sessionId: string; revision: number },
-  ): NormalSaveOutcome {
+  ): Promise<NormalSaveOutcome> {
     const isCurrent = this.state.sessionId === capture.sessionId
 
     if (result.kind === 'saved') {
@@ -1609,8 +1644,24 @@ export class DocumentLifecycleController {
           this.state.editRevision === capture.revision
         if (isLatestRevision) {
           this.patchState({ dirty: false, saveState: 'idle' })
-          // Best-effort clear journal.
-          this.bestEffortClearJournal()
+          // Best-effort clear journal inside the same write-lane task.
+          if (this.recoveryId !== null) {
+            try {
+              await platform.recovery.clear(this.recoveryId)
+            } catch (error: unknown) {
+              if (
+                isRecoveryPlatformError(error) &&
+                (error.kind === 'read-failed' || error.kind === 'write-failed')
+              ) {
+                // Ordinary clear failure: stale journal record left in place.
+                // Retain saved/clean state, do not block editing.
+              } else {
+                // Typed recovery-error or unknown error: enter fail-closed recovery.
+                this.enterRecoveryError()
+                return { kind: 'recovery-error' }
+              }
+            }
+          }
         } else {
           // Newer edits during I/O — dirty remains, no journal clear.
           this.patchState({ saveState: 'idle' })
@@ -1655,37 +1706,6 @@ export class DocumentLifecycleController {
 
     this.enterRecoveryError()
     return { kind: 'recovery-error' }
-  }
-
-  /**
-   * Best-effort clear the recovery journal after a successful source
-   * save of the latest revision (R6_5C_AUTOSAVE.md §8).
-   *
-   * The recoveryId token stays in memory even after a successful clear.
-   * Ordinary clear failure leaves the stale record in place without
-   * re-dirtying the document. `recovery-error` from clear enters
-   * fail-closed recovery because authoritative Rust state is untrusted.
-   */
-  private bestEffortClearJournal(): void {
-    const recoveryId = this.recoveryId
-    if (recoveryId === null) return
-
-    void platform.recovery.clear(recoveryId).then(
-      () => {
-        // Success — recoveryId stays for future lineage use.
-      },
-      (error: unknown) => {
-        if (
-          isRecoveryPlatformError(error) &&
-          error.kind === 'recovery-error'
-        ) {
-          this.enterRecoveryError()
-          return
-        }
-        // Ordinary clear failure: stale journal record left in place.
-        // Do not re-dirty, do not block editing.
-      },
-    )
   }
 
   private scheduleMaterialization(): void {

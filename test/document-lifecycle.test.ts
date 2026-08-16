@@ -94,6 +94,7 @@ beforeEach(() => {
 function makePort(initialMarkdown = ''): {
   port: DocumentPort
   emitUserEdit: () => void
+  emitCompositionEnd: () => void
   setMarkdown: (markdown: string) => void
   setReadFailure: (fails: boolean) => void
   setReplaceFailure: (fails: boolean) => void
@@ -102,6 +103,7 @@ function makePort(initialMarkdown = ''): {
   setComposing: (composing: boolean) => void
 } {
   const listeners = new Set<() => void>()
+  const compositionEndListeners = new Set<() => void>()
   let markdown = initialMarkdown
   let readFails = false
   let replaceFails = false
@@ -134,6 +136,12 @@ function makePort(initialMarkdown = ''): {
           : { ok: true },
     ),
     isComposing: vi.fn((): boolean => composing),
+    onCompositionEnd: vi.fn((listener: () => void): Unsubscribe => {
+      compositionEndListeners.add(listener)
+      return () => {
+        compositionEndListeners.delete(listener)
+      }
+    }),
     getMode: vi.fn((): 'wysiwyg' | 'source' => 'wysiwyg'),
     onUserEdit: vi.fn((listener: () => void): Unsubscribe => {
       listeners.add(listener)
@@ -147,6 +155,9 @@ function makePort(initialMarkdown = ''): {
     port,
     emitUserEdit: () => {
       for (const listener of listeners) listener()
+    },
+    emitCompositionEnd: () => {
+      for (const listener of compositionEndListeners) listener()
     },
     setMarkdown: (nextMarkdown) => {
       markdown = nextMarkdown
@@ -637,7 +648,10 @@ describe('DocumentLifecycleController Normal Save write lane', () => {
   })
 
   it('returns editor-unavailable without calling Rust when getMarkdown fails', async () => {
-    const { controller, setReadFailure } = makeActiveController()
+    const { controller, setMarkdown, emitUserEdit, setReadFailure } =
+      makeActiveController()
+    setMarkdown('unsaved edits')
+    emitUserEdit()
     setReadFailure(true)
 
     await expect(controller.save()).resolves.toEqual({
@@ -4340,5 +4354,132 @@ describe('DocumentLifecycleController Autosave and Recovery Journal (R6.5C)', ()
 
     expect(mockedSaveDocument).toHaveBeenCalledTimes(2)
     expect(controller.getState().dirty).toBe(false)
+  })
+
+  it('serializes R1 journal clear before R2 checkpoint on the write lane (preventing deletion race)', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'rec-r1' })
+    const clearDeferred = deferred<void>()
+    mockedClear.mockReturnValueOnce(clearDeferred.promise)
+
+    // R1 edit and autosave trigger
+    setMarkdown('R1 text')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    // R1 source save succeeds, but R1 clear is deferred in flight on the write lane
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'R1 text')
+    expect(mockedClear).toHaveBeenCalledWith('rec-r1')
+
+    // User makes R2 edit and 700ms timer fires
+    mockedCheckpoint.mockResolvedValueOnce({ recoveryId: 'rec-r1' })
+    mockedSaveDocument.mockResolvedValueOnce({ kind: 'conflict' })
+    setMarkdown('R2 text')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    // R2 persistence task must NOT start checkpoint yet because R1 clear has not finished
+    expect(mockedCheckpoint).toHaveBeenCalledTimes(1) // Only R1 checkpoint
+
+    // Resolve R1 clear
+    clearDeferred.resolve()
+    await flush()
+
+    // Now R2 persistence task runs on the write lane and checkpoints
+    expect(mockedCheckpoint).toHaveBeenCalledTimes(2)
+    expect(mockedCheckpoint).toHaveBeenLastCalledWith('rec-r1', 2, 'R2 text')
+
+    // Since R2 source save conflicted, document stays dirty and R2 journal is not cleared
+    expect(controller.getState()).toMatchObject({
+      dirty: true,
+      saveState: 'conflict',
+    })
+    // mockedClear was called only once (for R1), not called for R2
+    expect(mockedClear).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed on unknown checkpoint rejection without continuing to source save', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedCheckpoint.mockRejectedValueOnce(new Error('Unknown checkpoint failure'))
+
+    setMarkdown('edit text')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('fails closed on unknown clear rejection', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } = makeActiveController('initial')
+    mockedClear.mockRejectedValueOnce(new Error('Unknown clear failure'))
+
+    setMarkdown('clean edit')
+    emitUserEdit()
+    await vi.advanceTimersByTimeAsync(700)
+    await flush()
+
+    expect(port.setEditable).toHaveBeenCalledWith(false)
+    expect(controller.getState()).toMatchObject({
+      saveState: 'error',
+      transitionState: 'recovery-error',
+    })
+  })
+
+  it('composition-end without an additional user edit re-arms autosave after 700ms', async () => {
+    const { controller, setMarkdown, emitUserEdit, setComposing, emitCompositionEnd } =
+      makeActiveController('initial')
+
+    // User starts composing
+    setComposing(true)
+    setMarkdown('composing text')
+    emitUserEdit()
+
+    // Timer fires at 700ms, detects composing, suspends
+    await vi.advanceTimersByTimeAsync(700)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    // Composition ends via compositionend without any new user edit / doc-change transaction
+    setComposing(false)
+    emitCompositionEnd()
+
+    // No save immediately
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    // 700ms trailing debounce after composition end fires persistence
+    await vi.advanceTimersByTimeAsync(700)
+    expect(mockedCheckpoint).toHaveBeenCalledTimes(1)
+    expect(mockedCheckpoint).toHaveBeenCalledWith(null, 1, 'composing text')
+    expect(mockedSaveDocument).toHaveBeenCalledTimes(1)
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'composing text')
+    expect(controller.getState().dirty).toBe(false)
+  })
+
+  it('promotes composition-suspended pending autosave into write lane on New admission', async () => {
+    const { controller, setMarkdown, emitUserEdit, setComposing } =
+      makeActiveController('initial')
+
+    // User starts composing
+    setComposing(true)
+    setMarkdown('composing before new')
+    emitUserEdit()
+
+    // Timer fires at 700ms, suspends autosave (timer=null, composingSuspendedAt!=null)
+    await vi.advanceTimersByTimeAsync(700)
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+
+    // Immediately trigger New (which makes editor readonly and drains write lane)
+    setComposing(false)
+    const newPromise = controller.newDocument()
+    await flush()
+
+    // Persistence must have been promoted and executed before New completes
+    expect(mockedSaveDocument).toHaveBeenCalledWith('session-1', 'composing before new')
+    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
+    expect(mockedClearActive).toHaveBeenCalledTimes(1)
   })
 })

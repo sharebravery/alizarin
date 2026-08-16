@@ -78,13 +78,14 @@ Add one narrow editor-boundary query if needed:
 
 ```ts
 DocumentPort.isComposing(): boolean
+DocumentPort.onCompositionEnd(listener: () => void): Unsubscribe
 ```
 
-For the current Milkdown/ProseMirror adapter, implement it through the editor view's supported composition state; lifecycle code must not inspect DOM composition events directly.
+For the current Milkdown/ProseMirror adapter, implement it through the editor view's supported composition state and ProseMirror plugin event seam (`handleDOMEvents.compositionend`); lifecycle code must not inspect DOM composition events directly.
 
 A normal timer-fired autosave that finds the editor still composing defers the pending persistence window instead of saving an intermediate composition.
 
-The pending max-wait window is suspended while composition remains active; after composition ends, the normal trailing debounce completes the save.
+The pending max-wait window is suspended while composition remains active; when composition ends, `onCompositionEnd` notifies the controller to re-arm the trailing debounce (without faking a user edit or advancing `editRevision`), completing the save.
 
 A forced persistence after identity admission has already made the editor readonly may proceed with the stabilized editor snapshot.
 
