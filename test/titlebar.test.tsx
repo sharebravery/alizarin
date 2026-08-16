@@ -9,7 +9,8 @@
 // - saving → transient Saving… which takes priority over warning/dirty;
 // - clean/idle → no extra status;
 // - the overflow menu renders all five document commands, routes each to its
-//   handler and closes itself on action/backdrop/Escape;
+//   handler and closes itself on action/Escape (outside dismissal is owned by
+//   the Base UI modal menu primitive);
 // - status is derived only from the DocumentLifecycleState prop.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -90,7 +91,7 @@ function menuButton(): HTMLButtonElement {
 }
 
 function menuItem(testid: string): HTMLElement | null {
-  return container.querySelector(`[data-testid="${testid}"]`)
+  return document.querySelector(`[data-testid="${testid}"]`)
 }
 
 function openMenu() {
@@ -248,7 +249,7 @@ describe('Titlebar overflow menu (R4F)', () => {
     ]) {
       expect(menuItem(testid)).not.toBeNull()
     }
-    expect(menu?.querySelectorAll('button')).toHaveLength(5)
+    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(5)
   })
 
   it('routes each command to its handler and closes the menu', () => {
@@ -270,19 +271,6 @@ describe('Titlebar overflow menu (R4F)', () => {
       expect(handler).toHaveBeenCalledTimes(1)
       expect(menuItem('document-menu')).toBeNull()
     }
-  })
-
-  it('closes on a backdrop click without running a command', () => {
-    const handlers = renderTitlebar(state())
-    openMenu()
-
-    const backdrop = container.querySelector('.menu-backdrop') as HTMLElement
-    act(() => {
-      backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-
-    expect(menuItem('document-menu')).toBeNull()
-    expect(handlers.onNewDocument).not.toHaveBeenCalled()
   })
 
   it('closes on Escape without running a command', () => {

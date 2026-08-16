@@ -27,3 +27,50 @@
     color: inherit;
   }
 }
+
+/*
+ * Tailwind theme bridge (UI_FOUNDATION.md §3.2).
+ *
+ * One small `@theme inline` bridge maps Tailwind utility names to Alizarin
+ * semantic variables. `src/styles/theme.css` remains the single semantic-token
+ * authority; the Tailwind names are pure aliases, so themes change token
+ * values without forking component markup.
+ */
+@theme inline {
+  --color-background: var(--paper);
+  --color-foreground: var(--ink-2);
+  --color-card: var(--paper-raised);
+  --color-card-foreground: var(--ink-2);
+  --color-popover: var(--paper);
+  --color-popover-foreground: var(--ink-2);
+  --color-primary: var(--ink);
+  --color-primary-foreground: var(--paper);
+  --color-secondary: var(--paper-soft);
+  --color-secondary-foreground: var(--ink-2);
+  --color-muted: var(--paper-soft);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--accent-soft);
+  --color-accent-foreground: var(--accent-strong);
+  --color-signal: var(--accent);
+  --color-destructive: var(--paper);
+  --color-destructive-foreground: var(--accent-strong);
+  --color-border: var(--hairline-strong);
+  --color-input: var(--hairline-strong);
+  --color-ring: color-mix(in srgb, var(--accent) 42%, transparent);
+
+  /* Additional Alizarin aliases used by ordinary application UI. */
+  --color-paper-raised: var(--paper-raised);
+  --color-hairline: var(--hairline);
+  --color-faint: var(--faint);
+  --color-accent-strong: var(--accent-strong);
+  --color-scrim: var(--scrim);
+
+  --font-ui: var(--ui-font);
+
+  --radius-sm: var(--radius-control);
+  --radius-md: var(--radius-menu);
+  --radius-lg: var(--radius-dialog);
+
+  --shadow-menu: var(--menu-shadow);
+  --shadow-dialog: var(--dialog-shadow);
+}

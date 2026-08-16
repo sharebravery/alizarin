@@ -1,6 +1,13 @@
-import { useEffect, useId, useRef } from 'react'
+import { useRef } from 'react'
 import { lifecycleCopy } from '@/lifecycle/copy'
 import type { LifecycleErrorSurface } from '@/lifecycle/document-lifecycle-controller'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 export type LifecycleErrorDialogProps = {
   open: boolean
@@ -11,18 +18,25 @@ export type LifecycleErrorDialogProps = {
 }
 
 /**
- * Compact Alizarin-owned recoverable error dialog (DESIGN_HANDOFF §23.3–23.4).
+ * Compact Alizarin-owned recoverable error dialog (DESIGN_HANDOFF §23.3-23.4).
  *
- * One dialog language, three surfaces:
+ * UI Foundation: the interaction layer is the shadcn/ui Dialog primitive on
+ * Base UI. One dialog language, three surfaces:
  * - conflict: Save As… (primary, initial focus) / Keep Editing; Escape keeps
  *   editing; no force-overwrite path;
  * - read-error: single OK (primary);
  * - write-error: Save As… (primary, initial focus) / OK; Escape/OK keeps
  *   editing with the current content intact.
  *
- * This is a pure presentation surface: choices are reported through explicit
- * callbacks and the controller decides what they mean. Copy lives in the
- * renderer copy boundary (`src/lifecycle/copy.ts`), filenames stay data.
+ * Choices are reported through explicit callbacks and the controller decides
+ * what they mean. Copy lives in `src/lifecycle/copy.ts`; filenames stay data.
+ * The backdrop is inert (`disablePointerDismissal` on the Base UI Dialog API),
+ * Escape is mapped through the primitive's `escape-key` close reason, initial
+ * focus uses the official `initialFocus` API (Save As…, or OK for read
+ * errors), Tab/Shift+Tab stays contained by the primitive's modal focus trap,
+ * and `finalFocus={false}` leaves close-focus restoration to the lifecycle
+ * flow so the primitive never interferes with a subsequent native Open/Save
+ * dialog. No custom focus/key handling is layered on top of the primitive.
  */
 export function LifecycleErrorDialog({
   open,
@@ -31,22 +45,8 @@ export function LifecycleErrorDialog({
   onKeepEditing,
   onOk,
 }: LifecycleErrorDialogProps) {
-  const titleId = useId()
-  const bodyId = useId()
   const saveAsRef = useRef<HTMLButtonElement>(null)
-  const keepEditingRef = useRef<HTMLButtonElement>(null)
   const okRef = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    if (!open || surface === null) {
-      return
-    }
-    if (surface.kind === 'read-error') {
-      okRef.current?.focus()
-    } else {
-      saveAsRef.current?.focus()
-    }
-  }, [open, surface])
 
   if (!open || surface === null) {
     return null
@@ -75,93 +75,65 @@ export function LifecycleErrorDialog({
     ? lifecycleCopy.readError.ok
     : lifecycleCopy.writeError.ok
 
-  function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      if (isConflict) {
-        onKeepEditing()
-      } else {
-        onOk()
-      }
-      return
-    }
-
-    if (event.key !== 'Tab') {
-      return
-    }
-
-    const buttons = [saveAsRef.current, keepEditingRef.current, okRef.current].filter(
-      (button): button is HTMLButtonElement => button != null,
-    )
-    const first = buttons[0]
-    const last = buttons[buttons.length - 1]
-    if (!first || !last) {
-      return
-    }
-    const activeIndex = buttons.indexOf(
-      document.activeElement instanceof HTMLElement
-        ? (document.activeElement as HTMLButtonElement)
-        : first,
-    )
-    event.preventDefault()
-    if (event.shiftKey) {
-      buttons[(activeIndex - 1 + buttons.length) % buttons.length]?.focus()
-    } else {
-      buttons[(activeIndex + 1) % buttons.length]?.focus()
-    }
-  }
-
   return (
-    <div className="lifecycle-backdrop">
-      <div
-        className="lifecycle-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={bodyId}
-        onKeyDown={handleKeyDown}
+    <Dialog
+      open={open}
+      disablePointerDismissal
+      onOpenChange={(next, details) => {
+        if (!next && details.reason === 'escape-key') {
+          if (isConflict) {
+            onKeepEditing()
+          } else {
+            onOk()
+          }
+        }
+      }}
+    >
+      <DialogContent
+        className="lifecycle-dialog w-[320px] max-w-[calc(100vw_-_48px)] rounded-lg border border-border bg-background p-[18px_18px_16px] shadow-dialog"
+        overlayClassName="lifecycle-backdrop fixed inset-0 grid place-items-center bg-scrim"
+        initialFocus={isReadError ? okRef : saveAsRef}
+        finalFocus={false}
       >
-        <h2 className="lifecycle-title" id={titleId}>
+        <DialogTitle className="lifecycle-title mb-1 text-[12px] font-[620] tracking-[0.002em] text-foreground">
           {title}
-        </h2>
-        <p className="lifecycle-body" id={bodyId}>
+        </DialogTitle>
+        <DialogDescription className="lifecycle-body mb-4 text-[10.5px] leading-[1.55] text-muted-foreground">
           {body}
-        </p>
-        <div className="lifecycle-actions">
+        </DialogDescription>
+        <div className="lifecycle-actions flex justify-end gap-2">
           {!isReadError && (
-            <button
+            <Button
               ref={saveAsRef}
               type="button"
-              className="lifecycle-action lifecycle-primary"
+              variant="primary"
               data-testid="lifecycle-error-save-as"
               onClick={onSaveAs}
             >
               {saveAsLabel}
-            </button>
+            </Button>
           )}
           {isConflict ? (
-            <button
-              ref={keepEditingRef}
+            <Button
               type="button"
-              className="lifecycle-action"
               data-testid="lifecycle-error-keep-editing"
               onClick={onKeepEditing}
             >
               {keepEditingLabel}
-            </button>
+            </Button>
           ) : (
-            <button
+            <Button
               ref={okRef}
               type="button"
-              className={`lifecycle-action${isReadError ? ' lifecycle-primary' : ''}`}
+              variant={isReadError ? 'primary' : 'default'}
               data-testid="lifecycle-error-ok"
               onClick={onOk}
             >
               {okLabel}
-            </button>
+            </Button>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

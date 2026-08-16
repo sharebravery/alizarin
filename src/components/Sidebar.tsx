@@ -1,4 +1,5 @@
 import { useUiStore, type SidebarView } from '@/stores/ui-store'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 const TABS: { id: SidebarView; label: string }[] = [
   { id: 'files', label: 'Files' },
@@ -12,8 +13,11 @@ const TABS: { id: SidebarView; label: string }[] = [
  */
 function BrandMark() {
   return (
-    <span className="brand-mark" aria-hidden="true">
-      <svg viewBox="0 0 24 24">
+    <span
+      className="brand-mark grid size-[18px] shrink-0 place-items-center text-signal"
+      aria-hidden="true"
+    >
+      <svg className="size-[18px] overflow-visible" viewBox="0 0 24 24">
         <ellipse className="petal" cx="12" cy="5.9" rx="2.1" ry="4.2" />
         <ellipse className="petal" cx="12" cy="18.1" rx="2.1" ry="4.2" />
         <ellipse className="petal" cx="5.9" cy="12" rx="4.2" ry="2.1" />
@@ -78,37 +82,48 @@ function FloralWatermark() {
 }
 
 export function Sidebar() {
+  const sidebarOpen = useUiStore((s) => s.sidebarOpen)
   const sidebarView = useUiStore((s) => s.sidebarView)
   const setSidebarView = useUiStore((s) => s.setSidebarView)
 
   return (
-    <aside className="sidebar" aria-label="Sidebar">
-      <div className="sidebar-inner">
-        <div className="brand-mini">
+    <aside
+      className={`shrink-0 overflow-hidden border-r bg-paper-raised transition-[width] duration-150 ${
+        sidebarOpen
+          ? 'w-[var(--sidebar-width)] border-hairline max-lg:w-[var(--sidebar-width-compact)]'
+          : 'w-0 border-r-0 border-transparent'
+      }`}
+      aria-label="Sidebar"
+    >
+      <div className="relative flex h-full w-[var(--sidebar-width)] max-lg:w-[var(--sidebar-width-compact)] flex-col overflow-hidden px-2.5 pb-2.5">
+        {/* Native/titlebar chrome spacer: keeps brand/tabs clear of the macOS
+            traffic lights and stays draggable when the Sidebar is open. Only
+            this strip is a drag region - the rest of the Sidebar is not. */}
+        <div className="h-[var(--titlebar-height)] shrink-0" data-tauri-drag-region />
+        <div className="relative z-[1] mb-[9px] flex h-[29px] items-center gap-2 px-[7px] text-foreground">
           <BrandMark />
-          <span className="brand-word">Alizarin</span>
+          <span className="text-[10px] font-[640] tracking-[0.015em]">Alizarin</span>
         </div>
 
-        <div className="sidebar-tabs" role="tablist" aria-label="Sidebar views">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={sidebarView === t.id}
-              className={`tab${sidebarView === t.id ? ' active' : ''}`}
-              onClick={() => setSidebarView(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+        <Tabs
+          value={sidebarView}
+          onValueChange={(value) => setSidebarView(value as SidebarView)}
+          className="relative z-[1] mb-[15px] px-2"
+        >
+          <TabsList aria-label="Sidebar views">
+            {TABS.map((t) => (
+              <TabsTrigger key={t.id} value={t.id}>
+                {t.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
 
-        <div className="sidebar-empty">
+        <div className="relative z-[1] px-2 py-1.5">
           {sidebarView === 'files' ? (
-            <p className="sidebar-empty-text">No folder open.</p>
+            <p className="m-0 text-[10.5px] leading-[1.5] text-faint">No folder open.</p>
           ) : (
-            <p className="sidebar-empty-text">No document open.</p>
+            <p className="m-0 text-[10.5px] leading-[1.5] text-faint">No document open.</p>
           )}
         </div>
 

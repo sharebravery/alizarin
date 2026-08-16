@@ -172,6 +172,34 @@ describe('DocumentPort adapter', () => {
     expect(md(port)).toContain('Hello world')
   })
 
+  it('a save admission/restore cycle never changes DocumentPort or visible content', () => {
+    // Regression (real-user report): after a successful Save / first Save As,
+    // the editor body must keep the current EditorView, content and editing
+    // ability. This runs the exact lifecycle admission sequence around a save:
+    // readonly -> read -> restore editable -> focus. The save itself never
+    // writes back to the editor, so both the port Markdown and the
+    // user-visible ProseMirror body must remain identical.
+    port.replaceMarkdown('# Keep this\n\nvisible body text')
+    const before = md(port)
+    expect(before).toContain('Keep this')
+    expect(before).toContain('visible body text')
+
+    expect(port.setEditable(false)).toEqual({ ok: true })
+    const savedMarkdown = md(port)
+    expect(savedMarkdown).toBe(before)
+    expect(port.setEditable(true)).toEqual({ ok: true })
+    expect(port.focus()).toEqual({ ok: true })
+
+    const after = md(port)
+    expect(after).toBe(before)
+    expect(after).toBe(savedMarkdown)
+
+    // The user-visible writing surface still renders the same body.
+    const visible = (viewOf(handle).dom as HTMLElement).textContent ?? ''
+    expect(visible).toContain('Keep this')
+    expect(visible).toContain('visible body text')
+  })
+
   it('replaceMarkdown replaces the whole document', () => {
     port.replaceMarkdown('# First\n\nbody')
     port.replaceMarkdown('# Second\n\nother')

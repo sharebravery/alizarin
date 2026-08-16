@@ -1,7 +1,16 @@
 import { useState } from 'react'
+import { Ellipsis, PanelLeft, TriangleAlert } from 'lucide-react'
 import { useUiStore } from '@/stores/ui-store'
 import { lifecycleCopy } from '@/lifecycle/copy'
 import type { DocumentLifecycleState } from '@/lifecycle/document-lifecycle-controller'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 
 /**
  * R1 titlebar: the Alizarin visual frame plus the shell-level chrome.
@@ -22,10 +31,29 @@ import type { DocumentLifecycleState } from '@/lifecycle/document-lifecycle-cont
  * presentation surface: every command is a prop wired by the App to the
  * existing DocumentLifecycleController / platform boundary - no command bus,
  * service, store or queue. The menu also owns no lifecycle state.
+ * UI Foundation: the overflow menu is the shadcn/ui DropdownMenu primitive on
+ * Base UI using its default modal interaction (the primitive owns the inert
+ * backdrop and outside-press/Escape dismissal); commands, shortcut display
+ * and callbacks are unchanged. `finalFocus={false}` preserves the previous
+ * no-focus-restore behavior so a following native Open/Save As dialog never
+ * receives a competing focus restoration. All ordinary styling lives in
+ * Tailwind classes, icon actions use the shadcn Button primitive, generic
+ * icons use Lucide, and the titlebar spans only the main column beside the
+ * full-height Sidebar. The titlebar keeps no bottom border so it and the
+ * editor remain one continuous visual plane (DESIGN_HANDOFF §8).
  *
- * `data-tauri-drag-region` makes the strip draggable in Tauri's webview,
- * replacing the Electron-only `-webkit-app-region` hint (which WKWebView
- * ignores). Interactive children such as the buttons stay clickable.
+ * On macOS the sidebar is collapsed by default, so the titlebar must clear
+ * the native traffic lights on its left; while the Sidebar is open the lights
+ * sit over the Sidebar's full-height background instead, and no clearance is
+ * needed.
+ *
+ * `data-tauri-drag-region` (bare, self-only per Tauri's official semantics:
+ * drag regions do not inherit to children) is applied to the titlebar chrome
+ * and to every non-interactive pointer target - document identity, status
+ * labels and empty chrome containers. Buttons and the DropdownMenu trigger
+ * carry no marker, so they stay normal click targets and never drag. This
+ * replaces the Electron-only `-webkit-app-region` hint (which WKWebView
+ * ignores).
  */
 export type TitlebarProps = {
   /** Lifecycle snapshot owned by the App's DocumentLifecycleController. */
@@ -83,152 +111,142 @@ export function Titlebar({
   }
 
   return (
-    <header className="titlebar" data-tauri-drag-region>
-      <div className="title-left">
-        <button
+    <header
+      className={`titlebar relative z-[8] grid h-[var(--titlebar-height)] grid-cols-[1fr_auto_1fr] items-center bg-background px-[11px] ${
+        isMac && !sidebarOpen ? 'pl-[78px]' : ''
+      }`}
+      data-tauri-drag-region
+    >
+      <div className="flex min-w-0 items-center gap-3" data-tauri-drag-region>
+        <Button
           type="button"
-          className={`icon-btn${sidebarOpen ? ' active' : ''}`}
+          variant="ghost"
+          size="icon"
           aria-label="Toggle sidebar"
           aria-pressed={sidebarOpen}
           title="Toggle sidebar · Cmd/Ctrl Shift L"
+          data-testid="sidebar-toggle"
+          className={sidebarOpen ? 'bg-accent text-accent-strong' : ''}
           onClick={toggleSidebar}
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.2" />
-            <path d="M6 3v10" stroke="currentColor" strokeWidth="1.2" />
-          </svg>
-        </button>
+          <PanelLeft aria-hidden="true" className="size-3.5" />
+        </Button>
       </div>
 
-      <div className="doc-title">
+      <div
+        className="flex min-w-0 max-w-full items-center justify-self-center truncate text-[11px] font-[520] tracking-[0.002em] text-muted-foreground"
+        data-tauri-drag-region
+      >
         {!saving && !conflictOrError && dirty && (
           <span
-            className="dirty-dot"
+            className="mr-1.5 size-1 shrink-0 rounded-full bg-faint"
+            data-tauri-drag-region
             data-testid="titlebar-dirty-dot"
             aria-label={lifecycleCopy.titlebarStatus.dirty}
           />
         )}
-        <span className="doc-name" data-testid="titlebar-doc-name">
+        <span
+          className="min-w-0 truncate"
+          data-tauri-drag-region
+          data-testid="titlebar-doc-name"
+        >
           {fileName}
         </span>
         {saving && (
-          <span className="saving-label" data-testid="titlebar-saving">
+          <span
+            className="ml-[7px] font-[450] text-faint"
+            data-tauri-drag-region
+            data-testid="titlebar-saving"
+          >
             {lifecycleCopy.titlebarStatus.saving}
           </span>
         )}
         {!saving && conflictOrError && (
-          <button
+          <Button
             type="button"
-            className="titlebar-warning"
+            variant="ghost"
+            size="icon-sm"
             data-testid="titlebar-warning"
             aria-label={warningLabel}
             title={lifecycleCopy.titlebarStatus.showError}
+            className="ml-1.5 shrink-0 text-accent-strong hover:bg-accent"
             onClick={onOpenError}
           >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M8 2.2 14.4 13H1.6L8 2.2Z"
-                stroke="currentColor"
-                strokeWidth="1.2"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M8 6.4v3"
-                stroke="currentColor"
-                strokeWidth="1.2"
-                strokeLinecap="round"
-              />
-              <circle cx="8" cy="11.2" r="0.9" fill="currentColor" />
-            </svg>
-          </button>
+            <TriangleAlert aria-hidden="true" className="size-3.5" />
+          </Button>
         )}
       </div>
 
-      <div className="title-right">
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={lifecycleCopy.documentMenu.openMenu}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          title={lifecycleCopy.documentMenu.openMenu}
-          data-testid="document-menu-button"
-          onClick={() => setMenuOpen((open) => !open)}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              closeMenu()
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+        <div className="flex items-center justify-self-end" data-tauri-drag-region>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={lifecycleCopy.documentMenu.openMenu}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                title={lifecycleCopy.documentMenu.openMenu}
+                data-testid="document-menu-button"
+              />
             }
-          }}
+          >
+            <Ellipsis aria-hidden="true" className="size-3.5" />
+          </DropdownMenuTrigger>
+        </div>
+        <DropdownMenuContent
+          className="z-[40] w-[182px] rounded-md border border-border bg-[color-mix(in_srgb,var(--paper)_96%,transparent)] p-[5px] shadow-menu backdrop-blur-[16px]"
+          data-testid="document-menu"
+          align="end"
+          side="bottom"
+          sideOffset={-2}
+          finalFocus={false}
         >
-          <span className="more-dot" aria-hidden="true">
-            •••
-          </span>
-        </button>
-        {menuOpen && (
-          <>
-            <div className="menu-backdrop" onClick={closeMenu} />
-            <div
-              className="menu"
-              role="menu"
-              aria-label={lifecycleCopy.documentMenu.openMenu}
-              data-testid="document-menu"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  closeMenu()
-                }
-              }}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="document-menu-new"
-                onClick={() => run(onNewDocument)}
-              >
-                <span>{lifecycleCopy.documentMenu.newDocument}</span>
-                <span className="shortcut">{shortcut.newDocument}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="document-menu-open"
-                onClick={() => run(onOpenFile)}
-              >
-                <span>{lifecycleCopy.documentMenu.openFile}</span>
-                <span className="shortcut">{shortcut.openFile}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="document-menu-save"
-                onClick={() => run(onSave)}
-              >
-                <span>{lifecycleCopy.documentMenu.save}</span>
-                <span className="shortcut">{shortcut.save}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="document-menu-save-as"
-                onClick={() => run(onSaveAs)}
-              >
-                <span>{lifecycleCopy.documentMenu.saveAs}</span>
-                <span className="shortcut">{shortcut.saveAs}</span>
-              </button>
-              <hr />
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="document-menu-new-window"
-                onClick={() => run(onNewWindow)}
-              >
-                <span>{lifecycleCopy.documentMenu.newWindow}</span>
-                <span className="shortcut">{shortcut.newWindow}</span>
-              </button>
-            </div>
-          </>
-        )}
-      </div>
+          <DropdownMenuItem
+            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+            data-testid="document-menu-new"
+            onClick={() => run(onNewDocument)}
+          >
+            <span>{lifecycleCopy.documentMenu.newDocument}</span>
+            <span className="text-[9px] text-faint">{shortcut.newDocument}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+            data-testid="document-menu-open"
+            onClick={() => run(onOpenFile)}
+          >
+            <span>{lifecycleCopy.documentMenu.openFile}</span>
+            <span className="text-[9px] text-faint">{shortcut.openFile}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+            data-testid="document-menu-save"
+            onClick={() => run(onSave)}
+          >
+            <span>{lifecycleCopy.documentMenu.save}</span>
+            <span className="text-[9px] text-faint">{shortcut.save}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+            data-testid="document-menu-save-as"
+            onClick={() => run(onSaveAs)}
+          >
+            <span>{lifecycleCopy.documentMenu.saveAs}</span>
+            <span className="text-[9px] text-faint">{shortcut.saveAs}</span>
+          </DropdownMenuItem>
+          <DropdownMenuSeparator className="mx-0.5 my-1 bg-hairline" />
+          <DropdownMenuItem
+            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+            data-testid="document-menu-new-window"
+            onClick={() => run(onNewWindow)}
+          >
+            <span>{lifecycleCopy.documentMenu.newWindow}</span>
+            <span className="text-[9px] text-faint">{shortcut.newWindow}</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </header>
   )
 }

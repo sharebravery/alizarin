@@ -131,8 +131,17 @@ See `docs/E2E_TESTING.md` for the binding details, including flaky-test handling
 
 Visible UI work requires real Tauri visual/interaction verification at the appropriate PR-ready/final gate. Accessibility AI/WebDriver may assist acceptance but must not define production behavior.
 
+Before marking an acceptance item "manual", probe host capabilities first: real-input
+verification is possible on a desktop host with system-level input and accessibility
+tooling. A tool limitation (e.g. WKWebView ignores WebDriver keys) is not an acceptance
+boundary. Host-specific commands and local acceptance techniques live in test
+documentation, not here.
+
 ## PR handoff
 
 - Do not merge your own implementation PR unless explicitly instructed.
 - State scope, dependencies, tests, real-app acceptance and remaining known gaps.
 - Do not claim a phase complete if required platform/manual acceptance remains outstanding.
+- Review comments must be answered, not just fixed: reply to each comment with how it
+  was addressed (or a concrete disagreement), keep the PR description in sync, then push.
+  Do not push code changes without responding to the review thread.

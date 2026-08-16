@@ -51,6 +51,8 @@ use commands::{
     abort_open, abort_save_as, clear_active, commit_open, commit_save_as, identity, new_window,
     open_document, save_as_document, save_document,
 };
+#[cfg(feature = "e2e")]
+use commands::poison_documents;
 use state::AppState;
 
 /// Typed result of the R0 `smoke` command. Side-effect free.
@@ -104,7 +106,29 @@ pub fn run() {
                 .expect("register the main window once");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(invoke_handler());
+
+    #[cfg(feature = "e2e")]
+    fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+        tauri::generate_handler![
+            smoke,
+            new_window,
+            identity,
+            save_document,
+            open_document,
+            commit_open,
+            abort_open,
+            clear_active,
+            save_as_document,
+            commit_save_as,
+            abort_save_as,
+            poison_documents
+        ]
+    }
+
+    #[cfg(not(feature = "e2e"))]
+    fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+        tauri::generate_handler![
             smoke,
             new_window,
             identity,
@@ -116,7 +140,8 @@ pub fn run() {
             save_as_document,
             commit_save_as,
             abort_save_as
-        ]);
+        ]
+    }
 
     #[cfg(feature = "e2e")]
     let builder = builder

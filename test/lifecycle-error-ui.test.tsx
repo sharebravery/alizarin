@@ -29,17 +29,25 @@ function render(element: React.ReactNode) {
 }
 
 function dialogElement(): HTMLElement {
-  return container.querySelector('[role="dialog"]') as HTMLElement
+  return document.querySelector('[role="dialog"]') as HTMLElement
 }
 
 function button(testid: string): HTMLButtonElement {
-  return container.querySelector(`[data-testid="${testid}"]`) as HTMLButtonElement
+  return document.querySelector(`[data-testid="${testid}"]`) as HTMLButtonElement
 }
 
 function keydown(target: Element, key: string, options: KeyboardEventInit = {}) {
   target.dispatchEvent(
     new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }),
   )
+}
+
+// Base UI applies `initialFocus` on the next animation frame, so focus
+// assertions flush one frame before checking the active element.
+async function flushFocus() {
+  await act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+  })
 }
 
 function surfaceProps(surface: LifecycleErrorSurface, overrides: Partial<{
@@ -82,12 +90,12 @@ describe('LifecycleErrorDialog', () => {
       />,
     )
 
-    expect(container.querySelector('[role="dialog"]')).toBeNull()
-    expect(container.querySelector('.lifecycle-backdrop')).toBeNull()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.querySelector('.lifecycle-backdrop')).toBeNull()
     expect(container.textContent).toBe('')
   })
 
-  it('conflict renders labelled modal dialog with Save As… / Keep Editing', () => {
+  it('conflict renders labelled modal dialog with Save As… / Keep Editing', async () => {
     const props = surfaceProps({ kind: 'conflict', displayPath: '/tmp/doc.md' })
     render(<LifecycleErrorDialog {...props} />)
 
@@ -106,10 +114,11 @@ describe('LifecycleErrorDialog', () => {
     const keepEditing = button('lifecycle-error-keep-editing')
     expect(saveAs.textContent).toBe('Save As…')
     expect(keepEditing.textContent).toBe('Keep Editing')
+    await flushFocus()
     expect(document.activeElement).toBe(saveAs)
 
     // No force-overwrite path: exactly these two buttons exist.
-    expect(container.querySelectorAll('.lifecycle-dialog button')).toHaveLength(2)
+    expect(document.querySelectorAll('.lifecycle-dialog button')).toHaveLength(2)
   })
 
   it('conflict Save As… calls onSaveAs and Keep Editing calls onKeepEditing', () => {
@@ -137,23 +146,28 @@ describe('LifecycleErrorDialog', () => {
     expect(props.onOk).not.toHaveBeenCalled()
   })
 
-  it('conflict Tab/Shift+Tab stays within the two buttons', () => {
+  it('delegates Tab containment to the Base UI modal focus trap', () => {
     const props = surfaceProps({ kind: 'conflict', displayPath: null })
     render(<LifecycleErrorDialog {...props} />)
 
     const saveAs = button('lifecycle-error-save-as')
     const keepEditing = button('lifecycle-error-keep-editing')
 
+    // No custom Tab interception: a synthetic keydown is inert because the
+    // primitive's modal focus trap (which jsdom cannot simulate) owns Tab
+    // containment. Buttons stay native <button> elements.
     keepEditing.focus()
     keydown(keepEditing, 'Tab')
-    expect(document.activeElement).toBe(saveAs)
-
-    saveAs.focus()
     keydown(saveAs, 'Tab', { shiftKey: true })
-    expect(document.activeElement).toBe(keepEditing)
+
+    expect(props.onSaveAs).not.toHaveBeenCalled()
+    expect(props.onKeepEditing).not.toHaveBeenCalled()
+    expect(props.onOk).not.toHaveBeenCalled()
+    expect(saveAs.tagName).toBe('BUTTON')
+    expect(keepEditing.tagName).toBe('BUTTON')
   })
 
-  it('read error shows a single OK and Escape dismisses via onOk', () => {
+  it('read error shows a single OK and Escape dismisses via onOk', async () => {
     const props = surfaceProps({ kind: 'read-error', displayPath: '/tmp/doc.md' })
     render(<LifecycleErrorDialog {...props} />)
 
@@ -164,7 +178,8 @@ describe('LifecycleErrorDialog', () => {
     )
 
     const ok = button('lifecycle-error-ok')
-    expect(container.querySelectorAll('.lifecycle-dialog button')).toHaveLength(1)
+    expect(document.querySelectorAll('.lifecycle-dialog button')).toHaveLength(1)
+    await flushFocus()
     expect(document.activeElement).toBe(ok)
 
     ok.click()
@@ -176,7 +191,7 @@ describe('LifecycleErrorDialog', () => {
     expect(props.onOk).toHaveBeenCalledTimes(2)
   })
 
-  it('write error shows file name in the title, not the full path', () => {
+  it('write error shows file name in the title, not the full path', async () => {
     const props = surfaceProps({
       kind: 'write-error',
       displayPath: '/Users/alizarin/Notes/Draft Note.md',
@@ -192,6 +207,7 @@ describe('LifecycleErrorDialog', () => {
 
     const saveAs = button('lifecycle-error-save-as')
     const ok = button('lifecycle-error-ok')
+    await flushFocus()
     expect(document.activeElement).toBe(saveAs)
 
     saveAs.click()
@@ -232,7 +248,7 @@ describe('LifecycleErrorDialog', () => {
       const props = surfaceProps(surface)
       render(<LifecycleErrorDialog {...props} />)
 
-      const backdrop = container.querySelector('.lifecycle-backdrop') as HTMLElement
+      const backdrop = document.querySelector('.lifecycle-backdrop') as HTMLElement
       backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }))
 
       expect(props.onSaveAs).not.toHaveBeenCalled()

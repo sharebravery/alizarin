@@ -16,13 +16,16 @@ const appBinaryPath = `./src-tauri/target/debug/${isWindows ? 'alizarin.exe' : '
 
 export const config = {
   runner: 'local',
-  // Explicit order: the whole suite shares ONE app instance, so the editor spec
-  // (which creates a second window) must run LAST - windows.spec asserts the
-  // fresh-app state (only `main`, first editor label is `editor-1`).
+  // Explicit order: the whole suite shares ONE app instance, so windows.spec
+  // asserts the fresh-app state (only `main`, first editor label is
+  // `editor-1`).
   specs: [
+    './test/e2e/startup-window.spec.ts',
     './test/e2e/shell.spec.ts',
     './test/e2e/windows.spec.ts',
+    './test/e2e/ui-foundation.spec.ts',
     './test/e2e/editor.spec.ts',
+    './test/e2e/recovery-acceptance.spec.ts',
   ],
   maxInstances: 1,
 

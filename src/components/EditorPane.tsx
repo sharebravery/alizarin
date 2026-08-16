@@ -25,9 +25,16 @@ export function EditorPane({
   onDocumentPort?: (port: DocumentPort) => void
 }) {
   return (
-    <main className="editor-pane" aria-label="Editor" data-testid="editor-pane">
-      <div className="editor-scroll">
-        <div className="page alizarin-editor" data-testid="editor-root">
+    <main
+      className="relative min-w-0 flex-1 overflow-hidden bg-background"
+      aria-label="Editor"
+      data-testid="editor-pane"
+    >
+      <div className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-width:thin] max-lg:px-6">
+        <div
+          className="page alizarin-editor relative mx-auto flex min-h-full max-w-[calc(var(--content-width)_+_var(--focus-gutter))] flex-col pl-[var(--focus-gutter)] max-lg:pl-[30px]"
+          data-testid="editor-root"
+        >
           <MilkdownProvider>
             <EditorMount onDocumentPort={onDocumentPort} />
           </MilkdownProvider>

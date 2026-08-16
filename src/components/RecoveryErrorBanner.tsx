@@ -1,4 +1,5 @@
 import { lifecycleCopy } from '@/lifecycle/copy'
+import { Button } from '@/components/ui/button'
 
 export type RecoveryErrorBannerProps = {
   open: boolean
@@ -28,23 +29,28 @@ export function RecoveryErrorBanner({
   }
 
   return (
-    <div className="recovery-banner" role="alert" data-testid="recovery-banner">
-      <div className="recovery-banner-copy">
-        <strong className="recovery-banner-title">
+    <div
+      className="flex items-center justify-between gap-3 border-b border-border bg-paper-raised px-[14px] py-2 text-[10.5px] text-foreground"
+      role="alert"
+      data-testid="recovery-banner"
+    >
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <strong className="text-[11px] font-[620] text-foreground">
           {lifecycleCopy.recovery.title}
         </strong>
-        <span className="recovery-banner-body">
+        <span className="leading-[1.5] text-muted-foreground">
           {lifecycleCopy.recovery.body}
         </span>
       </div>
-      <button
+      <Button
         type="button"
-        className="lifecycle-action lifecycle-primary recovery-banner-close"
+        variant="primary"
+        className="shrink-0"
         data-testid="recovery-close-window"
         onClick={onCloseWindow}
       >
         {lifecycleCopy.recovery.closeWindow}
-      </button>
+      </Button>
     </div>
   )
 }

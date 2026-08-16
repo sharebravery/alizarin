@@ -68,6 +68,23 @@ impl AppState {
         self.documents.lock()
     }
 
+    /// E2E-only failure injection: intentionally poison the `documents`
+    /// Mutex so the next normal product command surfaces `recovery-error`
+    /// (fail-closed). Compiled only under the `e2e` Cargo feature; never part
+    /// of normal/release builds. The app keeps running with an untrustworthy
+    /// authoritative lock; renderer lifecycle state is not touched here.
+    #[cfg(feature = "e2e")]
+    pub fn poison_documents(&self) -> Result<(), String> {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = self.documents.lock().expect("fresh Documents lock");
+            panic!("e2e: poison Documents lock")
+        }));
+        match result {
+            Ok(()) => Err("poison did not panic; lock not poisoned".to_string()),
+            Err(_) => Ok(()),
+        }
+    }
+
     /// The per-canonical-path serialization domain.
     ///
     /// Synchronization only - never document/session authority. Lanes may be
