@@ -351,11 +351,52 @@ describe('DocumentLifecycleController Normal Save write lane', () => {
     save.resolve({ kind: 'saved' })
     await savePromise
 
+    // Regression: a successful Save must never touch editor content - the
+    // controller only reads Markdown for the write and never writes back.
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-1',
       displayPath: '/tmp/doc.md',
       dirty: false,
       editRevision: 1,
+      saveState: 'idle',
+      transitionState: 'idle',
+    })
+  })
+
+  it('successful public Save As never replaces or clears editor content', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } =
+      makeActiveController('old identity')
+    setMarkdown('edited content')
+    emitUserEdit()
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'saved.md',
+    })
+    mockedCommitSaveAs.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-saved',
+      displayPath: 'saved.md',
+    })
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({
+      kind: 'completed',
+    })
+
+    expect(mockedSaveAsDocument).toHaveBeenCalledWith('edited content')
+    expect(mockedCommitSaveAs).toHaveBeenCalledWith('op-1')
+    // Save As writes the read Markdown to disk and commits identity only; the
+    // editor content is exactly what was saved and is never replaced/cleared.
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(port.getMarkdown()).toEqual({
+      ok: true,
+      markdown: 'edited content',
+    })
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-saved',
+      displayPath: 'saved.md',
+      dirty: false,
       saveState: 'idle',
       transitionState: 'idle',
     })

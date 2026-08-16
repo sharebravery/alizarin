@@ -47,9 +47,12 @@ import {
  * sit over the Sidebar's full-height background instead, and no clearance is
  * needed.
  *
- * `data-tauri-drag-region` makes the strip draggable in Tauri's webview,
- * replacing the Electron-only `-webkit-app-region` hint (which WKWebView
- * ignores). Interactive children such as the buttons stay clickable.
+ * `data-tauri-drag-region="deep"` makes the whole titlebar strip draggable in
+ * Tauri's webview (replacing the Electron-only `-webkit-app-region` hint,
+ * which WKWebView ignores). Deep semantics mean every non-interactive child -
+ * document identity, status labels, empty chrome - is a drag surface, while
+ * Tauri's own clickable-element guard keeps buttons/menus clickable (they are
+ * never drag regions).
  */
 export type TitlebarProps = {
   /** Lifecycle snapshot owned by the App's DocumentLifecycleController. */
@@ -111,7 +114,7 @@ export function Titlebar({
       className={`titlebar relative z-[8] grid h-[var(--titlebar-height)] grid-cols-[1fr_auto_1fr] items-center bg-background px-[11px] ${
         isMac && !sidebarOpen ? 'pl-[78px]' : ''
       }`}
-      data-tauri-drag-region
+      data-tauri-drag-region="deep"
     >
       <div className="flex min-w-0 items-center gap-3">
         <Button
