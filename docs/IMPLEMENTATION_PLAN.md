@@ -1,6 +1,6 @@
 # Alizarin — Implementation Plan
 
-Status: **UI Foundation complete — next: remaining R5 external-change conflict hardening + Windows/macOS compatibility acceptance**
+Status: **R6 implementation active — R5 fidelity/conflict work complete; remaining Windows/WebView2 compatibility acceptance owner-deferred**
 
 ## 1. Progress
 
@@ -16,14 +16,17 @@ Status: **UI Foundation complete — next: remaining R5 external-change conflict
 - ✅ R5A — Markdown fidelity characterization
 - ✅ R5B — Markdown fidelity fixes
 - ✅ UI Foundation checkpoint — shadcn/ui primitives + visual convergence
-- ▶ R5 — External-change conflict hardening + Windows/macOS compatibility acceptance
-- ○ R6 — Folder/sidebar + multi-window routing
+- ✅ R5C — External-change conflict hardening
+- ◐ R5 platform compatibility acceptance — Windows 11/WebView2 remainder explicitly deferred by owner; **not passed**
+- ▶ R6 — Folder/sidebar + multi-window routing
 - ○ R7 — Source Mode + find/replace
 - ○ R8 — Settings/themes/export/OS integration/packaging
 
-R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 historically passed the Windows + macOS platform gate. R4 is complete. R5A/R5B have characterized the real production Markdown/file round-trip and resolved the two LOSSY items recorded by R5A; `R5_FIDELITY_MATRIX.md` is the binding record of current fidelity behavior.
+R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 historically passed the Windows + macOS platform gate. R4 is complete. R5A/R5B characterized the real production Markdown/file round-trip and resolved the two LOSSY items recorded by R5A. R5C completed the external-change conflict hardening checkpoint with no production save/lifecycle algorithm change required.
 
-The UI Foundation checkpoint is complete. Continue the remaining R5 conflict hardening plus supported-platform compatibility acceptance. Do not reopen completed UI Foundation, product design, lifecycle architecture, editor architecture, or R5A/R5B fidelity work unless a new regression is reproduced.
+Owner decision — 2026-08-16: the remaining R5 Windows 11/WebView2 Phase / Integration Gate is explicitly deferred and no longer blocks R6 implementation. This is a scheduling/risk decision, **not** evidence that the gate passed. The Windows/WebView2 obligation remains binding before v1 release and may be pulled forward earlier if R6/R7 exposes platform-sensitive behavior.
+
+The UI Foundation checkpoint and R5 fidelity/conflict work are complete. Current implementation starts with R6A under `docs/R6_FOLDER_SIDEBAR.md`. Do not reopen completed UI Foundation, product design, lifecycle architecture, editor architecture, or R5A/R5B/R5C work unless a new regression is reproduced.
 
 ## 2. Execution contract
 
@@ -37,6 +40,7 @@ Before implementation read, in order:
 6. `DESIGN_HANDOFF.md`
 7. this file
 8. `E2E_TESTING.md` when desktop interaction/testing is in scope
+9. the binding phase specification for the current phase (`R6_FOLDER_SIDEBAR.md` for R6)
 
 Rules:
 
@@ -74,9 +78,9 @@ Release targets:
 
 Current hosted-CI policy is intentionally smaller than the release matrix: `.github/workflows/ci.yml` is manual `workflow_dispatch` on `ubuntu-latest` to control hosted-runner usage while still providing typecheck, Vitest, frontend build and Rust-test verification on demand.
 
-This manual Ubuntu workflow is a convenience verification path, **not** cross-platform acceptance. Windows 11/WebView2 and macOS 14+/WKWebView remain the binding product matrix and must receive explicit target-platform verification before closing editor-sensitive compatibility gates and before release.
+This manual Ubuntu workflow is a convenience verification path, **not** cross-platform acceptance. Windows 11/WebView2 and macOS 14+/WKWebView remain the binding product matrix and must receive explicit target-platform verification before release. The deferred R5 Windows/WebView2 gate does not weaken this release requirement.
 
-Desktop E2E uses WebdriverIO + `@wdio/tauri-service`. Editor-sensitive phases additionally use the shared compatibility corpus on both supported engines.
+Desktop E2E uses WebdriverIO + `@wdio/tauri-service`. Editor-sensitive phases additionally use the shared compatibility corpus on both supported engines when their phase/release gate requires it.
 
 Platform product rule:
 
@@ -171,7 +175,7 @@ R4 must not add:
 
 R4 may use native platform facilities only where lifecycle correctness requires them, especially native Open/Save dialogs and guarded window-close behavior. Those entry points still route through one shared lifecycle contract.
 
-## 7. R5 — Markdown fidelity + conflict hardening ▶
+## 7. R5 — Markdown fidelity + conflict hardening / platform acceptance deferred
 
 ### Completed: R5A / R5B
 
@@ -185,7 +189,7 @@ R4 may use native platform facilities only where lifecycle correctness requires 
 
 ### Completed checkpoint: UI Foundation convergence ✅
 
-The UI Foundation checkpoint stabilized the application shell and lifecycle surfaces before the remaining R5 conflict/compatibility work and before R6 expands navigation UI.
+The UI Foundation checkpoint stabilized the application shell and lifecycle surfaces before R5 conflict work and R6 navigation UI.
 
 Completed scope:
 
@@ -198,26 +202,40 @@ Completed scope:
 - preserved lifecycle/file/editor architecture boundaries;
 - completed real macOS Tauri interaction acceptance for the checkpoint.
 
-Windows/WebView2 equivalent acceptance remains part of the supported-platform R5 compatibility gate rather than reopening the completed UI Foundation scope.
+### Completed: R5C conflict hardening ✅
 
-### Remaining R5 scope
+- every current Normal Save-capable path was mapped to automated conflict evidence;
+- repeated conflicts preserve disk bytes, dirty state and authoritative baseline;
+- Dirty Guard New/Open/Close cannot continue through an unresolved Save conflict;
+- same-target Save As remains Normal Save rather than force overwrite;
+- conflict → different-target Save As preserves the external original and moves identity to the new target;
+- deletion, replacement and raw-byte-only changes are pinned;
+- Open prepare→commit external-change behavior is pinned;
+- no watcher, polling, force overwrite, second lifecycle authority or new dependency was introduced.
 
-- external-change conflict hardening;
-- confirm no material conflict path is intentionally bypassed;
-- run the agreed editor-sensitive compatibility acceptance on both supported engines;
-- keep any new fidelity regression pinned by the real production round-trip path rather than a parallel parser.
+### Deferred platform acceptance
 
-Gate: no supported fixture silently loses semantic content and no detected material conflict is intentionally bypassed.
+The remaining Windows 11/WebView2 R5 compatibility acceptance was explicitly deferred by the owner on 2026-08-16 to avoid blocking R6 implementation. It is **not marked PASS** and remains part of the v1 release/platform verification obligation.
 
-## 8. R6 — Folder/sidebar + multi-window routing
+## 8. R6 — Folder/sidebar + multi-window routing ▶
 
-- introduce `FolderContext`;
-- explicit/implicit folder context;
-- Markdown file navigation;
-- symlink/containment safety;
-- sidebar switch reuses Open lifecycle;
-- Outline derives from active editor, never a Markdown mirror;
-- an approved `.md` / `.markdown` native file-drop entry may land here only by routing through the existing Open lifecycle; do not create a second open path.
+Binding implementation specification: `docs/R6_FOLDER_SIDEBAR.md`.
+
+Implementation slices:
+
+- **R6A** — Rust `FolderContext` + typed folder APIs;
+- **R6B** — Files sidebar + existing lifecycle routing;
+- **R6C** — ProseMirror-derived Outline;
+- **R6D** — R6 integration / acceptance.
+
+Core constraints:
+
+- one FolderContext per window;
+- FolderContext is navigation context, not writable-file ownership;
+- Markdown file navigation reuses the existing Open lifecycle;
+- symlink/containment safety stays Rust-authoritative;
+- Outline derives from active ProseMirror state, never a Markdown mirror;
+- no general file manager, watcher, polling, generic renderer filesystem bridge or workspace architecture.
 
 R6 is still document-navigation scope. Native menus, file associations, application lifecycle and broad OS polish remain R8.
 
@@ -266,11 +284,13 @@ Platform-integration review must additionally verify that:
 - Windows/macOS differences are intentional and localized;
 - no shell-string hack or platform-specific workaround replaces a stable public Tauri/OS API without review.
 
+Follow the staged verification policy in `REVIEW_PROCESS.md`: targeted during development/review, one appropriate final gate after code freeze, and real-product acceptance at the phase gate rather than after every small fix.
+
 ## 12. Release gate
 
 Before v1 release:
 
-- Windows 11 and macOS 14+ target-platform verification passes at the agreed release matrix;
+- Windows 11 and macOS 14+ target-platform verification passes at the agreed release matrix, including the deferred Windows/WebView2 compatibility obligation;
 - Rust/Vitest/E2E tests pass at the agreed matrix;
 - production Markdown fixture/fidelity tests pass;
 - manual Chinese IME/editor compatibility acceptance passes on both supported platforms;
