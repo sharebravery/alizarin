@@ -49,7 +49,7 @@ pub mod files;
 mod materialize;
 mod new;
 mod open;
-pub mod recovery;
+mod recovery;
 mod save;
 mod save_as;
 pub mod state;

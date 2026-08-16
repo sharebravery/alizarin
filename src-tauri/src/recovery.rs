@@ -13,6 +13,7 @@
 // - Per-record serialization via PathLanes;
 // - Clear is idempotent and only removes the private JSON record, never touches source files;
 // - Malformed or unsupported-version JSON returns typed read failure and is never deleted;
+// - Identity mismatch between file path and JSON recoveryId returns typed read failure;
 // - Short Documents lock for caller validation and provenance capture, released before I/O.
 
 use std::path::{Path, PathBuf};
@@ -27,7 +28,7 @@ use crate::state::AppState;
 /// Version-1 recovery record baseline provenance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RecoveryBaselineV1 {
+pub(crate) struct RecoveryBaselineV1 {
     pub exists: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
@@ -48,7 +49,7 @@ impl From<&DiskSnapshot> for RecoveryBaselineV1 {
 /// Version-1 recovery record source provenance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-pub enum RecoverySourceV1 {
+pub(crate) enum RecoverySourceV1 {
     #[serde(rename = "untitled")]
     Untitled,
     #[serde(rename = "file")]
@@ -62,7 +63,7 @@ pub enum RecoverySourceV1 {
 /// Version-1 recovery record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RecoveryRecordV1 {
+pub(crate) struct RecoveryRecordV1 {
     pub version: u32,
     pub recovery_id: Uuid,
     pub source: RecoverySourceV1,
@@ -78,7 +79,7 @@ pub struct RecoveryRecordV1 {
     rename_all = "kebab-case",
     rename_all_fields = "camelCase"
 )]
-pub enum CheckpointRecoveryResult {
+pub(crate) enum CheckpointRecoveryResult {
     Checkpointed {
         recovery_id: Uuid,
     },
@@ -91,7 +92,7 @@ pub enum CheckpointRecoveryResult {
     rename_all = "kebab-case",
     rename_all_fields = "camelCase"
 )]
-pub enum ClearRecoveryResult {
+pub(crate) enum ClearRecoveryResult {
     Cleared,
 }
 
@@ -102,7 +103,7 @@ pub enum ClearRecoveryResult {
     rename_all = "kebab-case",
     rename_all_fields = "camelCase"
 )]
-pub enum RecoveryError {
+pub(crate) enum RecoveryError {
     ReadFailed { message: String },
     WriteFailed { message: String },
     RecoveryError { message: String },
@@ -146,7 +147,7 @@ static E2E_RECOVERY_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::ne
 /// Resolve the recovery root directory.
 /// Under `e2e` feature, uses a process-scoped temp root to prevent polluting app local data.
 #[cfg(feature = "e2e")]
-pub fn resolve_recovery_dir(_app: &AppHandle) -> Result<PathBuf, RecoveryError> {
+pub(crate) fn resolve_recovery_dir(_app: &AppHandle) -> Result<PathBuf, RecoveryError> {
     let root = E2E_RECOVERY_ROOT.get_or_init(|| {
         let pid = std::process::id();
         let dir = std::env::temp_dir().join(format!("alizarin-e2e-recovery-{pid}"));
@@ -161,7 +162,8 @@ pub fn resolve_recovery_dir(_app: &AppHandle) -> Result<PathBuf, RecoveryError> 
 /// Derived under `app.path().app_local_data_dir() / recovery / v1`.
 /// Created lazily on first checkpoint.
 #[cfg(not(feature = "e2e"))]
-pub fn resolve_recovery_dir(app: &AppHandle) -> Result<PathBuf, RecoveryError> {
+#[allow(dead_code)]
+pub(crate) fn resolve_recovery_dir(app: &AppHandle) -> Result<PathBuf, RecoveryError> {
     let local_data_dir = app
         .path()
         .app_local_data_dir()
@@ -170,7 +172,7 @@ pub fn resolve_recovery_dir(app: &AppHandle) -> Result<PathBuf, RecoveryError> {
 }
 
 /// Core directory creation and canonicalization given a base app local data directory.
-pub fn resolve_recovery_dir_at(base_dir: &Path) -> Result<PathBuf, RecoveryError> {
+pub(crate) fn resolve_recovery_dir_at(base_dir: &Path) -> Result<PathBuf, RecoveryError> {
     let target_dir = base_dir.join("recovery").join("v1");
     std::fs::create_dir_all(&target_dir)
         .map_err(|err| RecoveryError::write_failed(format!("cannot create recovery directory: {err}")))?;
@@ -214,8 +216,85 @@ fn validate_caller_registered(
     Ok(())
 }
 
+/// Checkpoint recovery implementation parameterized by base app-local data directory and ID generator.
+pub(crate) fn checkpoint_recovery_with_generator<F>(
+    state: &AppState,
+    base_local_data_dir: &Path,
+    caller: &str,
+    recovery_id: Option<Uuid>,
+    edit_revision: u64,
+    markdown: &str,
+    mut generate_id: F,
+) -> Result<CheckpointRecoveryResult, RecoveryError>
+where
+    F: FnMut() -> Uuid,
+{
+    // 1. Short Documents lock to validate caller and capture provenance
+    let source = validate_caller_and_capture_provenance(state, caller)?;
+
+    // 2. Resolve/create canonical recovery/v1 root
+    let recovery_dir = resolve_recovery_dir_at(base_local_data_dir)?;
+
+    // 3. Acquire candidate PathLane BEFORE existence check and write within the lane lock
+    let write_record = |chosen_id: Uuid, record_path: &Path| -> Result<(), RecoveryError> {
+        let updated_at_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        let record = RecoveryRecordV1 {
+            version: 1,
+            recovery_id: chosen_id,
+            source: source.clone(),
+            edit_revision,
+            markdown: markdown.to_owned(),
+            updated_at_unix_ms,
+        };
+
+        let json_bytes = serde_json::to_vec(&record)
+            .map_err(|err| RecoveryError::write_failed(format!("failed to serialize recovery record: {err}")))?;
+
+        atomic_write(record_path, &json_bytes)
+            .map_err(|err| RecoveryError::write_failed(err))?;
+
+        Ok(())
+    };
+
+    let chosen_id = match recovery_id {
+        Some(id) => {
+            let record_path = recovery_dir.join(format!("{id}.json"));
+            let lane = state.path_lanes().acquire(&record_path);
+            let _lock = lane.lock();
+            write_record(id, &record_path)?;
+            id
+        }
+        None => loop {
+            let candidate_id = generate_id();
+            let candidate_path = recovery_dir.join(format!("{candidate_id}.json"));
+            let lane = state.path_lanes().acquire(&candidate_path);
+            let _lock = lane.lock();
+
+            let exists = candidate_path.try_exists().map_err(|err| {
+                RecoveryError::read_failed(format!(
+                    "cannot check existence of candidate recovery record {}: {err}",
+                    candidate_path.display()
+                ))
+            })?;
+
+            if !exists {
+                write_record(candidate_id, &candidate_path)?;
+                break candidate_id;
+            }
+        },
+    };
+
+    Ok(CheckpointRecoveryResult::Checkpointed {
+        recovery_id: chosen_id,
+    })
+}
+
 /// Checkpoint recovery implementation parameterized by base app-local data directory.
-pub fn checkpoint_recovery_at(
+pub(crate) fn checkpoint_recovery_at(
     state: &AppState,
     base_local_data_dir: &Path,
     caller: &str,
@@ -223,63 +302,19 @@ pub fn checkpoint_recovery_at(
     edit_revision: u64,
     markdown: &str,
 ) -> Result<CheckpointRecoveryResult, RecoveryError> {
-    // 1. Short Documents lock to validate caller and capture provenance
-    let source = validate_caller_and_capture_provenance(state, caller)?;
-
-    // 2. Resolve/create canonical recovery/v1 root
-    let recovery_dir = resolve_recovery_dir_at(base_local_data_dir)?;
-
-    // 3. Choose or generate recoveryId
-    let (chosen_id, record_path) = match recovery_id {
-        Some(id) => {
-            let path = recovery_dir.join(format!("{id}.json"));
-            (id, path)
-        }
-        None => {
-            loop {
-                let id = Uuid::new_v4();
-                let path = recovery_dir.join(format!("{id}.json"));
-                if !path.exists() {
-                    break (id, path);
-                }
-            }
-        }
-    };
-
-    // 4. Acquire record PathLane
-    let lane = state.path_lanes().acquire(&record_path);
-    let _lock = lane.lock();
-
-    // 5. Serialize RecoveryRecordV1
-    let updated_at_unix_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-
-    let record = RecoveryRecordV1 {
-        version: 1,
-        recovery_id: chosen_id,
-        source,
+    checkpoint_recovery_with_generator(
+        state,
+        base_local_data_dir,
+        caller,
+        recovery_id,
         edit_revision,
-        markdown: markdown.to_owned(),
-        updated_at_unix_ms,
-    };
-
-    let json_bytes = serde_json::to_vec(&record)
-        .map_err(|err| RecoveryError::write_failed(format!("failed to serialize recovery record: {err}")))?;
-
-    // 6. atomic_write
-    atomic_write(&record_path, &json_bytes)
-        .map_err(|err| RecoveryError::write_failed(err))?;
-
-    // 7. Return recoveryId
-    Ok(CheckpointRecoveryResult::Checkpointed {
-        recovery_id: chosen_id,
-    })
+        markdown,
+        Uuid::new_v4,
+    )
 }
 
 /// Clear recovery record implementation parameterized by base app-local data directory.
-pub fn clear_recovery_at(
+pub(crate) fn clear_recovery_at(
     state: &AppState,
     base_local_data_dir: &Path,
     caller: &str,
@@ -317,7 +352,7 @@ pub fn clear_recovery_at(
 
 /// Checkpoint recovery flow for the Tauri command.
 #[cfg(feature = "e2e")]
-pub fn checkpoint_recovery_flow(
+pub(crate) fn checkpoint_recovery_flow(
     state: &AppState,
     _app: &AppHandle,
     caller: &str,
@@ -336,7 +371,7 @@ pub fn checkpoint_recovery_flow(
 
 /// Checkpoint recovery flow for the Tauri command.
 #[cfg(not(feature = "e2e"))]
-pub fn checkpoint_recovery_flow(
+pub(crate) fn checkpoint_recovery_flow(
     state: &AppState,
     app: &AppHandle,
     caller: &str,
@@ -353,7 +388,7 @@ pub fn checkpoint_recovery_flow(
 
 /// Clear recovery flow for the Tauri command.
 #[cfg(feature = "e2e")]
-pub fn clear_recovery_flow(
+pub(crate) fn clear_recovery_flow(
     state: &AppState,
     _app: &AppHandle,
     caller: &str,
@@ -370,7 +405,7 @@ pub fn clear_recovery_flow(
 
 /// Clear recovery flow for the Tauri command.
 #[cfg(not(feature = "e2e"))]
-pub fn clear_recovery_flow(
+pub(crate) fn clear_recovery_flow(
     state: &AppState,
     app: &AppHandle,
     caller: &str,
@@ -386,21 +421,27 @@ pub fn clear_recovery_flow(
 /// Read and validate a version-1 recovery record from a base app-local data dir.
 ///
 /// Internal helper for tests and future R6.5D recovery flows.
-/// Returns typed ReadFailed if the file does not exist, is malformed JSON, or is an unsupported version.
+/// Returns typed ReadFailed if the file does not exist, is malformed JSON,
+/// has an unsupported version, or has a mismatched recovery_id.
 /// Never mutates or deletes the record on disk.
-pub fn read_recovery_record_at(
+#[allow(dead_code)]
+pub(crate) fn read_recovery_record_at(
     base_local_data_dir: &Path,
-    recovery_id: Uuid,
+    expected_recovery_id: Uuid,
 ) -> Result<RecoveryRecordV1, RecoveryError> {
     let record_path = base_local_data_dir
         .join("recovery")
         .join("v1")
-        .join(format!("{recovery_id}.json"));
-    read_recovery_record_file(&record_path)
+        .join(format!("{expected_recovery_id}.json"));
+    read_recovery_record_file(&record_path, expected_recovery_id)
 }
 
-/// Read and parse a recovery record file directly.
-pub fn read_recovery_record_file(record_path: &Path) -> Result<RecoveryRecordV1, RecoveryError> {
+/// Read and parse a recovery record file directly, verifying expected recovery_id.
+#[allow(dead_code)]
+pub(crate) fn read_recovery_record_file(
+    record_path: &Path,
+    expected_recovery_id: Uuid,
+) -> Result<RecoveryRecordV1, RecoveryError> {
     let bytes = std::fs::read(record_path)
         .map_err(|err| RecoveryError::read_failed(format!("cannot read recovery record {}: {err}", record_path.display())))?;
 
@@ -411,6 +452,15 @@ pub fn read_recovery_record_file(record_path: &Path) -> Result<RecoveryRecordV1,
         return Err(RecoveryError::read_failed(format!(
             "unsupported recovery record version {} (expected 1)",
             record.version
+        )));
+    }
+
+    if record.recovery_id != expected_recovery_id {
+        return Err(RecoveryError::read_failed(format!(
+            "recovery record identity mismatch in {}: expected {}, found {}",
+            record_path.display(),
+            expected_recovery_id,
+            record.recovery_id
         )));
     }
 
@@ -519,6 +569,46 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(files.len(), 1, "exactly one record must exist");
+    }
+
+    #[test]
+    fn deterministic_new_lineage_skips_existing_record_under_lane() {
+        let state = setup_state_with_window("main");
+        let base_dir = test_dir("skip-existing-candidate");
+
+        // 1. Create an existing recovery record with ID A
+        let existing_res = checkpoint_recovery_at(&state, &base_dir, "main", None, 100, "# Existing work")
+            .expect("create existing record");
+        let CheckpointRecoveryResult::Checkpointed { recovery_id: existing_id } = existing_res;
+
+        // 2. Next checkpoint provides a generator that first yields existing_id, then fresh_id
+        let fresh_id = Uuid::new_v4();
+        let sequence = vec![existing_id, fresh_id];
+        let mut iter = sequence.into_iter();
+
+        let new_res = checkpoint_recovery_with_generator(
+            &state,
+            &base_dir,
+            "main",
+            None,
+            1,
+            "# New work",
+            move || iter.next().expect("sequence has next"),
+        )
+        .expect("checkpoint with candidate collision must succeed by picking second id");
+
+        let CheckpointRecoveryResult::Checkpointed { recovery_id: chosen_id } = new_res;
+        assert_eq!(chosen_id, fresh_id, "must choose the fresh ID that didn't exist");
+
+        // 3. Existing record must NOT be overwritten
+        let existing_record = read_recovery_record_at(&base_dir, existing_id).expect("read existing record");
+        assert_eq!(existing_record.markdown, "# Existing work");
+        assert_eq!(existing_record.edit_revision, 100);
+
+        // 4. Fresh record must be written
+        let fresh_record = read_recovery_record_at(&base_dir, fresh_id).expect("read fresh record");
+        assert_eq!(fresh_record.markdown, "# New work");
+        assert_eq!(fresh_record.edit_revision, 1);
     }
 
     #[test]
@@ -735,19 +825,49 @@ mod tests {
         // 2. Version mismatch
         let mismatch_id = Uuid::new_v4();
         let mismatch_path = recovery_v1.join(format!("{mismatch_id}.json"));
-        let bad_version_json = r#"{
+        let bad_version_json = format!(
+            r#"{{
             "version": 999,
-            "recoveryId": "00000000-0000-0000-0000-000000000000",
-            "source": { "kind": "untitled" },
+            "recoveryId": "{mismatch_id}",
+            "source": {{ "kind": "untitled" }},
             "editRevision": 1,
             "markdown": "test",
             "updatedAtUnixMs": 1000
-        }"#;
+        }}"#
+        );
         fs::write(&mismatch_path, bad_version_json).unwrap();
 
         let err2 = read_recovery_record_at(&base_dir, mismatch_id).expect_err("must fail");
         assert!(matches!(err2, RecoveryError::ReadFailed { .. }));
         assert!(mismatch_path.exists(), "version mismatch record file must not be deleted");
+    }
+
+    #[test]
+    fn identity_mismatch_record_returns_read_failed_and_preserves_file() {
+        let base_dir = test_dir("identity-mismatch");
+        let recovery_v1 = base_dir.join("recovery").join("v1");
+        fs::create_dir_all(&recovery_v1).unwrap();
+
+        let file_id = Uuid::new_v4();
+        let inside_id = Uuid::new_v4();
+        let file_path = recovery_v1.join(format!("{file_id}.json"));
+
+        let mismatch_json = format!(
+            r#"{{
+            "version": 1,
+            "recoveryId": "{inside_id}",
+            "source": {{ "kind": "untitled" }},
+            "editRevision": 1,
+            "markdown": "corrupted identity",
+            "updatedAtUnixMs": 1000
+        }}"#
+        );
+        fs::write(&file_path, &mismatch_json).unwrap();
+
+        let err = read_recovery_record_at(&base_dir, file_id).expect_err("must fail on identity mismatch");
+        assert!(matches!(err, RecoveryError::ReadFailed { .. }));
+        assert!(file_path.exists(), "identity mismatched file must not be deleted");
+        assert_eq!(fs::read_to_string(&file_path).unwrap(), mismatch_json);
     }
 
     #[test]
