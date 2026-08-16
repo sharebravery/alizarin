@@ -2,7 +2,10 @@
 //
 // R6B Files tab coverage (R6_FOLDER_SIDEBAR.md §7, R6B_SHADCN_SIDEBAR.md §6):
 //
-// - no folder → quiet empty state with one Open Folder… action;
+// - no folder → quiet empty state with NO Open Folder CTA (R6.5A: the only
+//   Open Folder… entry lives in the titlebar document menu);
+// - the R6.5A typed seam triggers the same production open-folder path the
+//   menu command uses (native picker → existing adoption);
 // - opened folder → display name + lazy tree rows;
 // - lazy expand loads children once; collapse hides them and re-expand uses
 //   the cache without a second request;
@@ -11,14 +14,16 @@
 // - activeEntryId (Rust-derived) drives the active file row;
 // - folder open / entry open failures show compact inline errors and never
 //   touch the document;
-// - clicking a file routes through the App-provided lifecycle callback.
+// - clicking a file routes through the App-provided lifecycle callback;
+// - the folder header stays quiet: no persistent Change Folder text button,
+//   only the shadcn showOnHover SidebarMenuAction (R6.5A).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
 import { SidebarProvider } from '../src/components/ui/sidebar'
-import { FilesSidebar } from '../src/components/FilesSidebar'
+import { FilesSidebar, type FolderOpenSeam } from '../src/components/FilesSidebar'
 import type { FolderEntryOpenOutcome } from '../src/lifecycle/document-lifecycle-controller'
 import type { ListFolderChildrenResult, OpenFolderResult } from '../src/platform'
 
@@ -52,7 +57,11 @@ let container: HTMLElement
 let root: Root
 let onRecoveryError: ReturnType<typeof vi.fn>
 
-function renderSidebar(onOpenFolderEntry: (id: string) => Promise<FolderEntryOpenOutcome>, sessionId: string | null = null) {
+function renderSidebar(
+  onOpenFolderEntry: (id: string) => Promise<FolderEntryOpenOutcome>,
+  sessionId: string | null = null,
+  onRegisterFolderOpen?: (seam: FolderOpenSeam | null) => void,
+) {
   act(() => {
     root.render(
       <SidebarProvider>
@@ -60,9 +69,29 @@ function renderSidebar(onOpenFolderEntry: (id: string) => Promise<FolderEntryOpe
           sessionId={sessionId}
           onOpenFolderEntry={onOpenFolderEntry}
           onRecoveryError={onRecoveryError}
+          onRegisterFolderOpen={onRegisterFolderOpen}
         />
       </SidebarProvider>,
     )
+  })
+}
+
+/** Render and capture the R6.5A seam exactly like the App-level document menu
+ *  uses it, so tests drive the production open-folder path. */
+function renderSidebarWithSeam(
+  onOpenFolderEntry: (id: string) => Promise<FolderEntryOpenOutcome>,
+  sessionId: string | null = null,
+): FolderOpenSeam | null {
+  let seam: FolderOpenSeam | null = null
+  renderSidebar(onOpenFolderEntry, sessionId, (next) => {
+    seam = next
+  })
+  return seam
+}
+
+function openFolderViaSeam(seam: FolderOpenSeam | null): void {
+  act(() => {
+    seam?.openFolder()
   })
 }
 
@@ -166,12 +195,16 @@ describe('FilesSidebar', () => {
     root = createRoot(container)
   })
 
-  it('shows the quiet empty state with one Open Folder… action when no folder is open', () => {
+  it('shows the quiet empty state with no Open Folder CTA when no folder is open', () => {
     renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
 
-    expect(document.querySelector('[data-testid="files-open-folder"]')).not.toBeNull()
+    // R6.5A: the Sidebar must not keep a persistent Open Folder action; the
+    // only entry lives in the titlebar document menu.
+    expect(document.querySelector('[data-testid="files-open-folder"]')).toBeNull()
     expect(document.querySelector('[data-testid="file-row"]')).toBeNull()
-    expect(document.body.textContent).toContain('No folder open.')
+    expect(
+      document.querySelector('[data-testid="files-empty"]')?.textContent,
+    ).toContain('No folder')
   })
 
   it('renders the folder name and tree after opening a folder', async () => {
@@ -181,17 +214,72 @@ describe('FilesSidebar', () => {
       }
       return Promise.resolve({ kind: 'none' })
     })
-    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
 
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    openFolderViaSeam(seam)
     await flush()
 
     expect(document.querySelector('[data-testid="files-folder-name"]')?.textContent).toBe('docs-a')
     expect(folderRow('sub')).not.toBeNull()
     expect(fileRow('a.md')).not.toBeNull()
-    expect(document.querySelector('[data-testid="files-open-folder"]')).toBeNull()
+    expect(document.querySelector('[data-testid="files-empty"]')).toBeNull()
+    // The seam must keep calling the existing platform open-folder path.
+    expect(mockedInvoke).toHaveBeenCalledWith('open_folder')
+  })
+
+  it('keeps the folder header quiet: folder name only, no persistent Change Folder text button', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'open_folder') {
+        return Promise.resolve(ROOT_A)
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
+    openFolderViaSeam(seam)
+    await flush()
+
+    // The header shows only the folder name.
+    expect(document.querySelector('[data-testid="files-folder-name"]')?.textContent).toBe('docs-a')
+    // R6.5A: no persistent "Change Folder…" text button anywhere.
+    expect(document.body.textContent).not.toContain('Change Folder')
+
+    // The change-folder capability is the shadcn showOnHover SidebarMenuAction
+    // with an accessible icon name; at rest it is hidden on desktop.
+    const action = document.querySelector('[data-testid="files-change-folder"]')
+    expect(action).not.toBeNull()
+    expect(action?.getAttribute('aria-label')).toBe('Change folder')
+    expect(action?.classList.contains('opacity-0')).toBe(true)
+    expect(action?.classList.contains('md:opacity-0')).toBe(true)
+    expect(action?.classList.contains('group-hover/menu-item:opacity-100')).toBe(true)
+    expect(action?.classList.contains('group-focus-within/menu-item:opacity-100')).toBe(true)
+  })
+
+  it('the hover-only Change Folder action reuses the existing change-folder path', async () => {
+    let openFolderCalls = 0
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'open_folder') {
+        openFolderCalls += 1
+        return Promise.resolve(openFolderCalls === 1 ? ROOT_A : ROOT_B)
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
+    openFolderViaSeam(seam)
+    await flush()
+    expect(document.querySelector('[data-testid="files-folder-name"]')?.textContent).toBe('docs-a')
+
+    // The hover action runs the exact same production open-folder flow
+    // (platform.folders.openFolder → existing adoption path), not a second
+    // folder lifecycle.
+    act(() => {
+      ;(document.querySelector('[data-testid="files-change-folder"]') as HTMLButtonElement).click()
+    })
+    await flush()
+
+    expect(mockedInvoke).toHaveBeenCalledWith('open_folder')
+    expect(document.querySelector('[data-testid="files-folder-name"]')?.textContent).toBe('docs-b')
+    expect(fileRow('b.md')).not.toBeNull()
+    expect(fileRow('a.md')).toBeNull()
   })
 
   it('lazily loads children on expand and keeps them cached across collapse', async () => {
@@ -204,10 +292,8 @@ describe('FilesSidebar', () => {
       }
       return Promise.resolve({ kind: 'none' })
     })
-    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
+    openFolderViaSeam(seam)
     await flush()
 
     // Expand: lazy request fires once and nested rows appear.
@@ -252,10 +338,8 @@ describe('FilesSidebar', () => {
       }
       return Promise.resolve({ kind: 'none' })
     })
-    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
+    openFolderViaSeam(seam)
     await flush()
     act(() => {
       folderRow('sub')?.click()
@@ -292,10 +376,8 @@ describe('FilesSidebar', () => {
       }
       return Promise.resolve({ kind: 'none' })
     })
-    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
+    openFolderViaSeam(seam)
     await flush()
 
     // Expand sub: the list request stays in flight.
@@ -392,13 +474,11 @@ describe('FilesSidebar', () => {
       }
       return Promise.resolve({ kind: 'none' })
     })
-    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
     await flush()
 
     // The user opens a folder while the mount snapshot is still in flight.
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    openFolderViaSeam(seam)
     await flush()
     expect(document.querySelector('[data-testid="files-folder-name"]')?.textContent).toBe('docs-a')
 
@@ -435,11 +515,9 @@ describe('FilesSidebar', () => {
       }
       return Promise.resolve({ kind: 'none' })
     })
-    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null)
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }), null)
     await flush()
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    openFolderViaSeam(seam)
     await flush()
     expect(fileRow('a.md')?.getAttribute('aria-current')).toBeNull()
 
@@ -457,16 +535,13 @@ describe('FilesSidebar', () => {
       }
       return Promise.resolve({ kind: 'none' })
     })
-    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
-
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
+    openFolderViaSeam(seam)
     await flush()
 
     expect(errorText()).toBe('Could not read this folder.')
     expect(document.body.textContent).not.toContain('boom')
-    expect(document.querySelector('[data-testid="files-open-folder"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="files-empty"]')).not.toBeNull()
   })
 
   it('routes file clicks through the lifecycle callback and shows entry errors compactly', async () => {
@@ -483,10 +558,8 @@ describe('FilesSidebar', () => {
           : { kind: 'canceled' },
       )
     })
-    renderSidebar(onOpenFolderEntry)
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    const seam = renderSidebarWithSeam(onOpenFolderEntry)
+    openFolderViaSeam(seam)
     await flush()
 
     act(() => {
@@ -553,13 +626,11 @@ describe('FilesSidebar', () => {
       }
       return Promise.resolve({ kind: 'canceled' })
     })
-    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
     await flush()
 
     // Open folder A (its snapshot request stays in flight).
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    openFolderViaSeam(seam)
     await flush()
 
     // Switch to folder B while A's snapshot is still pending.
@@ -616,11 +687,8 @@ describe('FilesSidebar', () => {
       }
       return Promise.resolve({ kind: 'none' })
     })
-    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
-
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
+    openFolderViaSeam(seam)
     await flush()
 
     expect(onRecoveryError).toHaveBeenCalledTimes(1)
@@ -650,10 +718,8 @@ describe('FilesSidebar', () => {
       }
       return Promise.resolve({ kind: 'none' })
     })
-    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
+    openFolderViaSeam(seam)
     await flush()
 
     act(() => {
@@ -672,11 +738,8 @@ describe('FilesSidebar', () => {
       }
       return Promise.resolve({ kind: 'none' })
     })
-    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
-
-    act(() => {
-      document.querySelector<HTMLButtonElement>('[data-testid="files-open-folder"]')?.click()
-    })
+    const seam = renderSidebarWithSeam(() => Promise.resolve({ kind: 'canceled' }))
+    openFolderViaSeam(seam)
     await flush()
 
     expect(onRecoveryError).not.toHaveBeenCalled()

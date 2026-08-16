@@ -36,6 +36,10 @@ import {
  * presentation surface: every command is a prop wired by the App to the
  * existing DocumentLifecycleController / platform boundary - no command bus,
  * service, store or queue. The menu also owns no lifecycle state.
+ * R6.5A moves Open Folder… into this menu (the Files sidebar no longer keeps
+ * a persistent Open Folder CTA): the menu command is a prop wired by the App
+ * to the narrow typed folder-open seam, which runs the exact production
+ * `platform.folders.openFolder()` flow - no second folder lifecycle.
  * UI Foundation: the overflow menu is the shadcn/ui DropdownMenu primitive on
  * Base UI using its default modal interaction (the primitive owns the inert
  * backdrop and outside-press/Escape dismissal); commands, shortcut display
@@ -65,6 +69,7 @@ export type TitlebarProps = {
   state: DocumentLifecycleState | null
   onNewDocument: () => void
   onOpenFile: () => void
+  onOpenFolder: () => void
   onSave: () => void
   onSaveAs: () => void
   onNewWindow: () => void
@@ -76,6 +81,7 @@ export function Titlebar({
   state,
   onNewDocument,
   onOpenFile,
+  onOpenFolder,
   onSave,
   onSaveAs,
   onNewWindow,
@@ -242,6 +248,13 @@ export function Titlebar({
           >
             <span>{lifecycleCopy.documentMenu.openFile}</span>
             <span className="text-[9px] text-faint">{shortcut.openFile}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+            data-testid="document-menu-open-folder"
+            onClick={() => run(onOpenFolder)}
+          >
+            <span>{lifecycleCopy.documentMenu.openFolder}</span>
           </DropdownMenuItem>
           <DropdownMenuItem
             className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"

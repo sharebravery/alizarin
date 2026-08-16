@@ -4,7 +4,8 @@
 // - macOS collapsed-sidebar traffic-light clearance and the Sidebar chrome
 //   drag spacer (startup default size is covered by startup-window.spec);
 // - titlebar and editor are one continuous visual plane (no bottom border);
-// - overflow DropdownMenu: five commands, Alizarin styling, Escape close,
+// - overflow DropdownMenu: six commands (R6.5A adds Open Folder…),
+//   Alizarin styling, Escape close,
 //   keyboard Arrow/Enter activation;
 // - Dirty Guard Dialog: Save initial focus, Escape, inert backdrop, Discard
 //   proceeds (Tab containment / Enter activation are native keyboard
@@ -224,13 +225,13 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
     await browser.saveScreenshot('/tmp/alizarin-ui-titlebar.png')
   })
 
-  it('opens the overflow menu with five commands, Alizarin styling, and closes on Escape', async () => {
+  it('opens the overflow menu with six commands, Alizarin styling, and closes on Escape', async () => {
     await openOverflowMenu()
 
     const menu = await $('[data-testid="document-menu"]')
     assert.equal(await menu.getAttribute('role'), 'menu')
     const items = await menu.$$('[role="menuitem"]')
-    assert.equal(items.length, 5, 'menu must render exactly five commands')
+    assert.equal(items.length, 6, 'menu must render exactly six commands')
     const menuStyle = await computedStyles('[data-testid="document-menu"]', [
       'width',
       'border-radius',

@@ -16,6 +16,7 @@ export const lifecycleCopy = {
     openMenu: 'Document menu',
     newDocument: 'New Document',
     openFile: 'Open File…',
+    openFolder: 'Open Folder…',
     save: 'Save',
     saveAs: 'Save As…',
     newWindow: 'New Window',

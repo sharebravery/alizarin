@@ -9,6 +9,7 @@ import { LifecycleErrorDialog } from '@/components/LifecycleErrorDialog'
 import { RecoveryErrorBanner } from '@/components/RecoveryErrorBanner'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import type { FolderOpenSeam } from '@/components/FilesSidebar'
 import { platform } from '@/platform'
 import type {
   DirtyGuardChoice,
@@ -49,6 +50,11 @@ import { DocumentLifecycleController } from '@/lifecycle/document-lifecycle-cont
  * in the dialog loops through the public Save As flow on repeated failures),
  * and document shortcuts are disabled while a blocking lifecycle dialog is
  * open so they never queue behind the active identity operation.
+ * R6.5A moves Open Folder… into the titlebar document menu. App holds one
+ * narrow typed seam (`FolderOpenSeam`) registered by FilesSidebar: the menu
+ * command invokes it, so the command keeps running the exact existing
+ * `platform.folders.openFolder()` / FilesSidebar adoption path. No folder
+ * data, DOM/window custom events or Zustand folder state are involved.
  */
 
 /**
@@ -77,6 +83,16 @@ function App() {
   if (controllerRef.current === null) {
     controllerRef.current = new DocumentLifecycleController()
   }
+  // R6.5A: narrow typed seam to the existing FilesSidebar open-folder flow.
+  // The titlebar document menu only triggers the seam; the native picker and
+  // folder result stay inside FilesSidebar's adoption path.
+  const folderOpenSeamRef = useRef<FolderOpenSeam | null>(null)
+  const registerFolderOpenSeam = useCallback((seam: FolderOpenSeam | null) => {
+    folderOpenSeamRef.current = seam
+  }, [])
+  const handleOpenFolder = useCallback(() => {
+    folderOpenSeamRef.current?.openFolder()
+  }, [])
   // R6C: the editor-owned OutlinePort is shell presentation state only - it is
   // delivered once per editor mount (destroyed with the editor) and passed
   // straight down to the Outline tab. Zustand keeps owning shared shell UI
@@ -364,6 +380,7 @@ function App() {
           sessionId={lifecycleState?.sessionId ?? null}
           onOpenFolderEntry={handleOpenFolderEntry}
           onRecoveryError={handleReportRecoveryError}
+          onRegisterFolderOpen={registerFolderOpenSeam}
           outlinePort={outlinePort}
         />
         <div className="flex min-w-0 flex-1 flex-col">
@@ -371,6 +388,7 @@ function App() {
             state={lifecycleState}
             onNewDocument={handleNewDocument}
             onOpenFile={handleOpenFile}
+            onOpenFolder={handleOpenFolder}
             onSave={handleSave}
             onSaveAs={handleSaveAs}
             onNewWindow={handleNewWindow}
