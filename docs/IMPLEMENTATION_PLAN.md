@@ -1,6 +1,6 @@
 # Alizarin — Implementation Plan
 
-Status: **R5A/R5B Markdown fidelity complete — next: UI Foundation checkpoint, then remaining R5 conflict/compatibility acceptance**
+Status: **UI Foundation complete — next: remaining R5 external-change conflict hardening + Windows/macOS compatibility acceptance**
 
 ## 1. Progress
 
@@ -15,26 +15,28 @@ Status: **R5A/R5B Markdown fidelity complete — next: UI Foundation checkpoint,
 - ✅ R4 — Document lifecycle + FileSession
 - ✅ R5A — Markdown fidelity characterization
 - ✅ R5B — Markdown fidelity fixes
-- ▶ UI Foundation checkpoint — shadcn/ui primitives + visual convergence
-- ○ R5 — External-change conflict hardening + Windows/macOS compatibility acceptance
+- ✅ UI Foundation checkpoint — shadcn/ui primitives + visual convergence
+- ▶ R5 — External-change conflict hardening + Windows/macOS compatibility acceptance
 - ○ R6 — Folder/sidebar + multi-window routing
 - ○ R7 — Source Mode + find/replace
 - ○ R8 — Settings/themes/export/OS integration/packaging
 
 R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 historically passed the Windows + macOS platform gate. R4 is complete. R5A/R5B have characterized the real production Markdown/file round-trip and resolved the two LOSSY items recorded by R5A; `R5_FIDELITY_MATRIX.md` is the binding record of current fidelity behavior.
 
-The immediate UI Foundation checkpoint is a small implementation-convergence pass only. It does not reopen product design, lifecycle architecture or editor architecture. After it lands, finish the remaining R5 conflict hardening plus supported-platform compatibility acceptance. Do not redo completed R5A/R5B fidelity work unless a new regression is reproduced.
+The UI Foundation checkpoint is complete. Continue the remaining R5 conflict hardening plus supported-platform compatibility acceptance. Do not reopen completed UI Foundation, product design, lifecycle architecture, editor architecture, or R5A/R5B fidelity work unless a new regression is reproduced.
 
 ## 2. Execution contract
 
 Before implementation read, in order:
 
 1. `PRD.md`
-2. `ARCHITECTURE.md`
-3. `DOCUMENT_LIFECYCLE.md`
-4. `FILE_SAFETY.md`
-5. `DESIGN_HANDOFF.md`
-6. this file
+2. `REVIEW_PROCESS.md`
+3. `ARCHITECTURE.md`
+4. `DOCUMENT_LIFECYCLE.md`
+5. `FILE_SAFETY.md`
+6. `DESIGN_HANDOFF.md`
+7. this file
+8. `E2E_TESTING.md` when desktop interaction/testing is in scope
 
 Rules:
 
@@ -181,37 +183,22 @@ R4 may use native platform facilities only where lifecycle correctness requires 
 - the current requested corpus has no remaining LOSSY construct;
 - exact current behavior is recorded in `R5_FIDELITY_MATRIX.md`.
 
-### Immediate checkpoint: UI Foundation convergence
+### Completed checkpoint: UI Foundation convergence ✅
 
-This checkpoint lands before the remaining R5 conflict/compatibility work so existing lifecycle surfaces and shell primitives are stabilized before further UI-bearing work and before R6 expands navigation UI.
+The UI Foundation checkpoint stabilized the application shell and lifecycle surfaces before the remaining R5 conflict/compatibility work and before R6 expands navigation UI.
 
-Scope is intentionally small:
+Completed scope:
 
-- initialize shadcn/ui only as needed by current production UI;
-- add only the currently required `Button`, `Dialog` and `DropdownMenu` primitives;
-- keep Alizarin semantic tokens + Tailwind as the visual authority;
-- migrate `DirtyGuardDialog` and `LifecycleErrorDialog` onto shared Dialog/Button primitives without changing their product contracts;
-- migrate the Titlebar overflow menu onto DropdownMenu without changing commands, shortcuts or callbacks;
-- remove the titlebar/editor horizontal separator so both remain one continuous visual plane;
-- keep Sidebar/editor vertical separation as a valid navigation/content boundary;
-- do not touch `DocumentLifecycleController`, `DocumentPort`, Rust file/session logic or Milkdown/ProseMirror editor-internal UI.
+- initialized shadcn/ui only for production UI that needed it;
+- added the required project-owned generic primitives on Base UI;
+- kept Alizarin semantic tokens + Tailwind as the visual authority;
+- migrated lifecycle dialogs and titlebar menu without changing their product contracts;
+- removed the titlebar/editor horizontal separator so both remain one continuous visual plane;
+- kept Sidebar/editor vertical separation as the navigation/content boundary;
+- preserved lifecycle/file/editor architecture boundaries;
+- completed real macOS Tauri interaction acceptance for the checkpoint.
 
-Behavior that must survive the migration:
-
-- Dirty Guard initial focus = Save; Escape = Cancel; Discard is never implicit; overlay/backdrop click never authorizes an action;
-- conflict/write/read error actions and focus semantics remain exactly as approved;
-- blocking lifecycle dialogs continue to suppress document shortcuts rather than queueing them behind an identity operation;
-- focus restoration remains owned by the lifecycle flow; the UI primitive must not introduce an automatic focus transition that interferes with a following native Open/Save dialog;
-- existing component/controller tests remain behaviorally equivalent and are not weakened.
-
-Verification:
-
-- `pnpm typecheck`;
-- `pnpm test`;
-- `pnpm build`;
-- real Tauri visual/interaction check for Dialog/Menu styling and the continuous titlebar/editor plane.
-
-No R6 feature work is part of this checkpoint.
+Windows/WebView2 equivalent acceptance remains part of the supported-platform R5 compatibility gate rather than reopening the completed UI Foundation scope.
 
 ### Remaining R5 scope
 
