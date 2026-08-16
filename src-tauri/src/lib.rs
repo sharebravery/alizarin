@@ -30,6 +30,13 @@
 // window releases its active path ownership, its WindowState and ONLY its own
 // pending ops through the existing `Documents::remove_window` - no registry,
 // close service or close token is introduced.
+// R6A adds the folder navigation core (`folder.rs`) and its three narrow
+// commands (`open_folder`, `list_folder_children`, `prepare_open_folder_entry`):
+// a per-window navigation `FolderContext`, native Open Folder, lazy
+// immediate-children listing and folder-entry Open preparation that delegates
+// into the existing `open.rs` authority. FolderContext is navigation state
+// only - it never owns files, never replaces `path_owners` and stores no
+// Markdown (R6_FOLDER_SIDEBAR.md §3-6).
 //
 // Do not add a generic filesystem bridge, a command dispatcher, or
 // coordinator services here.
@@ -37,6 +44,7 @@
 mod commands;
 pub mod documents;
 mod error;
+mod folder;
 pub mod files;
 mod new;
 mod open;
@@ -49,7 +57,8 @@ use tauri::Manager;
 
 use commands::{
     abort_open, abort_save_as, clear_active, commit_open, commit_save_as, identity, new_window,
-    open_document, save_as_document, save_document,
+    list_folder_children, open_document, open_folder, prepare_open_folder_entry, save_as_document,
+    save_document,
 };
 #[cfg(feature = "e2e")]
 use commands::{open_file_for_e2e, poison_documents};
@@ -122,6 +131,9 @@ pub fn run() {
             save_as_document,
             commit_save_as,
             abort_save_as,
+            open_folder,
+            list_folder_children,
+            prepare_open_folder_entry,
             poison_documents,
             open_file_for_e2e
         ]
@@ -140,7 +152,10 @@ pub fn run() {
             clear_active,
             save_as_document,
             commit_save_as,
-            abort_save_as
+            abort_save_as,
+            open_folder,
+            list_folder_children,
+            prepare_open_folder_entry
         ]
     }
 

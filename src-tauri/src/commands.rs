@@ -20,6 +20,12 @@
 // is parented to the invoking `WebviewWindow` and the renderer sends ONLY
 // Markdown - never a writable path (DOCUMENT_LIFECYCLE.md §9). A canceled
 // dialog returns the typed `canceled` outcome without changing identity.
+// R6A adds the narrow folder commands (`open_folder`,
+// `list_folder_children`, `prepare_open_folder_entry`) on top of `folder.rs`:
+// the native Open Folder picker runs here on the privileged side and the
+// renderer never supplies a path; entry ids are relative navigation ids that
+// Rust re-resolves and re-validates under the caller window's canonical
+// FolderContext at action time (R6_FOLDER_SIDEBAR.md §4-6).
 
 use std::path::PathBuf;
 
@@ -29,6 +35,11 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use uuid::Uuid;
 
 use crate::error::{CommandError, CommandResult};
+use crate::folder::{
+    list_folder_children_core, open_folder_flow, prepare_folder_entry_core,
+    ListFolderChildrenError, ListFolderChildrenResult, OpenFolderError, OpenFolderResult,
+    PrepareFolderEntryError,
+};
 use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
 use crate::open::{
     abort_open_core, commit_open_core, open_flow, AbortOpenResult, OpenCommitResult,
@@ -140,6 +151,61 @@ pub fn abort_open(
     op_id: Uuid,
 ) -> Result<AbortOpenResult, OpenDocumentError> {
     abort_open_core(&state, window.label(), op_id)
+}
+
+/// Open a folder through the native folder picker and set (or replace) the
+/// caller window's `FolderContext`.
+///
+/// The picker runs on the privileged Rust side and is parented to the
+/// invoking `WebviewWindow`; the renderer never supplies a path
+/// (R6_FOLDER_SIDEBAR.md §4). Cancel returns `canceled` without any state
+/// change; otherwise the result carries the canonical root's display name
+/// and its immediate children. Only the caller window's folder context is
+/// touched - other windows and the active document are never affected.
+#[tauri::command]
+pub async fn open_folder(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<OpenFolderResult, OpenFolderError> {
+    let picked = pick_folder_target(&window, &app).await?;
+    open_folder_flow(&state, window.label(), picked)
+}
+
+/// Lazy immediate-children listing inside the caller window's authoritative
+/// `FolderContext`.
+///
+/// `parent_entry_id` is an optional relative navigation id (`None` = the
+/// canonical root). Rust re-resolves and re-validates every id under the
+/// canonical root at action time: only real directories and `.md` /
+/// `.markdown` regular files are returned, symlinks are never traversed and
+/// containment is enforced (R6_FOLDER_SIDEBAR.md §4-5).
+#[tauri::command]
+pub fn list_folder_children(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    parent_entry_id: Option<String>,
+) -> Result<ListFolderChildrenResult, ListFolderChildrenError> {
+    list_folder_children_core(&state, window.label(), parent_entry_id.as_deref())
+}
+
+/// Prepare an Open identity transition for a folder entry by delegating into
+/// the existing Open preparation authority.
+///
+/// The renderer passes only the Rust-issued relative entry id - never an
+/// absolute writable path. The entry is re-resolved and re-validated against
+/// the caller's canonical `FolderContext` (containment, no symlink
+/// component, existing regular `.md` / `.markdown` file) and then handed to
+/// the exact same Open core native Open uses, preserving `prepared` /
+/// `already-open` / `busy` / `read-failed` semantics
+/// (R6_FOLDER_SIDEBAR.md §6).
+#[tauri::command]
+pub fn prepare_open_folder_entry(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    entry_id: String,
+) -> Result<OpenDocumentResult, PrepareFolderEntryError> {
+    prepare_folder_entry_core(&state, window.label(), &entry_id)
 }
 
 /// New: clear the caller's active identity (session + path owner), making the
@@ -271,6 +337,31 @@ async fn pick_open_target(
         Some(FilePath::Path(path)) => Ok(Some(path)),
         Some(FilePath::Url(url)) => Err(OpenDocumentError::read_failed_message(format!(
             "native Open dialog returned a non-file result: {url}"
+        ))),
+        None => Ok(None),
+    }
+}
+
+/// Resolve the native Open Folder picker to a filesystem path.
+///
+/// `None` means the user canceled. Only directory paths are accepted; a URL
+/// result (possible on some platforms for scoped/storage flows) is a typed
+/// read failure. The picker is parented to the invoking `WebviewWindow`,
+/// matching the native multi-window product model (ARCHITECTURE.md §10.1).
+async fn pick_folder_target(
+    window: &WebviewWindow,
+    app: &AppHandle,
+) -> Result<Option<PathBuf>, OpenFolderError> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title("Open Folder")
+        .blocking_pick_folder();
+    match picked {
+        Some(FilePath::Path(path)) => Ok(Some(path)),
+        Some(FilePath::Url(url)) => Err(OpenFolderError::read_failed_message(format!(
+            "native Open Folder picker returned a non-file result: {url}"
         ))),
         None => Ok(None),
     }

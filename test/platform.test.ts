@@ -28,6 +28,9 @@ import {
   saveAsDocument,
   commitSaveAs,
   abortSaveAs,
+  openFolder,
+  listFolderChildren,
+  prepareOpenFolderEntry,
   toCommandError,
 } from '../src/platform'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -608,5 +611,218 @@ describe('platform.documents Save As boundary (R4D2)', () => {
     expect(saveAsDocument.length).toBe(1)
     expect(commitSaveAs.length).toBe(1)
     expect(abortSaveAs.length).toBe(1)
+  })
+})
+
+describe('platform.folders boundary (R6A)', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset()
+    mockedInvoke.mockImplementation(() => Promise.resolve({ kind: 'canceled' }))
+  })
+
+  it('exposes typed openFolder/listFolderChildren/prepareOpenFolderEntry entries', () => {
+    expect(typeof platform.folders.openFolder).toBe('function')
+    expect(typeof platform.folders.listFolderChildren).toBe('function')
+    expect(typeof platform.folders.prepareOpenFolderEntry).toBe('function')
+    expect(platform.folders.openFolder).toBe(openFolder)
+    expect(platform.folders.listFolderChildren).toBe(listFolderChildren)
+    expect(platform.folders.prepareOpenFolderEntry).toBe(prepareOpenFolderEntry)
+  })
+
+  it('openFolder invokes open_folder with no renderer path or args', async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'opened',
+      displayName: 'docs',
+      children: [
+        { id: 'sub', name: 'sub', kind: 'folder' },
+        { id: 'a.md', name: 'a.md', kind: 'file' },
+      ],
+    })
+    const result = await platform.folders.openFolder()
+    expect(mockedInvoke).toHaveBeenCalledWith('open_folder')
+    expect(result).toEqual({
+      kind: 'opened',
+      displayName: 'docs',
+      children: [
+        { id: 'sub', name: 'sub', kind: 'folder' },
+        { id: 'a.md', name: 'a.md', kind: 'file' },
+      ],
+    })
+  })
+
+  it('openFolder resolves canceled and rejects read-failed / recovery-error', async () => {
+    mockedInvoke.mockResolvedValueOnce({ kind: 'canceled' })
+    await expect(platform.folders.openFolder()).resolves.toEqual({
+      kind: 'canceled',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'boom' })
+    await expect(platform.folders.openFolder()).rejects.toEqual({
+      kind: 'read-failed',
+      message: 'boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
+    await expect(platform.folders.openFolder()).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'boom',
+    })
+  })
+
+  it('listFolderChildren omits parentEntryId for the root listing', async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'children',
+      children: [{ id: 'a.md', name: 'a.md', kind: 'file' }],
+    })
+    const result = await platform.folders.listFolderChildren()
+    expect(mockedInvoke).toHaveBeenCalledWith('list_folder_children')
+    expect(result).toEqual({
+      kind: 'children',
+      children: [{ id: 'a.md', name: 'a.md', kind: 'file' }],
+    })
+  })
+
+  it('listFolderChildren passes exactly the relative parentEntryId', async () => {
+    mockedInvoke.mockResolvedValueOnce({ kind: 'children', children: [] })
+    const result = await platform.folders.listFolderChildren('sub')
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('list_folder_children')
+    expect(Object.keys(args).sort()).toEqual(['parentEntryId'])
+    expect(args.parentEntryId).toBe('sub')
+    expect(result).toEqual({ kind: 'children', children: [] })
+  })
+
+  it('listFolderChildren rejects the stable semantic error kinds', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'no-folder-context' })
+    await expect(platform.folders.listFolderChildren()).rejects.toEqual({
+      kind: 'no-folder-context',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({
+      kind: 'entry-unavailable',
+      message: 'gone',
+    })
+    await expect(platform.folders.listFolderChildren('ghost')).rejects.toEqual({
+      kind: 'entry-unavailable',
+      message: 'gone',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'boom' })
+    await expect(platform.folders.listFolderChildren('sub')).rejects.toEqual({
+      kind: 'read-failed',
+      message: 'boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
+    await expect(platform.folders.listFolderChildren()).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'boom',
+    })
+  })
+
+  it('prepareOpenFolderEntry passes exactly the relative entryId - never a path', async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: '44444444-4444-4444-8444-444444444444',
+      markdown: '# hello\n',
+      displayPath: 'a.md',
+    })
+    const result = await platform.folders.prepareOpenFolderEntry('sub/a.md')
+
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    const [command, args] = mockedInvoke.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ]
+    expect(command).toBe('prepare_open_folder_entry')
+    expect(Object.keys(args).sort()).toEqual(['entryId'])
+    expect(args.entryId).toBe('sub/a.md')
+    expect(result).toEqual({
+      kind: 'prepared',
+      opId: '44444444-4444-4444-8444-444444444444',
+      markdown: '# hello\n',
+      displayPath: 'a.md',
+    })
+  })
+
+  it('prepareOpenFolderEntry resolves the existing already-open/busy semantics', async () => {
+    mockedInvoke.mockResolvedValueOnce({
+      kind: 'already-open',
+      window: 'editor-1',
+      displayPath: 'a.md',
+    })
+    await expect(platform.folders.prepareOpenFolderEntry('a.md')).resolves.toEqual({
+      kind: 'already-open',
+      window: 'editor-1',
+      displayPath: 'a.md',
+    })
+
+    mockedInvoke.mockResolvedValueOnce({ kind: 'busy', displayPath: 'a.md' })
+    await expect(platform.folders.prepareOpenFolderEntry('a.md')).resolves.toEqual({
+      kind: 'busy',
+      displayPath: 'a.md',
+    })
+  })
+
+  it('prepareOpenFolderEntry rejects the stable semantic error kinds', async () => {
+    mockedInvoke.mockRejectedValueOnce({ kind: 'no-folder-context' })
+    await expect(platform.folders.prepareOpenFolderEntry('a.md')).rejects.toEqual({
+      kind: 'no-folder-context',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({
+      kind: 'entry-unavailable',
+      message: 'not markdown',
+    })
+    await expect(platform.folders.prepareOpenFolderEntry('notes.txt')).rejects.toEqual({
+      kind: 'entry-unavailable',
+      message: 'not markdown',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'boom' })
+    await expect(platform.folders.prepareOpenFolderEntry('a.md')).rejects.toEqual({
+      kind: 'read-failed',
+      message: 'boom',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({
+      kind: 'superseded',
+      opId: '44444444-4444-4444-8444-444444444444',
+    })
+    await expect(platform.folders.prepareOpenFolderEntry('a.md')).rejects.toEqual({
+      kind: 'superseded',
+      opId: '44444444-4444-4444-8444-444444444444',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({
+      kind: 'already-open',
+      window: 'editor-1',
+      displayPath: 'a.md',
+    })
+    await expect(platform.folders.prepareOpenFolderEntry('a.md')).rejects.toEqual({
+      kind: 'already-open',
+      window: 'editor-1',
+      displayPath: 'a.md',
+    })
+
+    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
+    await expect(platform.folders.prepareOpenFolderEntry('a.md')).rejects.toEqual({
+      kind: 'recovery-error',
+      message: 'boom',
+    })
+  })
+
+  it('exposes no path parameter on any folder wrapper', () => {
+    // The renderer can never supply a path: the native picker is Rust-side,
+    // listing takes only a relative parent id and prepare takes only a
+    // relative entry id (R6_FOLDER_SIDEBAR.md §4).
+    expect(openFolder.length).toBe(0)
+    expect(listFolderChildren.length).toBe(1)
+    expect(prepareOpenFolderEntry.length).toBe(1)
   })
 })
