@@ -2,9 +2,9 @@
 
 Status: **Binding cross-phase testing specification**
 
-This document defines stable desktop E2E viewport and focus semantics. It is intentionally independent from the product's current first-launch window size so ordinary E2E tests do not churn when product window defaults or later window-state persistence change.
+This document defines stable desktop E2E viewport/focus semantics and the risk-based verification gates used during implementation and review. It is intentionally independent from the product's current first-launch window size so ordinary E2E tests do not churn when product window defaults or later window-state persistence change.
 
-For E2E viewport semantics, this document supersedes older checkpoint-specific viewport lists in `docs/UI_FOUNDATION.md`.
+For E2E viewport/focus and verification-gate semantics, this document supersedes older checkpoint-specific instructions in `docs/UI_FOUNDATION.md`.
 
 ## 1. Pixel semantics
 
@@ -170,9 +170,143 @@ autofocus E2E
 
 Do not couple one category to another merely because their current dimensions or setup happen to match.
 
-## 9. Review checklist
+## 9. Verification gates
 
-For any PR changing desktop E2E, window geometry, responsive layout, or focus behavior, review that:
+Testing is **risk-based and staged**. A full regression is a gate, not the default inner-loop action.
+
+### 9.1 Development loop — targeted only
+
+While implementing or diagnosing a change, run the smallest test target that can prove or disprove the changed behavior.
+
+Examples:
+
+```text
+component behavior
+→ affected unit/component tests
+
+one desktop interaction
+→ affected E2E spec/test
+
+Rust file/state change
+→ affected Rust tests
+
+viewport helper
+→ viewport/responsive E2E only
+```
+
+Do not repeatedly run the full E2E suite while still changing one local behavior.
+
+### 9.2 Commit / push checkpoint — affected regression
+
+Before submitting a coherent fix, run the affected regression surface:
+
+- TypeScript changed → `pnpm typecheck`;
+- behavior changed → relevant unit/regression tests;
+- desktop interaction changed → relevant E2E spec(s);
+- Rust/file/platform changed → relevant Cargo checks/tests.
+
+Run `pnpm build` when build configuration, dependencies, bundling, application entrypoints, or production compilation risk changed. An isolated test-only fix does not require a fresh full build by default.
+
+### 9.3 PR ready gate — full once
+
+When a PR is first declared ready for review, run one full regression appropriate to its scope plus required real-app acceptance.
+
+For the desktop app, the normal full gate is:
+
+```bash
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm test:e2e
+```
+
+If Rust/Tauri code changed, add the relevant Cargo checks/tests.
+
+Do not treat this as permission to rerun the full suite after every subsequent review edit.
+
+### 9.4 Review-fix loop — targeted by default
+
+A review fix should normally rerun only the test(s) that cover the exact blocker.
+
+Examples:
+
+```text
+fix one Recovery E2E assertion
+→ recovery E2E only
+
+fix one Dialog focus mapping
+→ dialog unit tests + dialog E2E
+
+fix one Tailwind class
+→ typecheck + affected UI E2E/visual check
+```
+
+Escalate to broader/full verification when the review fix changes a shared/high-risk boundary, including:
+
+- `DocumentLifecycleController` or file-safety state;
+- shared editor authority/history/composition code;
+- shared Base UI/focus primitive infrastructure;
+- shared E2E driver/window infrastructure;
+- Rust command/state/filesystem boundaries;
+- Tauri/Vite/build configuration or dependency graph;
+- cross-platform behavior.
+
+### 9.5 Final merge gate — full once
+
+After all review blockers are cleared, run one final full regression and the required final real-app acceptance.
+
+This is the authoritative merge gate:
+
+```text
+all blockers cleared
+→ one final full automated regression
+→ final real-app acceptance for the risk surface
+→ review PASS
+→ merge
+```
+
+Do not repeat the final full gate multiple times unless:
+
+- the gate fails;
+- new code is changed afterward;
+- a new risk is discovered;
+- the reviewer explicitly requests a repeat for a concrete reason.
+
+Passing many repeated full runs is not a substitute for a correct targeted test or root-cause diagnosis.
+
+## 10. Flaky-test handling
+
+When a full suite exposes a flaky failure:
+
+```text
+capture failure evidence
+→ isolate the failing spec/test
+→ reproduce with the smallest target
+→ identify product defect vs test-driver/environment issue
+→ fix or document the root cause
+→ targeted repeat
+→ one full regression at the next gate
+```
+
+Do not use this pattern:
+
+```text
+full suite fails
+→ rerun full suite repeatedly until green
+→ declare success
+```
+
+Rules:
+
+- do not add arbitrary sleeps/retries merely to improve pass rate;
+- do not add production workarounds for test-driver quirks;
+- temporary diagnostics are allowed while isolating a failure and should be removed afterward;
+- one or two deliberate repeated full runs may be used only when the specific purpose is confirming a known suite-level flake or environment precondition;
+- an unexplained flaky on a merge-critical behavior remains a blocker.
+
+## 11. Review checklist
+
+For any PR changing desktop E2E, window geometry, responsive layout, focus behavior, or verification policy, review that:
 
 - ordinary E2E still uses the canonical viewport;
 - startup/default geometry remains separate;
@@ -181,4 +315,7 @@ For any PR changing desktop E2E, window geometry, responsive layout, or focus be
 - any DPR conversion is isolated to the driver adapter;
 - no absolute-coordinate brittleness was introduced without necessity;
 - autofocus tests do not click/focus before asserting focus;
-- WebDriver limitations have not leaked into production behavior.
+- WebDriver limitations have not leaked into production behavior;
+- review fixes used targeted regression unless a shared/high-risk boundary justified broader testing;
+- PR-ready and final-merge full gates were not multiplied without a concrete reason;
+- flaky failures were diagnosed rather than hidden by repeated full-suite runs.
