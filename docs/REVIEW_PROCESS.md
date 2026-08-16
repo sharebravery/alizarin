@@ -68,9 +68,11 @@ Testing is risk-based. More tests are not automatically better.
 
 Use the smallest verification set that gives credible evidence for the changed risk surface:
 
-- **Low risk** — docs, copy, isolated styles, test-only changes: only applicable static/targeted checks.
+- **Low risk** — docs, copy, isolated styles, or isolated test-only changes that do not alter shared harness/driver behavior: only applicable static/targeted checks.
 - **Normal risk** — localized product behavior: typecheck when applicable, affected unit/regression tests, affected E2E/real-app checks, and build only when production compilation/bundling is plausibly affected.
-- **High risk/shared boundary** — architecture, lifecycle/file safety, editor authority/history/composition, shared UI/focus primitives, E2E driver infrastructure, Rust/Tauri boundaries, Native/WebView or cross-platform behavior: final full regression plus required real-app/platform acceptance.
+- **High risk/shared boundary** — architecture, lifecycle/file safety, editor authority/history/composition, shared UI/focus primitives, shared E2E driver infrastructure, Rust/Tauri boundaries, Native/WebView or cross-platform behavior: final full regression plus required real-app/platform acceptance.
+
+Risk is determined by impact, not file type. A test-only or documentation-looking change that alters shared verification semantics or infrastructure may be normal or high risk.
 
 Do not run the full suite merely because a PR exists. Do not run the same full gate both before review and again before merge without a concrete reason.
 
