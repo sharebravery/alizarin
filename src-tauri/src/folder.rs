@@ -21,6 +21,10 @@
 //   validation, the single-handle baseline read, reservation cleanup and
 //   all `prepared` / `already-open` / `busy` / `read-failed` semantics are
 //   shared and never duplicated (R6_FOLDER_SIDEBAR.md §6).
+// - The stored canonical root itself is re-validated before every
+//   listing/prepare action (`validate_stored_root`), so an external process
+//   that renames or replaces the root path with a symlink after Open Folder
+//   can never make navigation follow it outside the original context.
 //
 // No watcher, polling, rename/delete/create, workspace, generic filesystem
 // API or new dependency is introduced (IMPLEMENTATION_PLAN.md §8).
@@ -296,6 +300,7 @@ pub fn list_folder_children_core(
     parent_entry_id: Option<&str>,
 ) -> Result<ListFolderChildrenResult, ListFolderChildrenError> {
     let root = current_root(state, caller)?;
+    validate_stored_root(&root).map_err(ListFolderChildrenError::entry_unavailable)?;
     let directory = match parent_entry_id {
         None => root.clone(),
         Some(entry_id) => resolve_directory(&root, entry_id)?,
@@ -321,6 +326,7 @@ pub fn prepare_folder_entry_core(
     entry_id: &str,
 ) -> Result<OpenDocumentResult, PrepareFolderEntryError> {
     let root = current_root(state, caller)?;
+    validate_stored_root(&root).map_err(PrepareFolderEntryError::entry_unavailable)?;
     let (resolved, meta) = resolve_entry(&root, entry_id)
         .map_err(PrepareFolderEntryError::entry_unavailable)?;
 
@@ -402,6 +408,49 @@ fn current_root(state: &AppState, caller: &str) -> Result<PathBuf, FolderRootErr
         .as_ref()
         .map(|folder| folder.canonical_root.clone())
         .ok_or(FolderRootError::NoFolderContext)
+}
+
+/// Shared stored-root validation (R6A review fix).
+///
+/// Every folder filesystem action re-validates the stored canonical root
+/// BEFORE touching the filesystem. The path must still resolve to the same
+/// real (non-symlink) directory it was opened as:
+///
+/// 1. `symlink_metadata(root)` succeeds;
+/// 2. the root is a real directory and is not itself a symlink;
+/// 3. `canonicalize_existing(root)` still equals the stored canonical root.
+///
+/// A stale/missing/replaced root is a folder-surface failure only: document
+/// identity, `FileSession` and `path_owners` are never touched, and the
+/// caller's `FolderContext` stays as opened. This is the same conservative
+/// policy as `resolve_entry` (R6_FOLDER_SIDEBAR.md §4-5), extended to the
+/// FolderContext root that the entry-id component walk cannot see.
+fn validate_stored_root(stored_root: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(stored_root)
+        .map_err(|err| format!("cannot stat folder root {}: {err}", stored_root.display()))?;
+    let file_type = meta.file_type();
+    if file_type.is_symlink() {
+        return Err(format!(
+            "folder root became a symlink: {}",
+            stored_root.display()
+        ));
+    }
+    if !file_type.is_dir() {
+        return Err(format!(
+            "folder root is not a directory: {}",
+            stored_root.display()
+        ));
+    }
+    let canonical = canonicalize_existing(stored_root)
+        .map_err(|err| format!("cannot canonicalize folder root {}: {err}", stored_root.display()))?;
+    if canonical != stored_root {
+        return Err(format!(
+            "folder root canonical identity changed: stored {}, now {}",
+            stored_root.display(),
+            canonical.display()
+        ));
+    }
+    Ok(())
 }
 
 enum FolderRootError {
@@ -1096,6 +1145,93 @@ mod tests {
             prepare_folder_entry_core(&state, "editor-1", "internal-link/real.md"),
             Err(PrepareFolderEntryError::EntryUnavailable { .. })
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn externally_replaced_root_symlink_never_escapes_listing_or_prepare() {
+        use std::os::unix::fs::symlink;
+
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let original = test_dir("root-replaced");
+        fs::write(original.join("a.md"), "# a\n").unwrap();
+        let stored_root = canonicalize_existing(&original).expect("canonical root");
+        open_folder(&state, "editor-1", &stored_root);
+
+        // External replacement: rename the opened root away and put a symlink
+        // at the stored path pointing to an external directory full of
+        // Markdown. The stored FolderContext root itself is never re-checked
+        // by the old listing path, so this reproduces the escape.
+        let moved = stored_root.with_file_name(format!(
+            "{}-moved",
+            stored_root
+                .file_name()
+                .expect("scratch dir has a file name")
+                .to_string_lossy()
+        ));
+        fs::rename(&stored_root, &moved).expect("rename root away");
+        let outside = test_dir("outside-root");
+        fs::write(outside.join("outside.md"), "# outside\n").unwrap();
+        symlink(&outside, &stored_root).expect("replace root with symlink");
+
+        // Root listing must NOT return the external content.
+        assert!(matches!(
+            list_folder_children_core(&state, "editor-1", None),
+            Err(ListFolderChildrenError::EntryUnavailable { .. })
+        ));
+        // Nested parent listing and folder-entry prepare must reject too.
+        assert!(matches!(
+            list_folder_children_core(&state, "editor-1", Some("outside.md")),
+            Err(ListFolderChildrenError::EntryUnavailable { .. })
+        ));
+        assert!(matches!(
+            prepare_folder_entry_core(&state, "editor-1", "outside.md"),
+            Err(PrepareFolderEntryError::EntryUnavailable { .. })
+        ));
+
+        // Folder errors never change document identity: the FolderContext
+        // stays as opened, no session and no path ownership were created.
+        let documents = state.lock_documents().expect("lock Documents");
+        let window = documents.window(&"editor-1".to_owned()).unwrap();
+        assert_eq!(
+            window.folder.as_ref().unwrap().canonical_root,
+            stored_root
+        );
+        assert!(window.active.is_none());
+        assert!(documents.path_owners.is_empty());
+    }
+
+    #[test]
+    fn vanished_root_fails_listing_and_prepare_with_typed_error() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let original = test_dir("root-vanished");
+        fs::write(original.join("a.md"), "# a\n").unwrap();
+        let stored_root = canonicalize_existing(&original).expect("canonical root");
+        open_folder(&state, "editor-1", &stored_root);
+
+        // External removal: the stored root no longer exists.
+        fs::remove_dir_all(&stored_root).expect("remove root");
+
+        assert!(matches!(
+            list_folder_children_core(&state, "editor-1", None),
+            Err(ListFolderChildrenError::EntryUnavailable { .. })
+        ));
+        assert!(matches!(
+            prepare_folder_entry_core(&state, "editor-1", "a.md"),
+            Err(PrepareFolderEntryError::EntryUnavailable { .. })
+        ));
+
+        // The window's FolderContext stays as opened; nothing was touched.
+        let documents = state.lock_documents().expect("lock Documents");
+        let window = documents.window(&"editor-1".to_owned()).unwrap();
+        assert_eq!(
+            window.folder.as_ref().unwrap().canonical_root,
+            stored_root
+        );
+        assert!(window.active.is_none());
+        assert!(documents.path_owners.is_empty());
     }
 
     #[test]
