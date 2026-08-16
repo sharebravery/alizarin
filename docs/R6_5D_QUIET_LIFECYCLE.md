@@ -225,7 +225,7 @@ Renderer/platform tests:
 - Review/menu opens candidate dialog;
 - unreadable candidate cannot be opened but remains visible;
 - restore uses identity lane and existing D1 Dirty Guard;
-- restore success becomes detached session-null dirty recovered identity and preserves recoveryId;
+- restore success becomes detached session-null dirty recovered identity, preserves recoveryOriginId, active recoveryId resets to null and receives a fresh Rust-issued id;
 - restore clearActive failure rolls back/fails closed correctly;
 - successful Save As clears current recovery record without losing durable save on ordinary clear failure;
 - restored first-edit materialization clears journal only when its revision is latest;
@@ -241,7 +241,7 @@ Do not run full regression, production build, host-level real-input acceptance o
 
 ## 10. Goal
 
-Remove the routine Save / Don’t Save / Cancel interruption from New/Open/Folder-entry Open/Close **only after** the exact latest revision is durably protected.
+Remove the routine Save / Don’t Save / Cancel interruption from New/Open/Folder-entry Open/Recovery Restore/Close **only after** the exact latest revision is durably protected.
 
 `dirty` remains an internal “current editor revision not confirmed at source” state. It is not itself a reason to show a routine modal.
 
@@ -269,7 +269,7 @@ No persistent “protected revision” registry/state is needed. D2 re-evaluates
 
 ## 12. Quiet identity admission
 
-For New/Open/Folder-entry Open and Close:
+For New/Open/Folder-entry Open/Recovery Restore and Close:
 
 ```text
 acquire existing identity lane

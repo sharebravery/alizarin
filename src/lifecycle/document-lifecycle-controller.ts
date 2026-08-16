@@ -260,18 +260,46 @@ const AUTOSAVE_MAX_WAIT_MS = 5000
  * windows destroy without any save attempt, and a failed destroy lands in
  * the fail-closed recovery state instead of pretending the window closed.
  */
+/**
+ * Detailed result of a persistence cycle (R6.5D2).
+ * Allows quiet identity admission to distinguish between source outcome
+ * and whether the exact latest revision is durably protected.
+ */
+interface PersistenceCycleResult {
+  outcome: NormalSaveOutcome
+  latestProtected: boolean
+  capturedRevision: number
+  stale: boolean
+}
+
 export class DocumentLifecycleController {
   private state: DocumentLifecycleState = { ...INITIAL_STATE }
   private readonly listeners = new Set<DocumentLifecycleListener>()
+  private readonly recoveryChangedListeners = new Set<() => void>()
   private port: DocumentPort | null = null
   private unsubscribeUserEdit: Unsubscribe | null = null
   private unsubscribeCompositionEnd: Unsubscribe | null = null
+
+  /**
+   * Single identity lane: when true, an identity operation (New, Open, Save
+   * As, Restore, Close) is active. The write lane rejects concurrent operations.
+   */
+  private identityActive = false
+
+  /** Sequential write lane: all saves and checks serialize behind this. */
+  private writeTail: Promise<void> = Promise.resolve()
+
+  /** Identity lane execution queue. */
+  private identityTail: Promise<void> = Promise.resolve()
+
+  /** Permanent fail-closed recovery latch. */
+  private recoveryError = false
+
+  /** Pluggable presentation seams. */
   private dirtyGuardPresenter: DirtyGuardPresenter | null = null
   private lifecycleErrorPresenter: LifecycleErrorPresenter | null = null
-  private writeTail: Promise<void> = Promise.resolve()
-  private identityTail: Promise<void> = Promise.resolve()
-  private identityActive = false
-  private recoveryError = false
+
+  /** In-flight materialization promise on Untitled first-edit (R6.5B1). */
   private materializationPromise: Promise<void> | null = null
 
   /* ---- R6.5C Autosave + Recovery ---- */
@@ -298,8 +326,8 @@ export class DocumentLifecycleController {
   }
 
   /**
-   * Subscribe to lifecycle state changes. The returned unsubscribe function is
-   * idempotent.
+   * Subscribe to state changes. The listener is called synchronously whenever
+   * controller-owned state transitions. Returns an unsubscribe callback.
    */
   subscribe(listener: DocumentLifecycleListener): Unsubscribe {
     this.listeners.add(listener)
@@ -308,20 +336,27 @@ export class DocumentLifecycleController {
     }
   }
 
-  private readonly recoveryClearedListeners = new Set<() => void>()
-
   /**
-   * Subscribe to recovery record clearance events.
+   * Subscribe to recovery changed events (R6.5D2).
+   * Called when a recovery record is cleared, or when a latest checkpoint
+   * is durably retained in the recovery journal.
    */
-  onRecoveryCleared(listener: () => void): Unsubscribe {
-    this.recoveryClearedListeners.add(listener)
+  onRecoveryChanged(listener: () => void): Unsubscribe {
+    this.recoveryChangedListeners.add(listener)
     return () => {
-      this.recoveryClearedListeners.delete(listener)
+      this.recoveryChangedListeners.delete(listener)
     }
   }
 
-  private notifyRecoveryCleared(): void {
-    for (const listener of this.recoveryClearedListeners) {
+  /**
+   * Backward-compatible alias for existing subscribers.
+   */
+  onRecoveryCleared(listener: () => void): Unsubscribe {
+    return this.onRecoveryChanged(listener)
+  }
+
+  private notifyRecoveryChanged(): void {
+    for (const listener of this.recoveryChangedListeners) {
       try {
         listener()
       } catch {
@@ -558,7 +593,9 @@ export class DocumentLifecycleController {
     this.cancelAutosaveTimer()
 
     // Enqueue the same persistence cycle used by autosave.
-    return this.enqueueWrite(() => this.runPersistenceCycle())
+    return this.enqueueWrite(() =>
+      this.runPersistenceCycle().then((res) => res.outcome),
+    )
   }
 
   private enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
@@ -632,15 +669,18 @@ export class DocumentLifecycleController {
         return { kind: 'editor-unavailable' }
       }
 
-      if (guardDirty && this.state.dirty) {
-        const guardResult = await this.runDirtyGuard(read.markdown)
-        if (guardResult === 'canceled') {
+      if (guardDirty) {
+        const gateResult = await this.runQuietProtectionGate(
+          port,
+          read.markdown,
+        )
+        if (gateResult === 'canceled') {
           return canceledOutcome
         }
-        if (guardResult === 'recovery-error') {
+        if (gateResult === 'recovery-error') {
           return { kind: 'recovery-error' }
         }
-        // 'proceed' - the user discarded or the guarded Save succeeded.
+        // 'proceed'
       }
 
       return await core({
@@ -679,28 +719,6 @@ export class DocumentLifecycleController {
   }
 
   /**
-   * Await the Dirty Guard choice through the presentation seam.
-   *
-   * The seam is awaited while the identity wrapper still owns the lane and
-   * keeps the editor readonly, so no editor focus can be taken between the
-   * guard and a following native dialog. With no bound presenter the pending
-   * transition cancels itself: the safe, non-destructive default.
-   */
-  private presentDirtyGuard(): Promise<DirtyGuardChoice> {
-    const presenter = this.dirtyGuardPresenter
-    if (!presenter) {
-      return Promise.resolve('cancel')
-    }
-    try {
-      return Promise.resolve(presenter(this.state.displayPath))
-    } catch {
-      // A broken presentation layer must never discard content; cancel is
-      // the fail-safe choice.
-      return Promise.resolve('cancel')
-    }
-  }
-
-  /**
    * Await a recoverable lifecycle error surface through the presentation
    * seam. Without a bound presenter the surface dismisses with its safe,
    * non-destructive default: Keep Editing for conflict, OK for read/write
@@ -721,54 +739,58 @@ export class DocumentLifecycleController {
   }
 
   /**
-   * Run the dirty guard and map the choice onto the pending identity
-   * operation. `discard` only authorizes the current transition to replace
-   * the old content - it never clears dirty/identity/revision here. `save`
-   * runs the private save cores inside the already-owned identity lane.
-   */
-  private async runDirtyGuard(
-    markdown: string,
-  ): Promise<DirtyGuardSaveOutcome> {
-    const choice = await this.presentDirtyGuard()
-    if (choice === 'discard') {
-      return 'proceed'
-    }
-    if (choice === 'cancel') {
-      return 'canceled'
-    }
-    return this.runDirtyGuardSave(markdown)
-  }
-
-  /**
-   * Guarded Save. This intentionally calls the private save cores directly
-   * and never the public lane entries: public `save()` would re-enter write
-   * lane admission and report `busy` while identity owns the lane.
+   * Quiet protection gate (R6.5D2).
    *
-   * Recoverable conflict / read / write failures surface the lifecycle error
-   * dialog while the identity lane is still held; Save As… retries through
-   * the private Save As core (the existing Save As flow), Keep Editing / OK
-   * cancels the pending New/Open and keeps the current document active with
-   * its existing saveState/dirty semantics. Other blocked outcomes (invalid
-   * session, editor unavailable, Save As canceled/already-open/busy/superseded)
-   * cancel the pending transition directly. Only `recovery-error` keeps the
-   * fail-closed latch and the readonly editor.
+   * Replaces routine Dirty Guard modals (Save / Don't Save / Cancel) on
+   * New / Open / Folder Open / Recovery Restore / Close.
+   * If the current document is clean or its exact latest revision is already
+   * protected in the recovery journal or source file, the transition continues
+   * quietly. If protection failed, the user is presented with a recoverable
+   * lifecycle error dialog (Save As… / Keep Editing or Save As… / OK) so no
+   * unprotected edits can ever be lost.
    */
-  private async runDirtyGuardSave(
-    markdown: string,
-  ): Promise<DirtyGuardSaveOutcome> {
+  private async runQuietProtectionGate(
+    port: DocumentPort,
+    previousMarkdown: string,
+  ): Promise<'proceed' | 'canceled' | 'recovery-error'> {
     if (this.recoveryError) {
       return 'recovery-error'
     }
 
-    let outcome: NormalSaveOutcome | SaveAsDocumentOutcome =
-      this.state.sessionId === null
-        ? await this.runSaveAsCore(markdown)
-        : await this.runPersistenceCycle()
+    // Keep evaluating protection until we get a non-stale decision.
+    let cycle: PersistenceCycleResult
+    while (true) {
+      if (!this.state.dirty) {
+        return 'proceed'
+      }
 
+      cycle = await this.runPersistenceCycle()
+      if (cycle.outcome.kind === 'recovery-error') {
+        return 'recovery-error'
+      }
+
+      if (cycle.stale) {
+        // Revision moved during persistence I/O. Do NOT authorize transition or present dialog based on stale cycle!
+        // Re-evaluate protection for the current revision while editor is held readonly and lane is held.
+        continue
+      }
+
+      if (cycle.latestProtected) {
+        return 'proceed'
+      }
+
+      // Not stale and not protected: break to present recoverable error dialog.
+      break
+    }
+
+    // Protection failed! Neither journal nor source protects the current revision.
+    // Present the recoverable error dialog (conflict / write-error):
+    let outcome: NormalSaveOutcome | SaveAsDocumentOutcome = cycle.outcome
     while (
       outcome.kind === 'conflict' ||
       outcome.kind === 'read-failed' ||
-      outcome.kind === 'write-failed'
+      outcome.kind === 'write-failed' ||
+      outcome.kind === 'needs-save-as'
     ) {
       const choice = await this.presentLifecycleError({
         kind: outcome.kind === 'conflict' ? 'conflict' : 'write-error',
@@ -777,23 +799,23 @@ export class DocumentLifecycleController {
       if (choice !== 'save-as') {
         return 'canceled'
       }
-      outcome = await this.runSaveAsCore(markdown)
+
+      // Re-read current Markdown from the readonly editor.
+      const currentRead = port.getMarkdown()
+      if (!currentRead.ok) {
+        return 'canceled'
+      }
+
+      outcome = await this.runSaveAsCore(currentRead.markdown)
     }
 
     switch (outcome.kind) {
-      case 'saved':
       case 'completed':
       case 'saved-current':
         return 'proceed'
       case 'recovery-error':
         return 'recovery-error'
-      case 'canceled':
-      case 'already-open':
-      case 'busy':
-      case 'superseded':
-      case 'invalid-session':
-      case 'needs-save-as':
-      case 'editor-unavailable':
+      default:
         return 'canceled'
     }
   }
@@ -1230,13 +1252,16 @@ export class DocumentLifecycleController {
             if (!read.ok) {
               outcome = { kind: 'editor-unavailable' }
             } else {
-              const guardResult = await this.runDirtyGuard(read.markdown)
-              if (guardResult === 'canceled') {
+              const gateResult = await this.runQuietProtectionGate(
+                port,
+                read.markdown,
+              )
+              if (gateResult === 'canceled') {
                 outcome = { kind: 'canceled' }
-              } else if (guardResult === 'recovery-error') {
+              } else if (gateResult === 'recovery-error') {
                 outcome = { kind: 'recovery-error' }
               } else {
-                // Discard, or the guarded Save/Save As succeeded.
+                // 'proceed' - protected, destroy quietly
                 outcome = await this.destroyCurrentWindow()
               }
             }
@@ -1683,31 +1708,52 @@ export class DocumentLifecycleController {
    * used for both journal checkpoint and source save. Markdown is read
    * at task start, never at enqueue time (R6_5C_AUTOSAVE.md §5).
    */
-  private async runPersistenceCycle(): Promise<NormalSaveOutcome> {
+  private async runPersistenceCycle(): Promise<PersistenceCycleResult> {
     // Re-check not recovery-error.
     if (this.recoveryError) {
-      return { kind: 'recovery-error' }
+      return {
+        outcome: { kind: 'recovery-error' },
+        latestProtected: false,
+        capturedRevision: this.state.editRevision,
+        stale: false,
+      }
     }
 
     // Require DocumentPort.
     const port = this.port
     if (!port) {
       this.patchState({ saveState: 'error' })
-      return { kind: 'editor-unavailable' }
+      return {
+        outcome: { kind: 'editor-unavailable' },
+        latestProtected: false,
+        capturedRevision: this.state.editRevision,
+        stale: false,
+      }
     }
 
     // If nothing is dirty, skip immediately before reading Markdown (R6_5C_AUTOSAVE.md §5).
     if (!this.state.dirty) {
-      return this.state.sessionId === null
-        ? { kind: 'needs-save-as' }
-        : { kind: 'saved' }
+      return {
+        outcome:
+          this.state.sessionId === null
+            ? { kind: 'needs-save-as' }
+            : { kind: 'saved' },
+        latestProtected: true,
+        capturedRevision: this.state.editRevision,
+        stale: false,
+      }
     }
 
     // --- Capture snapshot ---
     const read = port.getMarkdown()
     if (!read.ok) {
       this.patchState({ saveState: 'error' })
-      return { kind: 'editor-unavailable' }
+      return {
+        outcome: { kind: 'editor-unavailable' },
+        latestProtected: false,
+        capturedRevision: this.state.editRevision,
+        stale: false,
+      }
     }
 
     const markdown = read.markdown
@@ -1715,6 +1761,7 @@ export class DocumentLifecycleController {
     const capturedSessionId = this.state.sessionId
 
     // --- 1. Checkpoint Recovery Journal ---
+    let checkpointOk = false
     try {
       const cpResult = await platform.recovery.checkpoint(
         this.recoveryId,
@@ -1725,6 +1772,7 @@ export class DocumentLifecycleController {
       if (this.recoveryId === null) {
         this.recoveryId = cpResult.recoveryId
       }
+      checkpointOk = true
 
       // If this checkpoint succeeded and captured revision is still the latest revision,
       // the new checkpoint is now the durable representation. Best-effort clear origin.
@@ -1737,7 +1785,12 @@ export class DocumentLifecycleController {
         const clearedOk =
           await this.clearRecoveryRecordInsideCurrentTask(originToClear)
         if (!clearedOk) {
-          return { kind: 'recovery-error' }
+          return {
+            outcome: { kind: 'recovery-error' },
+            latestProtected: false,
+            capturedRevision,
+            stale: this.state.editRevision !== capturedRevision,
+          }
         }
       }
     } catch (error: unknown) {
@@ -1751,13 +1804,26 @@ export class DocumentLifecycleController {
           if (!this.recoveryError) {
             this.patchState({ saveState: 'error' })
           }
-          return { kind: 'write-failed', message: 'journal checkpoint failed' }
+          return {
+            outcome: {
+              kind: 'write-failed',
+              message: 'journal checkpoint failed',
+            },
+            latestProtected: false,
+            capturedRevision,
+            stale: this.state.editRevision !== capturedRevision,
+          }
         }
         // With FileSession, still attempt source save.
       } else {
         // Typed recovery-error OR any unknown exception must fail closed and NOT continue to source save.
         this.enterRecoveryError()
-        return { kind: 'recovery-error' }
+        return {
+          outcome: { kind: 'recovery-error' },
+          latestProtected: false,
+          capturedRevision,
+          stale: this.state.editRevision !== capturedRevision,
+        }
       }
     }
 
@@ -1765,7 +1831,17 @@ export class DocumentLifecycleController {
     if (capturedSessionId === null) {
       // Journal-only checkpoint (Untitled). Return needs-save-as for
       // explicit Save callers; autosave ignores the return.
-      return { kind: 'needs-save-as' }
+      const isLatest = this.state.editRevision === capturedRevision
+      const latestProtected = checkpointOk && isLatest
+      if (checkpointOk && isLatest) {
+        this.notifyRecoveryChanged()
+      }
+      return {
+        outcome: { kind: 'needs-save-as' },
+        latestProtected,
+        capturedRevision,
+        stale: !isLatest,
+      }
     }
 
     this.patchState({ saveState: 'saving' })
@@ -1775,14 +1851,37 @@ export class DocumentLifecycleController {
         capturedSessionId,
         markdown,
       )
-      return await this.handlePersistenceSaveResult(result, {
+      const outcome = await this.handlePersistenceSaveResult(result, {
         sessionId: capturedSessionId,
         revision: capturedRevision,
       })
+      const isLatest = this.state.editRevision === capturedRevision
+      const sourceSaved = result.kind === 'saved'
+      const latestProtected = isLatest && (checkpointOk || sourceSaved)
+      if (checkpointOk && isLatest && !sourceSaved) {
+        this.notifyRecoveryChanged()
+      }
+      return {
+        outcome,
+        latestProtected,
+        capturedRevision,
+        stale: !isLatest,
+      }
     } catch (error: unknown) {
-      return this.handlePersistenceSaveError(error, {
+      const outcome = this.handlePersistenceSaveError(error, {
         sessionId: capturedSessionId,
       })
+      const isLatest = this.state.editRevision === capturedRevision
+      const latestProtected = isLatest && checkpointOk
+      if (checkpointOk && isLatest) {
+        this.notifyRecoveryChanged()
+      }
+      return {
+        outcome,
+        latestProtected,
+        capturedRevision,
+        stale: !isLatest,
+      }
     }
   }
 
@@ -1839,7 +1938,7 @@ export class DocumentLifecycleController {
   ): Promise<boolean> {
     try {
       await platform.recovery.clear(recoveryId)
-      this.notifyRecoveryCleared()
+      this.notifyRecoveryChanged()
       return true
     } catch (error: unknown) {
       if (
@@ -1933,7 +2032,10 @@ export class DocumentLifecycleController {
             if (this.recoveryOriginId !== null) idsToClear.add(this.recoveryOriginId)
             this.recoveryOriginId = null
             for (const id of idsToClear) {
-              await this.clearRecoveryRecordInsideCurrentTask(id)
+              const ok = await this.clearRecoveryRecordInsideCurrentTask(id)
+              if (!ok) {
+                return
+              }
             }
           }
         }
