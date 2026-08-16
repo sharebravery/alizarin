@@ -4,7 +4,7 @@ Status: **Binding cross-phase testing specification**
 
 This document defines stable desktop E2E viewport/focus semantics and the risk-based verification gates used during implementation and review. It is intentionally independent from the product's current first-launch window size so ordinary E2E tests do not churn when product window defaults or later window-state persistence change.
 
-For E2E viewport/focus and verification-gate semantics, this document supersedes older checkpoint-specific instructions in `docs/UI_FOUNDATION.md`.
+For E2E viewport/focus and test-harness semantics, this document supersedes older checkpoint-specific instructions in `docs/UI_FOUNDATION.md`. Review and Acceptance sequencing is defined by `docs/REVIEW_PROCESS.md`.
 
 ## 1. Pixel semantics
 
@@ -113,7 +113,7 @@ The same contract applies to a newly created editor window.
 
 Helpers used for typing, paste, history, or other WebDriver-limited input paths may focus the editor when required, but such helpers must never be used as evidence that startup autofocus works.
 
-Real supported-platform acceptance must additionally verify that, after launching a fresh window without touching the pointer, the first typed character enters the document.
+Final real supported-platform acceptance must additionally verify that, after launching a fresh window without touching the pointer, the first typed character enters the document.
 
 ## 7. Focus authority during modal/native flows
 
@@ -174,19 +174,21 @@ viewport helper
 
 Do not repeatedly run the full E2E suite while still changing one local behavior.
 
-### 9.2 PR ready gate — affected regression, not full by default
+### 9.2 PR ready gate — affected automated regression, not full by default
 
-Before requesting review, run only the regression surface needed to establish credible evidence for the PR:
+Before requesting review, run only the automated regression surface needed to establish credible evidence for the PR:
 
 - TypeScript changed → typecheck when relevant;
 - behavior changed → relevant unit/regression tests;
-- desktop interaction changed → relevant E2E spec(s) and/or real-app acceptance;
+- desktop interaction changed → relevant automated E2E spec(s);
 - Rust/file/platform changed → relevant Cargo checks/tests;
 - build/dependency/config/application-entry risk changed → build.
 
 Do **not** require `pnpm test:e2e` across the whole suite merely because a PR is ready for review.
 
-The review should start with good targeted evidence; it does not need an identical full-suite run that will be repeated again before merge.
+Do **not** perform the final real Tauri/native/manual acceptance here while the implementation is still changing. An early real-app check is allowed only as a narrowly scoped feasibility smoke check when a platform/API behavior must be proven before implementation can safely continue.
+
+The review should start with good targeted automated evidence; it does not need an identical full-suite or full real-app run that will be repeated before merge.
 
 ### 9.3 Review-fix loop — targeted by default
 
@@ -207,21 +209,35 @@ fix one Tailwind class
 
 Escalate to broader verification when the review fix changes a shared/high-risk boundary or reveals a new regression risk.
 
-### 9.4 Final merge gate — one risk-appropriate gate
+### 9.4 Code freeze and final merge gate
 
-After all review blockers are cleared, run one final verification gate selected by risk. Risk is determined by impact, not by whether the changed file is product code, test code, or documentation.
+After code review blockers are cleared (and the adversarial review is complete for high-risk work), freeze the implementation for the merge gate.
+
+Then run the gate in this order:
+
+```text
+code freeze
+→ one final risk-appropriate automated verification gate
+→ one final real Tauri/native/real-input/platform Acceptance Gate
+→ final review PASS
+→ merge
+```
+
+Risk is determined by impact, not by whether the changed file is product code, test code, or documentation.
 
 **Low risk** — docs, copy, isolated styles, or isolated test-only changes that do not alter shared harness/driver behavior:
 
 - only applicable static/targeted checks;
-- no project-wide full regression by default.
+- no project-wide full regression by default;
+- real-product acceptance only when the changed criterion actually requires it.
 
 **Normal risk** — localized product behavior:
 
 - typecheck when applicable;
 - affected unit/regression tests;
-- affected E2E/real-app acceptance;
-- build only when production compilation/bundling is plausibly affected.
+- affected automated E2E;
+- build only when production compilation/bundling is plausibly affected;
+- then required final real-product acceptance once.
 
 **High risk/shared boundary** — architecture, lifecycle/file safety, editor authority/history/composition, shared UI/focus primitives, shared E2E driver infrastructure, Rust/Tauri boundaries, Native/WebView or cross-platform behavior:
 
@@ -232,16 +248,19 @@ pnpm build
 pnpm test:e2e
 ```
 
-Add relevant Rust/Tauri checks when Rust/platform code changed, plus required real-app/platform acceptance.
+Add relevant Rust/Tauri checks when Rust/platform code changed. After the automated gate passes, perform the required final real-app/platform acceptance once.
 
 Do not run both a full PR-ready gate and another identical full merge gate by default.
 
-Repeat a full gate only when:
+If final real-product acceptance finds a defect:
 
-- the gate fails;
-- code changes afterward in a shared/high-risk boundary;
-- a new regression risk is discovered;
-- the reviewer requests it for a concrete reason.
+```text
+fix defect
+→ targeted automated regression
+→ targeted real-product re-check
+```
+
+Repeat the full automated merge gate only when the fix changes a shared/high-risk boundary, invalidates previous gate evidence, or creates a new concrete regression risk.
 
 ### 9.5 Phase / checkpoint gate
 
@@ -293,4 +312,5 @@ For any PR changing desktop E2E, window geometry, responsive layout, focus behav
 - WebDriver limitations have not leaked into production behavior;
 - review fixes used targeted regression unless a concrete shared/high-risk boundary justified broader testing;
 - full-suite gates were selected by risk rather than duplicated mechanically;
+- final real-product acceptance occurs after code freeze rather than being repeatedly performed during implementation/review;
 - flaky failures were diagnosed rather than hidden by repeated full-suite runs.
