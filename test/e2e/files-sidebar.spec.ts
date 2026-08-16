@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { withExecuteOptions } from '@wdio/tauri-service'
 import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
+import { normalizeMainWindow } from './state'
 
 const EDITOR_SEL = '.milkdown [contenteditable]'
 
@@ -45,6 +46,9 @@ async function typeText(label: string, text: string): Promise<void> {
 describe('R6B Files sidebar + lifecycle routing (real folder)', () => {
   it('opens a folder, switches through the existing Open lifecycle and handles dirty Discard/Cancel', async () => {
     await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
+    // The suite shares one app instance; normalize so a dirty document or an
+    // open sidebar left by an earlier spec cannot hijack the first file click.
+    await normalizeMainWindow()
 
     // 0) Real fixture folder on disk + establish FolderContext through the
     //    e2e-only Rust seam (reuses open_folder_core).

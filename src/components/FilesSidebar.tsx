@@ -15,7 +15,7 @@ import {
   SidebarMenuSubButton,
 } from '@/components/ui/sidebar'
 import { cn } from '@/lib/utils'
-import { platform, type FolderChild } from '@/platform'
+import { platform, type FolderChild, type FolderSnapshot } from '@/platform'
 import type { FolderEntryOpenOutcome } from '@/lifecycle/document-lifecycle-controller'
 
 /**
@@ -88,6 +88,10 @@ export function FilesSidebar({
   onRecoveryError,
 }: FilesSidebarProps) {
   const [folder, setFolder] = useState<OpenedFolder | null>(null)
+  // Mirrors `folder` for async guards (the shadcn Sidebar desktop branch can
+  // unmount/remount on mobile-breakpoint crossings; `folder` state captured in
+  // a closure is not enough to detect an adopt that landed while awaiting).
+  const folderRef = useRef<OpenedFolder | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [childrenByParent, setChildrenByParent] = useState<
     ReadonlyMap<string, FolderChild[]>
@@ -107,7 +111,7 @@ export function FilesSidebar({
   // update the active row).
   const snapshotRequestRef = useRef(0)
 
-  const refreshActiveEntry = useCallback(async () => {
+  const refreshActiveEntry = useCallback(async (): Promise<FolderSnapshot | null> => {
     const requestToken = snapshotRequestRef.current + 1
     snapshotRequestRef.current = requestToken
     const generation = generationRef.current
@@ -117,17 +121,18 @@ export function FilesSidebar({
         snapshotRequestRef.current !== requestToken ||
         generationRef.current !== generation
       ) {
-        return // stale request or stale folder; never apply
+        return null // stale request or stale folder; never apply
       }
       setActiveEntryId(
         snapshot.kind === 'ready' ? snapshot.activeEntryId : null,
       )
+      return snapshot.kind === 'ready' ? snapshot : null
     } catch (error) {
       if (
         snapshotRequestRef.current !== requestToken ||
         generationRef.current !== generation
       ) {
-        return
+        return null
       }
       if (isRecoveryError(error)) {
         // Authoritative Rust state cannot be trusted: route into the existing
@@ -135,14 +140,74 @@ export function FilesSidebar({
         onRecoveryError()
       }
       // Other snapshot failures are presentation-only and stay quiet.
+      return null
     }
   }, [onRecoveryError])
 
   // Initial refresh + document session identity changes (R6B): after a
   // successful Open/Save As/New the sessionId prop changes and the active
   // row is recomputed from the authoritative Rust snapshot.
+  //
+  // R6D: the shadcn Sidebar switches between the desktop and mobile branches
+  // at the 720px breakpoint, which unmounts and remounts this subtree when a
+  // window resize crosses that boundary. The renderer's local folder state is
+  // gone afterwards, but the authoritative Rust FolderContext survives. When
+  // the fresh snapshot says `ready` and no folder has been adopted yet,
+  // rehydrate the Files presentation (folder name + root listing) from Rust
+  // instead of regressing to the "No folder" empty state. Tree expansion and
+  // lazy caches stay ephemeral per R6B and are intentionally not restored.
   useEffect(() => {
-    void refreshActiveEntry()
+    let disposed = false
+    void (async () => {
+      const snapshot = await refreshActiveEntry()
+      if (disposed || snapshot === null) {
+        return
+      }
+      if (snapshot.kind !== 'ready') {
+        return
+      }
+      if (folderRef.current !== null) {
+        return // a folder was adopted while the snapshot was in flight
+      }
+      const restored: OpenedFolder = {
+        displayName: snapshot.displayName,
+        children: [],
+      }
+      folderRef.current = restored
+      setFolder(restored)
+      try {
+        const listed = await platform.folders.listFolderChildren()
+        if (disposed || folderRef.current !== restored) {
+          return
+        }
+        if (listed.kind === 'children') {
+          const withChildren: OpenedFolder = {
+            displayName: snapshot.displayName,
+            children: listed.children,
+          }
+          folderRef.current = withChildren
+          setFolder(withChildren)
+        }
+      } catch (error) {
+        if (disposed || folderRef.current !== restored) {
+          return
+        }
+        if (isRecoveryError(error)) {
+          onRecoveryError()
+          return
+        }
+        setFolderError(
+          compactFolderCopy(
+            typeof error === 'object' && error !== null && 'kind' in error
+              ? String((error as { kind: unknown }).kind)
+              : 'read-failed',
+          ),
+        )
+      }
+    })()
+    return () => {
+      disposed = true
+    }
   }, [sessionId, refreshActiveEntry])
 
   const adoptFolder = useCallback(
@@ -150,6 +215,7 @@ export function FilesSidebar({
       // A new folder invalidates every in-flight request from the previous
       // folder, and all old expansion/cache state is cleared.
       generationRef.current += 1
+      folderRef.current = next
       setFolder(next)
       // A new folder never inherits the old folder's active entry; the fresh
       // snapshot request below may then re-highlight inside the new root.

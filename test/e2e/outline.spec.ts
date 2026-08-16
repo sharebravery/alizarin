@@ -17,6 +17,7 @@
 import assert from 'node:assert'
 import { withExecuteOptions } from '@wdio/tauri-service'
 import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
+import { normalizeMainWindow } from './state'
 
 function fillParagraph(n: number): string {
   return `Body paragraph ${n}. `.repeat(6).trim()
@@ -56,6 +57,10 @@ async function replaceMarkdown(label: string, markdown: string): Promise<void> {
 describe('R6C Outline navigation (real editor document)', () => {
   it('shows headings in order and scrolls/focuses the editor on row click', async () => {
     await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
+    // Suite shares one app instance: start from a clean collapsed baseline so
+    // leftover dialogs/dirty state from earlier specs cannot swallow the
+    // outline row click.
+    await normalizeMainWindow()
 
     // 1) Load a real multi-heading document through the production port.
     await replaceMarkdown('main', multiHeadingDocument())
