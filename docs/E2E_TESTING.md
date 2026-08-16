@@ -37,15 +37,7 @@ export const E2E_VIEWPORT = {
 
 Ordinary desktop E2E tests should normalize the active window to this viewport before testing behavior unless the test explicitly concerns startup geometry or responsive behavior.
 
-This applies to ordinary tests for:
-
-- editor behavior;
-- document lifecycle;
-- dialogs and menus;
-- sidebar interaction;
-- shortcuts;
-- multi-window behavior after the window under test is created;
-- other desktop interaction flows that do not specifically test window geometry.
+This applies to ordinary tests for editor behavior, document lifecycle, dialogs and menus, sidebar interaction, shortcuts, multi-window behavior after creation, and other desktop interaction flows that do not specifically test window geometry.
 
 Do not derive the ordinary E2E viewport from `tauri.conf.json` or from whatever size the application happened to launch with.
 
@@ -59,17 +51,9 @@ Responsive/layout-specific E2E acceptance uses exactly these three reference siz
 720 × 480   — minimum supported window
 ```
 
-Do not add nearby dimensions such as `960 × 700` without a distinct layout boundary or regression they are intended to cover.
+Do not add nearby dimensions without a distinct layout boundary or regression they are intended to cover.
 
-At each responsive acceptance size, prefer semantic/layout assertions:
-
-- no unintended horizontal chrome overflow;
-- title/document identity truncates safely;
-- Sidebar remains usable;
-- Editor retains usable writing space/padding;
-- Dialog and DropdownMenu stay within the viewport;
-- full-height surfaces remain full-height;
-- controls remain visible, focusable and operable.
+At each responsive acceptance size, prefer semantic/layout assertions: no unintended horizontal chrome overflow, safe title/document truncation, usable Sidebar/editor space, dialogs/menus inside the viewport, full-height surfaces remaining full-height, and visible/focusable/operable controls.
 
 Avoid brittle exact `x/y` coordinate assertions unless a platform-native geometry contract specifically requires one.
 
@@ -135,13 +119,7 @@ Real supported-platform acceptance must additionally verify that, after launchin
 
 Startup autofocus must not become a global focus-stealing mechanism.
 
-The editor may take focus on a fresh editor mount/window-ready path. It must not steal focus while any of these owns interaction:
-
-- Dirty Guard;
-- Lifecycle Error Dialog;
-- DropdownMenu;
-- native Open/Save As dialog;
-- another deliberate modal/native interaction.
+The editor may take focus on a fresh editor mount/window-ready path. It must not steal focus while Dirty Guard, Lifecycle Error Dialog, DropdownMenu, native Open/Save As dialog, or another deliberate modal/native interaction owns interaction.
 
 Dialog/menu/native flow focus contracts remain defined by lifecycle/design specifications and approved primitive APIs.
 
@@ -172,7 +150,7 @@ Do not couple one category to another merely because their current dimensions or
 
 ## 9. Verification gates
 
-Testing is **risk-based and staged**. A full regression is a gate, not the default inner-loop action.
+Testing is **risk-based and staged**. A full regression is reserved for a concrete risk gate, not used as the default inner-loop action.
 
 ### 9.1 Development loop — targeted only
 
@@ -196,35 +174,21 @@ viewport helper
 
 Do not repeatedly run the full E2E suite while still changing one local behavior.
 
-### 9.2 Commit / push checkpoint — affected regression
+### 9.2 PR ready gate — affected regression, not full by default
 
-Before submitting a coherent fix, run the affected regression surface:
+Before requesting review, run only the regression surface needed to establish credible evidence for the PR:
 
-- TypeScript changed → `pnpm typecheck`;
+- TypeScript changed → typecheck when relevant;
 - behavior changed → relevant unit/regression tests;
-- desktop interaction changed → relevant E2E spec(s);
-- Rust/file/platform changed → relevant Cargo checks/tests.
+- desktop interaction changed → relevant E2E spec(s) and/or real-app acceptance;
+- Rust/file/platform changed → relevant Cargo checks/tests;
+- build/dependency/config/application-entry risk changed → build.
 
-Run `pnpm build` when build configuration, dependencies, bundling, application entrypoints, or production compilation risk changed. An isolated test-only fix does not require a fresh full build by default.
+Do **not** require `pnpm test:e2e` across the whole suite merely because a PR is ready for review.
 
-### 9.3 PR ready gate — full once
+The review should start with good targeted evidence; it does not need an identical full-suite run that will be repeated again before merge.
 
-When a PR is first declared ready for review, run one full regression appropriate to its scope plus required real-app acceptance.
-
-For the desktop app, the normal full gate is:
-
-```bash
-pnpm typecheck
-pnpm test
-pnpm build
-pnpm test:e2e
-```
-
-If Rust/Tauri code changed, add the relevant Cargo checks/tests.
-
-Do not treat this as permission to rerun the full suite after every subsequent review edit.
-
-### 9.4 Review-fix loop — targeted by default
+### 9.3 Review-fix loop — targeted by default
 
 A review fix should normally rerun only the test(s) that cover the exact blocker.
 
@@ -238,45 +202,56 @@ fix one Dialog focus mapping
 → dialog unit tests + dialog E2E
 
 fix one Tailwind class
-→ typecheck + affected UI E2E/visual check
+→ affected UI E2E/visual check (+ typecheck when relevant)
 ```
 
-Escalate to broader/full verification when the review fix changes a shared/high-risk boundary, including:
+Escalate to broader verification when the review fix changes a shared/high-risk boundary or reveals a new regression risk.
 
-- `DocumentLifecycleController` or file-safety state;
-- shared editor authority/history/composition code;
-- shared Base UI/focus primitive infrastructure;
-- shared E2E driver/window infrastructure;
-- Rust command/state/filesystem boundaries;
-- Tauri/Vite/build configuration or dependency graph;
-- cross-platform behavior.
+### 9.4 Final merge gate — one risk-appropriate gate
 
-### 9.5 Final merge gate — full once
+After all review blockers are cleared, run one final verification gate selected by risk:
 
-After all review blockers are cleared, run one final full regression and the required final real-app acceptance.
+**Low risk** — docs, copy, isolated styles, test-only changes:
 
-This is the authoritative merge gate:
+- only applicable static/targeted checks;
+- no project-wide full regression by default.
 
-```text
-all blockers cleared
-→ one final full automated regression
-→ final real-app acceptance for the risk surface
-→ review PASS
-→ merge
+**Normal risk** — localized product behavior:
+
+- typecheck when applicable;
+- affected unit/regression tests;
+- affected E2E/real-app acceptance;
+- build only when production compilation/bundling is plausibly affected.
+
+**High risk/shared boundary** — architecture, lifecycle/file safety, editor authority/history/composition, shared UI/focus primitives, shared E2E driver infrastructure, Rust/Tauri boundaries, Native/WebView or cross-platform behavior:
+
+```bash
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm test:e2e
 ```
 
-Do not repeat the final full gate multiple times unless:
+Add relevant Rust/Tauri checks when Rust/platform code changed, plus required real-app/platform acceptance.
+
+Do not run both a full PR-ready gate and another identical full merge gate by default.
+
+Repeat a full gate only when:
 
 - the gate fails;
-- new code is changed afterward;
-- a new risk is discovered;
-- the reviewer explicitly requests a repeat for a concrete reason.
+- code changes afterward in a shared/high-risk boundary;
+- a new regression risk is discovered;
+- the reviewer requests it for a concrete reason.
 
-Passing many repeated full runs is not a substitute for a correct targeted test or root-cause diagnosis.
+### 9.5 Phase / checkpoint gate
+
+A Phase/checkpoint can require broader end-to-end acceptance than any single PR.
+
+At phase completion, validate the complete user journey and cross-PR integration once. Do not force every intermediate PR to carry the full phase-level suite.
 
 ## 10. Flaky-test handling
 
-When a full suite exposes a flaky failure:
+When a suite exposes a flaky failure:
 
 ```text
 capture failure evidence
@@ -285,7 +260,7 @@ capture failure evidence
 → identify product defect vs test-driver/environment issue
 → fix or document the root cause
 → targeted repeat
-→ one full regression at the next gate
+→ broader regression only at the next justified gate
 ```
 
 Do not use this pattern:
@@ -316,6 +291,6 @@ For any PR changing desktop E2E, window geometry, responsive layout, focus behav
 - no absolute-coordinate brittleness was introduced without necessity;
 - autofocus tests do not click/focus before asserting focus;
 - WebDriver limitations have not leaked into production behavior;
-- review fixes used targeted regression unless a shared/high-risk boundary justified broader testing;
-- PR-ready and final-merge full gates were not multiplied without a concrete reason;
+- review fixes used targeted regression unless a concrete shared/high-risk boundary justified broader testing;
+- full-suite gates were selected by risk rather than duplicated mechanically;
 - flaky failures were diagnosed rather than hidden by repeated full-suite runs.
