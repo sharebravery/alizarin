@@ -174,6 +174,21 @@ export class MilkdownDocumentPort implements DocumentPort {
     }
   }
 
+  isComposing(): boolean {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
+      return false
+    }
+    try {
+      let composing = false
+      this.editor.action((ctx) => {
+        composing = ctx.get(editorViewCtx).composing
+      })
+      return composing
+    } catch {
+      return false
+    }
+  }
+
   getMode(): 'wysiwyg' | 'source' {
     return 'wysiwyg'
   }
