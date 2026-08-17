@@ -1,8 +1,8 @@
 # Alizarin Design Functional Scope
 
-Status: **current approved design baseline plus R8 Product / UI/UX additions PROPOSED — awaiting review. `docs/PRD.md` is authoritative for product scope; Architecture / Technical Design has not started.**
+Status: **current approved design baseline plus R8 Product / UI/UX additions APPROVED — Product & UIUX Design Gate PASS. `docs/PRD.md` is authoritative for product scope; Architecture / Technical Design has not started.**
 
-R3.5–R7 production work is complete. `Alizarin Prototype v6.html` remains the approved editor interaction reference. `Alizarin R8 Prototype v6.html` is the proposed R8 Workspace / desktop UX review artifact.
+R3.5–R7 production work is complete. `Alizarin Prototype v6.html` remains the approved editor interaction reference. `Alizarin R8 Prototype v6.html` is the approved R8 Workspace / desktop UX artifact.
 
 ## Existing approved / binding design baseline
 
@@ -62,7 +62,7 @@ Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace
 - minimal titlebar and document-dominant layout;
 - titlebar and editor form one continuous visual plane with no full-width horizontal divider/shadow between them.
 
-## Proposed R8 Product / UIUX additions
+## Approved R8 Product / UIUX additions
 
 ### Default Workspace / external context boundary
 
@@ -230,6 +230,6 @@ Do not list `Workspace Window`, `External File Window`, or external FolderContex
 - R5 Markdown fidelity / lifecycle hardening: ✅ complete;
 - R6 folder/sidebar + quiet persistence: ✅ complete;
 - R7 Source Mode / Find / Replace: ✅ complete;
-- R8 Product / UI/UX Design Gate: ◐ **PROPOSED — awaiting review**;
-- R8 Architecture / Technical Design: ○ after Product/UIUX approval;
+- R8 Product & UIUX Design Gate: ✅ **PASS / APPROVED**;
+- R8 Architecture / Technical Design: ○ next gate after Product & UIUX Design Gate PASS;
 - R8 binding RFC / implementation tasks: ○ after Architecture approval.
