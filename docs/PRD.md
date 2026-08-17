@@ -2,7 +2,7 @@
 
 Status: **Approved product baseline for Tauri v1**
 
-R8 Product / UIUX additions in Draft PR #54 are **PROPOSED — awaiting Product/UIUX review**. They are not Architecture or implementation approval.
+R8 Product / UIUX additions in Draft PR #54 are **APPROVED — Product & UIUX Design Gate PASS**. They are not Architecture or implementation approval.
 
 Alizarin is a local-first, Markdown-first desktop editor for quiet, reliable daily writing.
 
@@ -10,7 +10,7 @@ Alizarin is a local-first, Markdown-first desktop editor for quiet, reliable dai
 
 Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace.
 
-R8 proposes a low-friction Default Workspace document home while preserving the open-filesystem principle; this is additive to the approved baseline above.
+R8 establishes a low-friction Default Workspace document home while preserving the open-filesystem principle; this is additive to the approved baseline above.
 
 ## 1. Product principles
 
@@ -48,7 +48,7 @@ Each editor window has exactly one active logical document and, from R6 onward, 
 
 Normal navigation switches the active document inside the same window. Additional windows support side-by-side work. Tabs are not required for v1.
 
-R8 additionally proposes that OS-originated document opens preserve an existing working window and open independently by default.
+R8 additionally establishes that OS-originated document opens preserve an existing working window and open independently by default.
 
 `Workspace Window`, `External File Window`, and external FolderContext are product-scenario names for the same Editor Window surface in different contexts. Product/UIUX does not require separate technical window classes or duplicated lifecycle/document/command systems; the technical model belongs to Architecture.
 
@@ -75,7 +75,7 @@ Required:
 - OS-originated `.md` / `.markdown` opens
 - focus existing owner for an already-active canonical file
 
-R8 proposed routing baseline:
+R8 approved routing baseline:
 
 - normal app launch → one Workspace Window, Untitled document, Default Workspace context;
 - New Window → a new Workspace Window, Untitled document, Default Workspace context;
@@ -143,7 +143,7 @@ Folder-context rules, implemented in R6:
 4. Saving an untitled document may establish its parent as implicit context when no explicit root exists.
 5. Sidebar switching keeps the current folder context stable.
 
-R8 Product/UIUX adds the following proposed Default Workspace presentation without rewriting `docs/R6_FOLDER_SIDEBAR.md`:
+R8 Product/UIUX adds the following approved Default Workspace presentation without rewriting `docs/R6_FOLDER_SIDEBAR.md`:
 
 - `Default Workspace` is Alizarin's internal default Markdown document home;
 - normal launch and New Window enter Default Workspace context;
@@ -151,7 +151,7 @@ R8 Product/UIUX adds the following proposed Default Workspace presentation witho
 - Sidebar `Files` browses the real Workspace file tree in the default context;
 - the UI does not require a permanent `Workspace` heading, chooser, switcher, settings surface, or mode selector.
 
-For R8 app-internal routing, `Open File…` is proposed to keep the current FolderContext unchanged, including when current context is empty; this is an explicit R8 Product/UIUX refinement of the older single-file presentation, while the historical R6 binding document remains unchanged. `Open Folder…` changes FolderContext without forcing a document switch; Sidebar navigation keeps FolderContext stable; OS-originated external-file opens may use the target parent as implicit FolderContext.
+For R8 app-internal routing, `Open File…` keeps the current FolderContext unchanged, including when current context is empty; this is an explicit R8 Product/UIUX refinement of the older single-file presentation, while the historical R6 binding document remains unchanged. `Open Folder…` changes FolderContext without forcing a document switch; Sidebar navigation keeps FolderContext stable; OS-originated external-file opens may use the target parent as implicit FolderContext.
 
 Initial Files behavior:
 
@@ -162,7 +162,7 @@ Initial Files behavior:
 - provide Open in New Window;
 - focus an existing owner window instead of opening the same canonical file twice.
 
-R8 proposed Sidebar sizing UX:
+R8 approved Sidebar sizing UX:
 
 - expanded Sidebar divider is draggable;
 - default / preferred width is `232px`;
@@ -222,11 +222,11 @@ Initial settings, implemented in R8:
 - optional word count display
 - sidebar-state persistence
 
-R8 Product/UIUX proposes one compact single-page Settings dialog, entered from native menu, titlebar overflow, Sidebar footer, or `Cmd/Ctrl+,`. Changes live-apply and the dialog has no Apply / Save / Reset controls.
+R8 Product/UIUX uses one compact single-page Settings dialog, entered from native menu, titlebar overflow, Sidebar footer, or `Cmd/Ctrl+,`. Changes live-apply and the dialog has no Apply / Save / Reset controls.
 
 Theme, Editor text size, Show word count, and Remember sidebar state are application-wide preferences and persist across application restart. Theme, Editor text size, and Show word count immediately synchronize to all currently open windows. This freezes user behavior only; preference authority, storage format, Rust state, and synchronization implementation remain Architecture decisions.
 
-The proposed user-facing values are:
+The approved user-facing values are:
 
 - theme;
 - editor text size — default `16px`, min `13px`, max `24px`, step `1px`; affects only WYSIWYG, Source Mode and derived heading scale;
@@ -260,7 +260,7 @@ When enabled:
 
 After Markdown fidelity is proven, baseline export should support HTML and a reliable PDF/print flow where the desktop runtime supports it. Export is derived output and must never mutate source Markdown.
 
-R8 proposed File-menu commands are separate:
+R8 approved File-menu commands are separate:
 
 - Export as HTML…
 - Export as PDF…
@@ -360,7 +360,7 @@ Approved OS-open routing baseline:
 - never unexpectedly replace unrelated dirty work in the focused window;
 - establish an implicit parent folder context when appropriate.
 
-R8 proposes the more specific Product/UIUX routing from §4.1: non-owned OS-originated targets open independently by default; cold-start OS-open creates only the target-file window. The technical single-instance/window routing implementation is deferred to R8 Architecture / Technical Design.
+R8 uses the more specific Product/UIUX routing from §4.1: non-owned OS-originated targets open independently by default; cold-start OS-open creates only the target-file window. The technical single-instance/window routing implementation is deferred to R8 Architecture / Technical Design.
 
 ## 5. Default state
 
@@ -378,7 +378,7 @@ First clean launch:
 - no account/cloud UI
 - editor surface receives visual priority
 
-R8 proposes that this editor window is in Default Workspace context. `New Window` uses the same Untitled + Default Workspace baseline.
+R8 establishes that this editor window is in Default Workspace context. `New Window` uses the same Untitled + Default Workspace baseline.
 
 ## 6. Initial non-goals
 
@@ -402,7 +402,7 @@ Do not add before the baseline editor is complete and safe:
 
 Math, diagrams, advanced export, plugin architecture, publishing, and other extensions require separate approval after the baseline workflow is stable.
 
-Additional R8 v1 proposal non-goals:
+Additional R8 v1 non-goals:
 
 - multiple workspaces;
 - Workspace chooser / switcher;
@@ -475,4 +475,4 @@ Automation is required where reliable; real-device mouse/IME acceptance remains 
 
 Alizarin v1 is successful when a user on supported Windows or macOS can open it and simply write: the editing surface feels calm and natural, controls appear only when needed, file transitions are predictable, Markdown is preserved, conflicts are safe, and ordinary writing requires no understanding of the application's internal model.
 
-R8 proposes Default Workspace as the quiet document-home context while preserving that approved success definition.
+R8 establishes Default Workspace as the quiet document-home context while preserving that approved success definition.
