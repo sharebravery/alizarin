@@ -1,312 +1,441 @@
 # Alizarin R8 — Product / UI/UX Design Gate
 
-Status: **APPROVED UI/UX DESIGN GATE — architecture / technical design pending**
+Status: **PROPOSED — awaiting Product/UIUX review; Architecture / Technical Design not started**
 
 Prototype: `Alizarin R8 Prototype v6.html`
 
-This document freezes the R8 product and interaction direction that the architecture work must implement. It does **not** choose storage APIs, native plugins, persistence formats, or other implementation details.
+This document records the proposed R8 product and interaction baseline for review. It deliberately does **not** choose APIs, Rust state, Tauri plugins, persistence formats, single-instance implementation, preferences authority, or window/state architecture. Those decisions belong to the next Architecture / Technical Design gate.
 
 ## 1. Product direction
 
-Alizarin is a **quiet Markdown document home**:
+Alizarin is a **quiet Markdown document home** with an open filesystem.
 
-- default use should feel as low-friction as a document library: open Alizarin and write;
-- Markdown files remain ordinary user-owned files on disk;
-- arbitrary external `.md` / `.markdown` files remain first-class and editable in place;
-- the default product remains editor-first: at rest, the screen is still `page + text + caret`.
+- normal launch gives the user a ready-to-write document immediately;
+- Alizarin-created daily documents have a Default Workspace home;
+- Markdown remains ordinary user-owned `.md` / `.markdown` files;
+- external Markdown remains first-class and editable at its original location;
+- the default visual contract remains `page + text + caret`.
 
-The intended combination is:
+The intended product principle is:
 
 > document-home convenience without giving up an open filesystem.
 
-Do not expose “Bear mode”, “Typora mode”, “Workspace mode”, or similar mode switches to users.
+Do not expose “Workspace mode”, “External mode”, “Bear mode”, “Typora mode”, or any comparable user-facing mode switch.
 
-## 2. Workspace model
+## 2. Default Workspace
 
-The existing default workspace is promoted from a quiet materialization location into Alizarin's default document home.
+`Default Workspace` remains a real internal product concept.
 
-Workspace rules:
+It is Alizarin's default Markdown document home:
 
-- normal app launch enters the Workspace context;
-- a new document starts focused and pristine;
-- after the first real edit it materializes through the existing quiet-persistence rules into the default Workspace;
-- the Workspace Sidebar displays the real Workspace directory tree;
-- Workspace files stay ordinary Markdown files, not database rows or private document objects;
-- the Sidebar may stay collapsed, so Workspace-first does not mean library-first visual chrome.
+- normal app launch enters Default Workspace context;
+- `New Window` enters Default Workspace context;
+- a new window starts with an Untitled document ready to write;
+- ordinary Alizarin documents created by quiet persistence default to the Workspace;
+- Sidebar `Files` browses the Workspace file tree in the default context;
+- Workspace files remain ordinary Markdown files on disk.
 
-R8 does not add multiple workspaces, workspace switching, a workspace chooser, tags, collections, or database-backed organization.
+The UI does **not** need a permanent `Workspace` title above the file tree. R8 v1 does not add a Workspace chooser, switcher, settings surface, or explicit Workspace mode.
 
-## 3. Sidebar information architecture
+For product discussion, **Workspace Window** means an ordinary Editor Window whose current product context is Default Workspace. It is a scenario name, not a requirement for a separate technical window type.
 
-The Workspace Sidebar is a full-height left split pane.
+## 3. Editor Window contexts
 
-Visible hierarchy:
+R8 describes one Editor Window product surface operating in different contexts.
+
+Useful product scenario names are:
+
+- **Workspace Window** — an Editor Window in Default Workspace context;
+- **External File Window / external-file context** — an Editor Window displaying an external Markdown file, often from an OS-originated open;
+- **external FolderContext** — the result of explicitly opening an external folder, or an implicit parent context when appropriate.
+
+These names do **not** define separate technical window classes or independent product modes.
+
+Product/UIUX specifically does not require separate `WorkspaceWindow`, `ExternalFileWindow`, or `ExternalFolderWindow` implementations. It must not imply duplicated lifecycle, document ownership, command systems, or window state models. The technical model remains a later Architecture decision.
+
+## 4. Window and routing UX
+
+Freeze these user-visible rules:
+
+### Normal launch
+
+```text
+Normal app launch
+→ one Workspace Window
+→ Untitled document
+→ Default Workspace context
+→ editor ready to write
+```
+
+### New Window
+
+```text
+New Window
+→ new Workspace Window
+→ Untitled document
+→ Default Workspace context
+```
+
+### Workspace Sidebar navigation
+
+```text
+Workspace Sidebar file click
+→ current window switches active document
+```
+
+If the target canonical file is already owned by another Alizarin window, focus the existing owner instead of creating a competing writer.
+
+### File → Open File…
+
+```text
+Open File…
+→ current window uses the existing Open lifecycle
+→ target file becomes the active document
+→ current FolderContext remains unchanged
+```
+
+This is app-internal navigation and therefore remains single-window-first.
+
+### File → Open Folder…
+
+```text
+Open Folder…
+→ current window changes FolderContext
+→ current active document remains unchanged
+```
+
+FolderContext is navigation context, not a forced document switch.
+
+### Open in New Window
+
+`Open in New Window` is an explicit secondary action. It creates a new Editor Window for the target unless that canonical file is already owned, in which case Alizarin focuses the owner.
+
+### Finder / Explorer / OS-originated open
+
+OS-originated `.md` / `.markdown` opens preserve existing work:
+
+- do not replace a window where the user is currently working;
+- by default open the target independently in another Editor Window;
+- if the target canonical file is already owned, focus its owner instead of opening a duplicate;
+- if Alizarin is cold-started by the OS-open, open only the target-file window and do **not** also create an empty Workspace Window;
+- an external-file window may use the target file's parent as an implicit FolderContext.
+
+Product principle:
+
+> **App-internal navigation is single-window-first; OS-originated document opens preserve existing work and open independently.**
+
+## 5. Sidebar information architecture
+
+The Sidebar remains a full-height left split pane and is collapsed by default on a clean first run.
+
+Default Workspace hierarchy:
 
 ```text
 Alizarin
 Files    Outline
 
-<real Workspace file tree>
-
-Pinned
-<explicitly pinned external Markdown files>
+<real Default Workspace file tree>
 
 Settings
 ```
 
 Rules:
 
-- do not repeat a permanent `Workspace` heading above the file tree;
-- `Files` is the real Workspace filesystem tree;
-- `Pinned` is a separate virtual section and never pretends to be part of that tree;
-- hide `Pinned` entirely when empty;
-- `Settings` remains a low-contrast, persistent footer entry;
-- the middle navigation region scrolls independently; Settings does not scroll away;
+- do not repeat a permanent `Workspace` heading above the tree;
+- `Files` shows the real Workspace filesystem tree in Default Workspace context;
+- `Outline` derives from the active document;
+- the middle navigation region scrolls independently;
+- `Settings` remains a low-contrast persistent footer action and does not scroll away;
+- no `Pinned`, Favorites, or Recent section is added in R8 v1;
 - no permanent status bar is added.
 
 ### Platform chrome
 
 macOS:
 
-- traffic lights and Alizarin branding share the compact top chrome region;
-- the Sidebar does not reserve an extra empty titlebar-height block below the traffic lights.
+- traffic lights and Alizarin branding share compact top chrome;
+- do not reserve a second empty titlebar-height block below the traffic lights.
 
 Windows:
 
-- do not reserve macOS-style empty traffic-light space;
-- branding occupies the compact Sidebar top chrome normally;
-- Windows caption buttons remain in their native right-side area.
+- do not inherit a macOS traffic-light spacer;
+- branding uses the compact Sidebar top chrome normally;
+- native caption controls remain in their platform-appropriate right-side area;
+- Alizarin's titlebar overflow remains visually separated from native caption controls.
 
-## 4. File tree interaction
+## 6. File tree interaction
 
 The tree should feel like a refined document navigator, not an IDE or full file manager.
 
 - the whole row is a click target;
 - folders use a restrained disclosure chevron;
 - expand/collapse uses short, low-amplitude easing;
-- hover is a very light surface change;
+- hover is a light surface change;
 - active item uses a quiet surface plus a precise Alizarin state signal;
 - long names truncate gracefully;
-- avoid connector lines, Git-style badges, folder item counts, heavy cards, or decorative color;
-- do not add search, drag/drop, manual sort, bulk selection, or IDE file-management chrome in R8.
+- avoid connector lines, Git badges, item counts, heavy cards, or decorative color.
 
-## 5. External Markdown and windows
+R8 context menus provide navigation escape hatches, not file-management breadth.
 
-Alizarin is **single-window-first, multi-window-capable**.
+## 7. Open Recent
 
-Workspace document navigation happens in the Workspace window through the Sidebar.
+Keep `File → Open Recent` as automatic recall without adding Sidebar history.
 
-External filesystem access is isolated by default:
+The list contains:
 
-- Finder / Explorer or `Open File…` may open an external Markdown file in an External File window;
-- `Open Folder…` opens an External Folder context whose Sidebar represents that real folder;
-- an external file does not automatically appear inside the Workspace file tree;
-- there is no `Back to Workspace` affordance in the External Sidebar;
-- multi-window remains a secondary capability for external context and deliberate side-by-side work, not the primary document-navigation model.
-
-Exact instance reuse / OS-open routing is deferred to the R8 architecture contract.
-
-## 6. Pinned external files
-
-`Pinned` is the long-term memory mechanism for external Markdown that should remain in its original location.
-
-A pinned item:
-
-- points to the original external Markdown file;
-- does not copy or move the file;
-- is not a filesystem symlink;
-- remains editable at its original location;
-- is opened from the Workspace Sidebar as a normal active document;
-- may show restrained origin context when needed for disambiguation.
-
-Only external Markdown files can be pinned in R8.
-
-Workspace files cannot be pinned because they already have a stable location in the Workspace tree. A future “Favorites” feature, if ever needed, would be a different product concept and is not part of R8.
-
-### Pin entry points
-
-For an External File:
-
-- show a small contextual Pin action in the titlebar;
-- keep the same action in the overflow / context menu as a secondary path;
-- the pinned state must be visually neutral, without a red notification dot or attention badge.
-
-## 7. Recent external files
-
-Recent and Pinned serve different purposes.
-
-- **Recent** = automatic, short-term recall;
-- **Pinned** = explicit, stable, long-term recall.
-
-Recent external files belong under `File → Open Recent`, not in the Sidebar. Do not add a `Recent` / `Recent External Files` Sidebar section in R8.
-
-## 8. Context menus
-
-Right-click menus are part of the R8 desktop interaction design.
-
-### Workspace file
-
-- Open
-- Open in New Window
-- Show in Finder / Show in File Explorer
-- Move to Trash / Move to Recycle Bin
-
-### Workspace folder
-
-- Open
-- Show in Finder / Show in File Explorer
-- Move to Trash / Move to Recycle Bin
-
-Moving a folder to Trash / Recycle Bin must make the destructive scope clear. R8 does not provide permanent deletion.
-
-### Pinned external file
-
-- Open
-- Open in New Window
-- Show in Finder / Show in File Explorer
-- Remove from Pinned
-
-Do **not** put physical file deletion next to `Remove from Pinned`; the Pinned section manages the reference, not ownership of the external file.
-
-### External file
-
-- Pin to Workspace / Remove from Pinned when applicable
-- Open in New Window
-- Show in Finder / Show in File Explorer
-
-### Editor body
-
-Use the normal editing context-menu semantics such as Cut / Copy / Paste / Select All. Exact native-vs-app-owned implementation is deferred to technical design.
-
-## 9. Destructive file behavior
-
-Workspace cleanup is a minimum document-home capability.
-
-R8 may support moving Workspace files and folders to the operating system Trash / Recycle Bin.
+- recently successfully opened or saved **named Markdown files**;
+- both Workspace and external Markdown files;
+- no Untitled entries;
+- no folders.
 
 Rules:
 
-- no permanent delete command;
-- use system trash semantics;
-- show a lightweight confirmation where accidental removal would be costly;
-- active-document identity, quiet persistence, folder state and recovery safety must be addressed explicitly in the architecture / acceptance contract before implementation.
+- canonical file deduplication;
+- most recently used first;
+- maximum 10 entries;
+- retained across app restarts;
+- submenu ends with `Clear Recent`;
+- no `Recent` section in the Sidebar;
+- no recent-folders list in R8 v1.
 
-Rename, arbitrary move, drag/drop reorganization and bulk file management remain out of scope for R8.
+## 8. Settings
 
-## 10. Settings
-
-R8 uses a compact Alizarin-owned single-page Settings dialog, not an in-editor route and not a separate Settings window.
+R8 uses one compact Alizarin-owned, single-page Settings dialog.
 
 Entry points:
 
-- native application menu;
+- native menu;
 - titlebar overflow;
-- persistent low-contrast Sidebar footer entry;
-- standard platform shortcut (`Cmd+,` on macOS, `Ctrl+,` on Windows).
+- persistent low-contrast Sidebar footer;
+- `Cmd+,` on macOS / `Ctrl+,` on Windows.
 
-Initial settings:
+The dialog contains only:
 
-- Theme: Pure / Paper / Dark / Pompon;
+- Theme — Pure / Paper / Dark / Pompon;
 - Editor text size;
 - Show word count;
 - Remember sidebar state.
 
-Settings live-apply and persist. Do not add Apply / Save / Reset controls solely for convention.
+Behavior:
+
+- changes live-apply;
+- closing the dialog keeps the applied settings;
+- no Apply button;
+- no Save button;
+- no Reset button.
 
 ### Editor text size
 
-The setting affects writing content only:
+- default: `16px`;
+- minimum: `13px`;
+- maximum: `24px`;
+- step: `1px`.
 
-- WYSIWYG editor content;
-- Source Mode editor content;
-- heading scale derived from the editor text-size preference.
+It affects only:
 
-It does not independently resize Sidebar, menus, Settings, titlebar or other application chrome. UI scaling and accessibility remain an OS/platform responsibility.
+- WYSIWYG content;
+- Source Mode content;
+- derived heading scale.
 
-## 11. Themes
+It does **not** independently resize Sidebar, menus, Settings, titlebar, or other application chrome.
+
+### Remember sidebar state
+
+Default: **ON**.
+
+It remembers only:
+
+- visible / collapsed state;
+- Sidebar width;
+- active `Files` / `Outline` tab.
+
+It does **not** remember:
+
+- file-tree expansion;
+- Sidebar scroll position;
+- selected row;
+- external FolderContext;
+- external folder history.
+
+## 9. Themes
 
 Pure remains the default.
 
-R8 activates the already-approved Paper / Dark / Pompon token families. Theme is application-wide, not document metadata.
+R8 activates the existing approved Paper / Dark / Pompon visual directions alongside Pure. Theme is an application preference, not document metadata.
 
-Pompon remains a white writing surface with yellow used as a restrained state/brand signal; do not create a yellow page wash.
+Pompon remains a white writing surface with yellow used only as restrained brand/state signal; do not create a yellow page wash.
 
-## 12. Word count
+## 10. Word count
 
-Word count is optional and off by default.
+Word count is **OFF by default**.
 
-When enabled, it may appear next to restrained document identity in the titlebar. It must not create a permanent status bar.
+When enabled:
 
-Presentation priority:
+- show it in the titlebar's right-side metadata area immediately before the overflow action;
+- hide word count before higher-priority titlebar content when the window becomes narrow;
+- do not add a permanent status bar.
+
+Lifecycle presentation has higher priority:
 
 1. conflict / error;
 2. saving state;
 3. word count.
 
-The exact Markdown-aware counting algorithm is deferred to technical design / acceptance criteria.
+The exact counting algorithm is intentionally left for later technical/acceptance design.
 
-## 13. Export and native menus
+## 11. Export / Print
 
-R8 keeps the previously approved direction:
+Export is exposed as three independent File-menu commands:
 
-- HTML export;
-- reliable PDF / print flow;
-- export never mutates the Markdown source;
-- export uses a neutral document presentation rather than inheriting the current writing theme;
-- native application menus provide the full desktop command catalog;
-- the compact titlebar overflow remains a quick cross-platform surface rather than disappearing.
+- `Export as HTML…`;
+- `Export as PDF…`;
+- `Print…`.
 
-On Windows, the Alizarin overflow remains on the right side of the Alizarin command area but must be visually separated from native caption buttons. It should not move to the left merely to differ from macOS.
+Do not add a unified Export configuration dialog in R8 v1.
 
-## 14. R8 UI/UX non-goals
+Derived output rules:
 
-Do not add in this design phase:
+- use a neutral document presentation;
+- do not inherit the current Pure / Paper / Dark / Pompon writing theme;
+- do not mutate Markdown source.
 
-- multiple workspaces or workspace chooser;
-- import/copy-to-workspace workflow;
-- filesystem symlink workflow;
-- drag/drop file organization;
+Export customization, custom CSS and DOCX are out of scope.
+
+## 12. Native menu information architecture
+
+Native menu presentation follows platform convention while command semantics remain equivalent.
+
+### macOS top-level menus
+
+- Alizarin
+- File
+- Edit
+- View
+- Window
+- Help
+
+`Settings…` belongs in the macOS **Alizarin** app menu.
+
+### Windows top-level menus
+
+- File
+- Edit
+- View
+- Window
+- Help
+
+`Settings…` belongs in **File**. `About Alizarin` belongs in **Help**.
+
+### File
+
+- New Document
+- New Window
+- Open File…
+- Open Folder…
+- Open Recent
+- Save
+- Save As…
+- Export as HTML…
+- Export as PDF…
+- Print…
+- Close Window
+
+### Edit
+
+Retain normal editing commands plus the approved R7 current-document Find / Replace commands.
+
+### View
+
+- Toggle Sidebar
+- Files
+- Outline
+- Source Mode
+
+### Window
+
+Use normal platform-appropriate window commands/presentation without creating new R8 document-mode concepts.
+
+### Help
+
+Keep conventional help/about placement as described above; do not use Help to introduce unrelated product surfaces.
+
+## 13. Context menus
+
+Context menus stay deliberately narrow.
+
+### Markdown file
+
+- Open
+- Open in New Window
+- Show in Finder / Show in File Explorer
+
+### Folder
+
+- Show in Finder / Show in File Explorer
+
+### Editor body
+
+Use ordinary editing semantics such as:
+
+- Cut
+- Copy
+- Paste
+- Select All
+
+Do not add Pin, Trash/Delete, rename, move, duplicate, or other file-management actions in R8 v1.
+
+`Show in Finder / Show in File Explorer` is the v1 escape hatch for file management outside Alizarin.
+
+## 14. R8 v1 non-goals
+
+Explicitly out of scope:
+
+- Pinned / Favorites;
+- in-app Trash / Recycle Bin / Delete;
+- multiple workspaces;
+- Workspace chooser / switcher;
+- independent user-facing Workspace / External modes or separate product systems for those scenarios;
+- Sidebar Recent;
+- recent folders;
+- external FolderContext persistence;
+- external folder history;
+- tree expansion persistence;
+- Sidebar scroll-position persistence;
+- rename / move / duplicate / drag-drop / bulk file operations;
 - Sidebar search;
-- favorites for Workspace files;
-- tags / collections / backlinks / graph;
-- rename / arbitrary move / bulk file management;
-- separate UI font-size preferences;
+- tags / collections / backlinks / database library;
+- tabs;
+- import / copy-to-workspace;
+- symlink management UI;
 - custom theme editor;
-- export CSS/customization/DOCX;
-- auto-updater or account/cloud UI;
-- Linux v1 support.
+- UI / chrome font-size settings;
+- Export customization / custom CSS / DOCX;
+- account / cloud;
+- auto-updater UI;
+- Linux v1;
+- language selector / full localization UI.
 
-## 15. Prototype-only controls
+`Workspace Window`, `External File Window`, and external FolderContext remain valid product-scenario names. The non-goal is creating separate user modes/product systems for them. Their technical implementation is intentionally left to Architecture.
 
-The bottom scene/theme/platform review dock in `Alizarin R8 Prototype v6.html` exists only to inspect the design. It is not production UI.
+## 15. Prototype review contract
 
-The prototype must allow review of at least:
+`Alizarin R8 Prototype v6.html` is a design-review artifact. Its bottom scene/theme/platform controls are prototype-only and must not ship.
 
-- quiet default editor;
+It must allow review of:
+
+- Quiet Workspace / Sidebar collapsed;
 - Workspace Sidebar;
-- Pinned external document;
-- External File context and Pin state;
-- Settings dialog;
-- macOS and Windows chrome variants;
-- right-click menus;
-- Trash / Recycle Bin confirmation presentation.
+- External File opened independently;
+- Settings;
+- macOS and Windows chrome;
+- right-click context menus.
 
-## 16. Next gate
+The prototype must not contain R8 v1 Pinned UI or Trash / Recycle Bin confirmation UI.
 
-Do not implement this design directly from the prototype.
+## 16. Review / next gate
 
-Next phase is **R8 Architecture / Technical Design**, which must resolve at least:
+This document is **PROPOSED** while PR #54 remains under Product/UIUX review.
 
-- single preferences authority and cross-window propagation;
-- Workspace authority vs FolderContext boundaries;
-- persistent external-file reference identity and missing/moved-file behavior;
-- Recent storage semantics;
-- external/Workspace window ownership and OS-open routing;
-- canonical path ownership across pinned and multi-window opens;
-- safe Trash / Recycle Bin lifecycle behavior;
-- context-menu command routing;
-- native menu/platform integration;
-- export pipeline;
-- test and real-desktop acceptance strategy.
+Do not mark the R8 Product/UIUX Gate `APPROVED` or `PASS` until review explicitly does so.
 
-Only after the technical design is approved should the binding R8 RFC / implementation plan be written and handed to the execution AI.
+After Product/UIUX approval, the next phase is **R8 Architecture / Technical Design**. That later phase may decide technical authorities, APIs, persistence formats, Tauri integrations, single-instance behavior and window/state architecture. Those decisions must not be inferred from this design document.
