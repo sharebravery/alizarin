@@ -30,6 +30,15 @@ async function pressCmdN(): Promise<void> {
 
 /** Reset main to a clean Untitled document with the sidebar collapsed. */
 export async function normalizeMainWindow(): Promise<void> {
+  // Dismiss any Lifecycle Error dialog left open (Keep Editing / OK is safe).
+  const keepEditing = await $('[data-testid="lifecycle-error-keep-editing"]')
+  if (await keepEditing.isExisting()) {
+    await keepEditing.click()
+  }
+  const errorOk = await $('[data-testid="lifecycle-error-ok"]')
+  if (await errorOk.isExisting()) {
+    await errorOk.click()
+  }
   // Close any Dirty Guard left open by a previous spec (Cancel is safe).
   const guardCancel = await $('[data-testid="dirty-guard-cancel"]')
   if (await guardCancel.isExisting()) {
@@ -45,16 +54,22 @@ export async function normalizeMainWindow(): Promise<void> {
       await discard.click()
       return false
     }
-    return (
-      (await $('[data-testid="titlebar-doc-name"]').getText()) === 'Untitled' &&
-      !(await $('[data-testid="titlebar-dirty-dot"]').isExisting())
-    )
+    const name = await $('[data-testid="titlebar-doc-name"]').getText()
+    if (name !== 'Untitled') {
+      await pressCmdN()
+      return false
+    }
+    return !(await $('[data-testid="titlebar-dirty-dot"]').isExisting())
   }, {
     timeout: 15000,
     timeoutMsg: 'main must reach a clean Untitled document',
   })
 
-  // Sidebar collapsed by default.
+  // Ensure Files tab is active and sidebar is collapsed by default.
+  const filesTab = await $('[data-testid="sidebar-tab-files"]')
+  if (await filesTab.isExisting()) {
+    await filesTab.click()
+  }
   const toggle = await $('[data-testid="sidebar-toggle"]')
   if ((await toggle.getAttribute('aria-pressed')) === 'true') {
     await toggle.click()

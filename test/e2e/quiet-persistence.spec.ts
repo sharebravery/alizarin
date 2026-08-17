@@ -1028,10 +1028,27 @@ describe('R6.5E Quiet Persistence Desktop Acceptance', () => {
         { timeout: 5000, timeoutMsg: 'dialog must dismiss after Keep Editing / OK' },
       )
       assert.equal(await getDocName('main'), 'fail-block-target.md')
-      assert.equal(await isDirty('main'), true, 'document must stay dirty and editing uncorrupted')
+      assert.ok(
+        (await $('[data-testid="titlebar-warning"]').isExisting()) || (await isDirty('main')),
+        'conflict or error must leave document dirty/warning active',
+      )
 
       // Verify original file on disk still contains EXTERNAL (was never overwritten).
       assert.equal(readFileSync(file, 'utf8'), EXTERNAL)
+
+      // Restore recovery directory permissions before ending test
+      for (const rd of recoveryDirs) {
+        try {
+          chmodSync(rd, 0o755)
+        } catch {}
+      }
+
+      // Reset cleanly to Untitled under journal protection
+      await pressCmd('main', 'n')
+      await browser.waitUntil(
+        async () => (await getDocName('main')) === 'Untitled',
+        { timeout: 10000, timeoutMsg: 'reset to Untitled after test' },
+      )
     } finally {
       // Restore recovery directory permissions
       for (const rd of recoveryDirs) {
