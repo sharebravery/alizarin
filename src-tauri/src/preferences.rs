@@ -5,21 +5,28 @@
 //
 // Invariants:
 // - PreferencesState is an independent lock domain; it never holds Documents lock.
+// - Preferences updates are strictly serialized (candidate mutation -> disk persist -> in-memory commit).
+// - If persistence fails, in-memory state remains untouched; no lost updates under concurrency.
+// - Events are emitted ONLY after successful persistence and in-memory commit.
 // - PreferencesV1 contains zero Markdown, FileSession or canonical ownership state.
-// - Missing, corrupt, or incompatible persisted preferences safely fall back to defaults.
+// - Missing, corrupt, or incompatible/unsupported schema version safely fall back to defaults.
 // - Clamping: editor_text_size (13..=24, default 16), sidebar_seed.preferred_width (200..=360, default 232).
 // - workspace_folder represents the next-launch configuration directory only.
+//   Renderer cannot submit arbitrary workspace_folder via generic updatePreferences;
+//   it is only configurable via privileged chooseWorkspaceFolder.
 //   Modifying workspace_folder during the current run NEVER changes current WorkspaceRuntime.effective_root.
 
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::async_runtime::Mutex as AsyncMutex;
+use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_store::StoreExt;
 
 pub const STORE_FILENAME: &str = "preferences.json";
 pub const PREFERENCES_KEY: &str = "preferences";
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// Supported UI visual themes (Pure, Paper, Dark, Pompon).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +128,7 @@ impl PreferencesV1 {
     }
 
     /// Apply partial updates and sanitize bounds.
+    /// Note: workspace_folder cannot be modified via generic PreferencesUpdate.
     pub fn apply_update(&mut self, update: PreferencesUpdate) {
         if let Some(theme) = update.theme {
             self.theme = theme;
@@ -145,9 +153,6 @@ impl PreferencesV1 {
                 self.sidebar_seed.view = view;
             }
         }
-        if let Some(workspace_folder) = update.workspace_folder {
-            self.workspace_folder = workspace_folder;
-        }
         self.sanitize();
     }
 }
@@ -165,7 +170,25 @@ impl Default for PreferencesV1 {
     }
 }
 
+/// Versioned persistence envelope for persisted preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferencesEnvelopeV1 {
+    pub schema_version: u32,
+    pub preferences: PreferencesV1,
+}
+
+impl PreferencesEnvelopeV1 {
+    pub fn new(preferences: PreferencesV1) -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            preferences,
+        }
+    }
+}
+
 /// Partial update payload from renderer.
+/// Does NOT contain workspace_folder: renderer cannot submit arbitrary workspace paths.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreferencesUpdate {
@@ -179,8 +202,6 @@ pub struct PreferencesUpdate {
     pub remember_sidebar_state: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_seed: Option<SidebarSeedUpdate>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_folder: Option<Option<PathBuf>>,
 }
 
 /// Partial sidebar seed update payload.
@@ -227,22 +248,36 @@ impl std::fmt::Display for PreferencesError {
 
 impl std::error::Error for PreferencesError {}
 
+/// Parse and validate preferences envelope from json value.
+/// Safely falls back to defaults on incompatible schema version or corrupt payload.
+pub fn parse_preferences_envelope(val: &serde_json::Value) -> PreferencesV1 {
+    match serde_json::from_value::<PreferencesEnvelopeV1>(val.clone()) {
+        Ok(mut envelope) => {
+            if envelope.schema_version == CURRENT_SCHEMA_VERSION {
+                envelope.preferences.sanitize();
+                envelope.preferences
+            } else {
+                eprintln!(
+                    "[preferences] Unsupported schema version: {}; falling back to defaults",
+                    envelope.schema_version
+                );
+                PreferencesV1::default()
+            }
+        }
+        Err(err) => {
+            eprintln!("[preferences] Failed to deserialize preferences envelope ({err}); falling back to default");
+            PreferencesV1::default()
+        }
+    }
+}
+
 /// Load PreferencesV1 from the store, safely falling back to defaults on
 /// missing file, corrupted JSON, or schema mismatch.
 pub fn load_from_store<R: Runtime>(app: &AppHandle<R>) -> PreferencesV1 {
     match app.store(STORE_FILENAME) {
         Ok(store) => {
             if let Some(val) = store.get(PREFERENCES_KEY) {
-                match serde_json::from_value::<PreferencesV1>(val.clone()) {
-                    Ok(mut prefs) => {
-                        prefs.sanitize();
-                        prefs
-                    }
-                    Err(err) => {
-                        eprintln!("[preferences] Failed to deserialize preferences ({err}); falling back to default");
-                        PreferencesV1::default()
-                    }
-                }
+                parse_preferences_envelope(&val)
             } else {
                 PreferencesV1::default()
             }
@@ -254,7 +289,7 @@ pub fn load_from_store<R: Runtime>(app: &AppHandle<R>) -> PreferencesV1 {
     }
 }
 
-/// Persist PreferencesV1 to the store.
+/// Persist PreferencesV1 to the store wrapped in versioned envelope.
 pub fn persist_to_store<R: Runtime>(
     app: &AppHandle<R>,
     preferences: &PreferencesV1,
@@ -263,7 +298,8 @@ pub fn persist_to_store<R: Runtime>(
         .store(STORE_FILENAME)
         .map_err(|err| PreferencesError::store_error(format!("cannot open store: {err}")))?;
 
-    let val = serde_json::to_value(preferences)
+    let envelope = PreferencesEnvelopeV1::new(preferences.clone());
+    let val = serde_json::to_value(&envelope)
         .map_err(|err| PreferencesError::store_error(format!("cannot serialize preferences: {err}")))?;
 
     store.set(PREFERENCES_KEY, val);
@@ -276,61 +312,121 @@ pub fn persist_to_store<R: Runtime>(
 
 /// AppState managed container for application preferences.
 pub struct PreferencesState {
-    inner: Mutex<PreferencesV1>,
+    inner: RwLock<PreferencesV1>,
+    update_lock: AsyncMutex<()>,
 }
 
 impl PreferencesState {
     pub fn new(initial: PreferencesV1) -> Self {
         Self {
-            inner: Mutex::new(initial),
+            inner: RwLock::new(initial),
+            update_lock: AsyncMutex::new(()),
         }
     }
 
-    /// Read current preferences snapshot. Fast in-memory read.
+    /// Read current preferences snapshot. Fast in-memory synchronous read.
     pub fn get(&self) -> PreferencesV1 {
-        self.inner.lock().expect("preferences lock").clone()
+        self.inner.read().expect("preferences read lock").clone()
     }
 
-    /// Apply an update, persist it to disk via tauri-plugin-store, and emit `preferences-changed`.
-    pub fn update<R: Runtime>(
+    /// Low-level serialized mutation pipeline with customizable disk persister.
+    ///
+    /// Sequence:
+    /// 1. Acquire async update lock (serializes concurrent mutations).
+    /// 2. Read in-memory state and build candidate.
+    /// 3. Execute persister with candidate.
+    /// 4. If persister fails, return Err; in-memory state is UNTOUCHED.
+    /// 5. If persister succeeds, commit candidate to in-memory state.
+    pub async fn update_with_persister<F>(
+        &self,
+        update: PreferencesUpdate,
+        persister: F,
+    ) -> Result<PreferencesV1, PreferencesError>
+    where
+        F: FnOnce(&PreferencesV1) -> Result<(), PreferencesError>,
+    {
+        let _guard = self.update_lock.lock().await;
+
+        let current = self.get();
+        let mut candidate = current;
+        candidate.apply_update(update);
+
+        // Persist to disk BEFORE mutating authoritative in-memory state
+        persister(&candidate)?;
+
+        // Commit candidate to memory only after successful persistence
+        {
+            let mut inner = self.inner.write().expect("preferences write lock");
+            *inner = candidate.clone();
+        }
+
+        Ok(candidate)
+    }
+
+    /// Low-level serialized workspace folder mutation pipeline with customizable disk persister.
+    pub async fn set_workspace_folder_with_persister<F>(
+        &self,
+        folder: Option<PathBuf>,
+        persister: F,
+    ) -> Result<PreferencesV1, PreferencesError>
+    where
+        F: FnOnce(&PreferencesV1) -> Result<(), PreferencesError>,
+    {
+        let _guard = self.update_lock.lock().await;
+
+        let mut candidate = self.get();
+        candidate.workspace_folder = folder;
+        candidate.sanitize();
+
+        // Persist to disk BEFORE mutating authoritative in-memory state
+        persister(&candidate)?;
+
+        // Commit candidate to memory only after successful persistence
+        {
+            let mut inner = self.inner.write().expect("preferences write lock");
+            *inner = candidate.clone();
+        }
+
+        Ok(candidate)
+    }
+
+    /// Apply an update, persist it asynchronously to disk, and emit `preferences-changed`.
+    pub async fn update<R: Runtime>(
         &self,
         app: &AppHandle<R>,
         update: PreferencesUpdate,
     ) -> Result<PreferencesV1, PreferencesError> {
-        let updated_prefs = {
-            let mut guard = self.inner.lock().expect("preferences lock");
-            guard.apply_update(update);
-            guard.clone()
-        };
+        let candidate = self
+            .update_with_persister(update, |cand| persist_to_store(app, cand))
+            .await?;
 
-        // Persist to store without holding any external locks
-        persist_to_store(app, &updated_prefs)?;
+        // Broadcast change event to all open windows ONLY after successful commit
+        let _ = app.emit("preferences-changed", &candidate);
 
-        // Broadcast change event to all open windows
-        let _ = app.emit("preferences-changed", &updated_prefs);
-
-        Ok(updated_prefs)
+        Ok(candidate)
     }
 
     /// Helper to update next-launch workspace folder.
-    pub fn set_workspace_folder<R: Runtime>(
+    pub async fn set_workspace_folder<R: Runtime>(
         &self,
         app: &AppHandle<R>,
         folder: Option<PathBuf>,
     ) -> Result<PreferencesV1, PreferencesError> {
-        self.update(
-            app,
-            PreferencesUpdate {
-                workspace_folder: Some(folder),
-                ..Default::default()
-            },
-        )
+        let candidate = self
+            .set_workspace_folder_with_persister(folder, |cand| persist_to_store(app, cand))
+            .await?;
+
+        // Broadcast change event to all open windows ONLY after successful commit
+        let _ = app.emit("preferences-changed", &candidate);
+
+        Ok(candidate)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn preferences_defaults_match_specification() {
@@ -392,7 +488,6 @@ mod tests {
                 preferred_width: Some(300),
                 view: Some(SidebarView::Outline),
             }),
-            workspace_folder: Some(Some(PathBuf::from("/test/path"))),
         });
 
         assert_eq!(prefs.theme, Theme::Pompon);
@@ -402,30 +497,59 @@ mod tests {
         assert_eq!(prefs.sidebar_seed.open, true);
         assert_eq!(prefs.sidebar_seed.preferred_width, 300);
         assert_eq!(prefs.sidebar_seed.view, SidebarView::Outline);
-        assert_eq!(prefs.workspace_folder, Some(PathBuf::from("/test/path")));
-
-        // Reset workspace_folder
-        prefs.apply_update(PreferencesUpdate {
-            workspace_folder: Some(None),
-            ..Default::default()
-        });
-        assert_eq!(prefs.workspace_folder, None);
     }
 
     #[test]
-    fn missing_or_corrupt_json_fallback() {
-        // Missing fields safely take defaults
-        let json_partial = r#"{"theme": "dark"}"#;
-        let parsed: PreferencesV1 = serde_json::from_str(json_partial).expect("deserialize partial");
-        assert_eq!(parsed.theme, Theme::Dark);
-        assert_eq!(parsed.editor_text_size, 16);
-        assert_eq!(parsed.show_word_count, false);
-        assert_eq!(parsed.remember_sidebar_state, true);
-        assert_eq!(parsed.sidebar_seed.preferred_width, 232);
+    fn valid_v1_envelope_loads_correctly() {
+        let json_v1 = r#"{
+            "schemaVersion": 1,
+            "preferences": {
+                "theme": "dark",
+                "editorTextSize": 18,
+                "showWordCount": true,
+                "rememberSidebarState": false,
+                "sidebarSeed": {
+                    "open": true,
+                    "preferredWidth": 250,
+                    "view": "outline"
+                },
+                "workspaceFolder": "/custom/path"
+            }
+        }"#;
 
-        // Corrupted JSON returns error on direct deserialize
-        let json_corrupted = r#"{"theme": "invalid_theme_name"}"#;
-        assert!(serde_json::from_str::<PreferencesV1>(json_corrupted).is_err());
+        let val: serde_json::Value = serde_json::from_str(json_v1).unwrap();
+        let loaded = parse_preferences_envelope(&val);
+
+        assert_eq!(loaded.theme, Theme::Dark);
+        assert_eq!(loaded.editor_text_size, 18);
+        assert_eq!(loaded.show_word_count, true);
+        assert_eq!(loaded.remember_sidebar_state, false);
+        assert_eq!(loaded.sidebar_seed.open, true);
+        assert_eq!(loaded.sidebar_seed.preferred_width, 250);
+        assert_eq!(loaded.sidebar_seed.view, SidebarView::Outline);
+        assert_eq!(loaded.workspace_folder, Some(PathBuf::from("/custom/path")));
+    }
+
+    #[test]
+    fn unsupported_schema_version_falls_back_to_defaults() {
+        let json_unsupported_version = r#"{
+            "schemaVersion": 99,
+            "preferences": {
+                "theme": "dark"
+            }
+        }"#;
+
+        let val: serde_json::Value = serde_json::from_str(json_unsupported_version).unwrap();
+        let loaded = parse_preferences_envelope(&val);
+        assert_eq!(loaded, PreferencesV1::default());
+    }
+
+    #[test]
+    fn corrupted_json_envelope_fallback() {
+        let json_corrupted = r#"{"schemaVersion": 1, "preferences": {"theme": "invalid_theme_name"}}"#;
+        let val: serde_json::Value = serde_json::from_str(json_corrupted).unwrap();
+        let loaded = parse_preferences_envelope(&val);
+        assert_eq!(loaded, PreferencesV1::default());
     }
 
     #[test]
@@ -433,5 +557,118 @@ mod tests {
         let state = PreferencesState::new(PreferencesV1::default());
         let prefs = state.get();
         assert_eq!(prefs, PreferencesV1::default());
+    }
+
+    #[test]
+    fn persistence_failure_does_not_change_in_memory_authority() {
+        tauri::async_runtime::block_on(async {
+            let initial_prefs = PreferencesV1::default();
+            let state = PreferencesState::new(initial_prefs.clone());
+
+            // Attempt update with a failing persister
+            let result = state
+                .update_with_persister(
+                    PreferencesUpdate {
+                        theme: Some(Theme::Dark),
+                        editor_text_size: Some(22),
+                        ..Default::default()
+                    },
+                    |_cand| Err(PreferencesError::store_error("disk write error")),
+                )
+                .await;
+
+            assert!(result.is_err());
+            // In-memory state MUST remain the initial default!
+            assert_eq!(state.get(), initial_prefs);
+        });
+    }
+
+    #[test]
+    fn successful_persistence_updates_in_memory_authority() {
+        tauri::async_runtime::block_on(async {
+            let state = PreferencesState::new(PreferencesV1::default());
+
+            let persisted_value = Arc::new(Mutex::new(None));
+            let persisted_value_clone = Arc::clone(&persisted_value);
+
+            let result = state
+                .update_with_persister(
+                    PreferencesUpdate {
+                        theme: Some(Theme::Paper),
+                        editor_text_size: Some(18),
+                        ..Default::default()
+                    },
+                    move |cand| {
+                        *persisted_value_clone.lock().unwrap() = Some(cand.clone());
+                        Ok(())
+                    },
+                )
+                .await;
+
+            assert!(result.is_ok());
+            let in_memory = state.get();
+            assert_eq!(in_memory.theme, Theme::Paper);
+            assert_eq!(in_memory.editor_text_size, 18);
+
+            // Memory and store are consistent
+            let stored = persisted_value.lock().unwrap().clone().unwrap();
+            assert_eq!(in_memory, stored);
+        });
+    }
+
+    #[test]
+    fn concurrent_independent_preference_updates_do_not_lose_updates() {
+        tauri::async_runtime::block_on(async {
+            let state = Arc::new(PreferencesState::new(PreferencesV1::default()));
+            let store = Arc::new(Mutex::new(PreferencesV1::default()));
+
+            let task_count = 10;
+            let mut handles = Vec::new();
+
+            for i in 0..task_count {
+                let state_clone = Arc::clone(&state);
+                let store_clone = Arc::clone(&store);
+                handles.push(tauri::async_runtime::spawn(async move {
+                    if i % 2 == 0 {
+                        state_clone
+                            .update_with_persister(
+                                PreferencesUpdate {
+                                    editor_text_size: Some(14 + (i as u32 % 8)),
+                                    ..Default::default()
+                                },
+                                |cand| {
+                                    *store_clone.lock().unwrap() = cand.clone();
+                                    Ok(())
+                                },
+                            )
+                            .await
+                            .unwrap();
+                    } else {
+                        state_clone
+                            .update_with_persister(
+                                PreferencesUpdate {
+                                    show_word_count: Some(true),
+                                    ..Default::default()
+                                },
+                                |cand| {
+                                    *store_clone.lock().unwrap() = cand.clone();
+                                    Ok(())
+                                },
+                            )
+                            .await
+                            .unwrap();
+                    }
+                }));
+            }
+
+            for handle in handles {
+                handle.await.unwrap();
+            }
+
+            let final_memory = state.get();
+            let final_store = store.lock().unwrap().clone();
+            assert_eq!(final_memory, final_store);
+            assert_eq!(final_memory.show_word_count, true);
+        });
     }
 }

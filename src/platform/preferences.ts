@@ -44,7 +44,6 @@ export interface PreferencesUpdate {
     preferredWidth?: number
     view?: SidebarView
   }
-  workspaceFolder?: string | null
 }
 
 /** Notice emitted when configured workspace is unavailable and fallback occurred. */

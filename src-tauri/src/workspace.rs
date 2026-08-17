@@ -264,40 +264,41 @@ mod tests {
 
     #[test]
     fn modifying_preferences_workspace_folder_leaves_effective_root_unchanged() {
-        use crate::preferences::{PreferencesState, PreferencesUpdate, PreferencesV1};
+        tauri::async_runtime::block_on(async {
+            use crate::preferences::{PreferencesState, PreferencesV1};
 
-        let temp_base = std::env::temp_dir().join(format!("alizarin-test-base-{}", uuid::Uuid::new_v4()));
-        let _ = std::fs::create_dir_all(&temp_base);
+            let temp_base = std::env::temp_dir().join(format!("alizarin-test-base-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_base);
 
-        // Process 1 startup: resolves initial default effective root
-        let initial_prefs = PreferencesV1::default();
-        let ws = resolve_workspace_runtime_at(&temp_base, initial_prefs.workspace_folder.as_deref())
-            .expect("resolve initial");
-        let effective_root_1 = ws.effective_root().to_path_buf();
+            // Process 1 startup: resolves initial default effective root
+            let initial_prefs = PreferencesV1::default();
+            let ws = resolve_workspace_runtime_at(&temp_base, initial_prefs.workspace_folder.as_deref())
+                .expect("resolve initial");
+            let effective_root_1 = ws.effective_root().to_path_buf();
 
-        let prefs_state = PreferencesState::new(initial_prefs);
+            let prefs_state = PreferencesState::new(initial_prefs);
 
-        // Modify preferences workspace_folder in memory (simulating update during runtime)
-        let custom_dir = std::env::temp_dir().join(format!("alizarin-next-launch-ws-{}", uuid::Uuid::new_v4()));
-        let _ = std::fs::create_dir_all(&custom_dir);
+            // Modify preferences workspace_folder (simulating privileged folder picker during runtime)
+            let custom_dir = std::env::temp_dir().join(format!("alizarin-next-launch-ws-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&custom_dir);
 
-        let mut prefs = prefs_state.get();
-        prefs.apply_update(PreferencesUpdate {
-            workspace_folder: Some(Some(custom_dir.clone())),
-            ..Default::default()
+            let updated_prefs = prefs_state
+                .set_workspace_folder_with_persister(Some(custom_dir.clone()), |_cand| Ok(()))
+                .await
+                .expect("set workspace folder");
+
+            // Current runtime effective root is IMMUTABLE: remains effective_root_1
+            assert_eq!(ws.effective_root(), effective_root_1);
+            assert_ne!(ws.effective_root(), custom_dir);
+
+            // Process 2 (next launch) startup: resolves with new persisted workspace_folder
+            let canonical_custom = canonicalize_existing(&custom_dir).expect("canonicalize custom");
+            let ws_next_launch = resolve_workspace_runtime_at(&temp_base, updated_prefs.workspace_folder.as_deref())
+                .expect("resolve next launch");
+            assert_eq!(ws_next_launch.effective_root(), canonical_custom);
+
+            let _ = std::fs::remove_dir_all(&temp_base);
+            let _ = std::fs::remove_dir_all(&custom_dir);
         });
-
-        // Current runtime effective root is IMMUTABLE: remains effective_root_1
-        assert_eq!(ws.effective_root(), effective_root_1);
-        assert_ne!(ws.effective_root(), custom_dir);
-
-        // Process 2 (next launch) startup: resolves with new persisted workspace_folder
-        let canonical_custom = canonicalize_existing(&custom_dir).expect("canonicalize custom");
-        let ws_next_launch = resolve_workspace_runtime_at(&temp_base, prefs.workspace_folder.as_deref())
-            .expect("resolve next launch");
-        assert_eq!(ws_next_launch.effective_root(), canonical_custom);
-
-        let _ = std::fs::remove_dir_all(&temp_base);
-        let _ = std::fs::remove_dir_all(&custom_dir);
     }
 }

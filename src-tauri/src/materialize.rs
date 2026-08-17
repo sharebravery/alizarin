@@ -49,7 +49,7 @@ use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use uuid::Uuid;
 
 use crate::documents::{Documents, FileSession};

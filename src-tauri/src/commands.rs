@@ -56,7 +56,7 @@ use crate::recovery::{
     RecoveryCandidate, RecoveryError,
 };
 use crate::files::canonicalize_existing;
-use crate::preferences::{PreferencesError, PreferencesState, PreferencesUpdate, PreferencesV1};
+use crate::preferences::{PreferencesError, PreferencesUpdate, PreferencesV1};
 use crate::save::{save_document_core, SaveDocumentError, SaveDocumentResult};
 use crate::save_as::{
     abort_save_as_core, commit_save_as_core, save_as_default_file_name, save_as_flow,
@@ -572,23 +572,23 @@ pub enum ChooseWorkspaceFolderResult {
     Canceled,
 }
 
-/// Retrieve current application preferences.
+/// Retrieve current application preferences. Pure in-memory read.
 #[tauri::command]
 pub fn get_preferences(state: State<'_, AppState>) -> PreferencesV1 {
     state.preferences().get()
 }
 
-/// Update application preferences, persist to store, and emit `preferences-changed`.
+/// Update application preferences, persist asynchronously to store, and emit `preferences-changed`.
 #[tauri::command]
-pub fn update_preferences(
+pub async fn update_preferences(
     app: AppHandle,
     state: State<'_, AppState>,
     update: PreferencesUpdate,
 ) -> Result<PreferencesV1, PreferencesError> {
-    state.preferences().update(&app, update)
+    state.preferences().update(&app, update).await
 }
 
-/// Retrieve immutable current-process workspace runtime snapshot.
+/// Retrieve immutable current-process workspace runtime snapshot. Pure in-memory read.
 #[tauri::command]
 pub fn get_workspace_runtime(state: State<'_, AppState>) -> WorkspaceRuntimeSnapshot {
     state.workspace_runtime().snapshot()
@@ -612,13 +612,10 @@ pub async fn choose_workspace_folder(
                 return Err(PreferencesError::invalid_path("selected path is not a directory"));
             }
 
-            let updated_prefs = state.preferences().update(
-                &app,
-                PreferencesUpdate {
-                    workspace_folder: Some(Some(canonical_path.clone())),
-                    ..Default::default()
-                },
-            )?;
+            let updated_prefs = state
+                .preferences()
+                .set_workspace_folder(&app, Some(canonical_path.clone()))
+                .await?;
 
             Ok(ChooseWorkspaceFolderResult::Selected {
                 path: canonical_path.to_string_lossy().to_string(),
