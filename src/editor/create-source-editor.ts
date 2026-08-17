@@ -17,12 +17,14 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
 import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { search } from '@codemirror/search'
 import type { Extension } from '@codemirror/state'
 import { EditorState } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { CodeMirrorDocumentPort, type ExtensionsFactory } from './codemirror-document-port'
+import { CodeMirrorFindReplacePort } from './codemirror-find-replace-port'
 import { CodeMirrorOutlinePort } from './codemirror-outline-port'
-import type { OutlinePort } from './types'
+import type { FindReplacePort, OutlinePort } from './types'
 
 export interface SourceEditorHandle {
   /** The CodeMirror EditorView instance. */
@@ -31,6 +33,8 @@ export interface SourceEditorHandle {
   readonly port: CodeMirrorDocumentPort
   /** The OutlinePort adapter for this editor instance. */
   readonly outline: CodeMirrorOutlinePort
+  /** The FindReplacePort adapter for this editor instance. */
+  readonly findReplace: CodeMirrorFindReplacePort
   /** Destroy the editor and ports. */
   destroy(): void
 }
@@ -48,6 +52,10 @@ export interface CreateSourceEditorOptions {
    * Called once when the editor is created with the CodeMirrorOutlinePort.
    */
   onOutlineReady?: (port: OutlinePort) => void
+  /**
+   * Called once when the editor is created with the CodeMirrorFindReplacePort.
+   */
+  onFindReplaceReady?: (port: FindReplacePort) => void
 }
 
 /**
@@ -96,6 +104,7 @@ export function createSourceEditor(
 ): SourceEditorHandle {
   const port = new CodeMirrorDocumentPort()
   const outline = new CodeMirrorOutlinePort()
+  const findReplace = new CodeMirrorFindReplacePort()
   const initialEditable = options.editable ?? true
 
   const extensionsFactory: ExtensionsFactory = (editable: boolean): Extension[] => [
@@ -105,6 +114,7 @@ export function createSourceEditor(
     keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
     EditorView.lineWrapping,
     sourceTheme,
+    search(),
     port.getEditableCompartment().of([
       EditorView.editable.of(editable),
       EditorState.readOnly.of(!editable),
@@ -126,6 +136,7 @@ export function createSourceEditor(
 
   port.attach(view, extensionsFactory)
   outline.attach(view)
+  findReplace.attach(view)
 
   if (!initialEditable) {
     port.setEditable(false)
@@ -133,12 +144,15 @@ export function createSourceEditor(
 
   options.onReady?.(port)
   options.onOutlineReady?.(outline)
+  options.onFindReplaceReady?.(findReplace)
 
   return {
     view,
     port,
     outline,
+    findReplace,
     destroy() {
+      findReplace.destroy()
       outline.destroy()
       port.destroy()
     },

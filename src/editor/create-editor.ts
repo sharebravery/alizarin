@@ -26,14 +26,17 @@ import {
 } from '@milkdown/kit/component/link-tooltip'
 import { MilkdownDocumentPort } from './document-port'
 import { MilkdownOutlinePort } from './outline-port'
+import { ProseMirrorFindReplacePort } from './prosemirror-find-replace-port'
 import { R35_EDITOR_PLUGINS } from './editor-plugins'
 import { selectionToolbarTooltip, configureSelectionToolbar } from './selection-toolbar'
 import { placeholderPlugin } from './placeholder'
-import type { DocumentPort, OutlinePort } from './types'
+import type { DocumentPort, FindReplacePort, OutlinePort } from './types'
 
 export interface EditorHandle {
   /** The Milkdown Editor. The React integration calls `.create()`/`.destroy()`. */
   readonly editor: Editor
+  /** The FindReplacePort for WYSIWYG search/replace operations (R7C). */
+  readonly findReplace?: FindReplacePort
 }
 
 export interface CreateEditorOptions {
@@ -59,6 +62,11 @@ export interface CreateEditorOptions {
    * by the time this fires.
    */
   onOutlineReady?: (port: OutlinePort) => void
+  /**
+   * Called exactly once, after the editor is Created/mounted, with the only
+   * externally-usable `FindReplacePort` for this instance (R7_SOURCE_MODE_FIND_REPLACE.md §13.1).
+   */
+  onFindReplaceReady?: (port: FindReplacePort) => void
 }
 
 /**
@@ -74,6 +82,7 @@ export function createEditor(
 ): EditorHandle {
   const port = new MilkdownDocumentPort()
   const outlinePort = new MilkdownOutlinePort()
+  const findReplacePort = new ProseMirrorFindReplacePort()
   const initialEditable = options.editable ?? true
   const autoFocus = options.autoFocus ?? true
 
@@ -122,6 +131,7 @@ export function createEditor(
       listener.mounted((readyCtx) => {
         options.onReady?.(port)
         options.onOutlineReady?.(outlinePort)
+        options.onFindReplaceReady?.(findReplacePort)
         // v6 "open -> caret ready" (DESIGN_HANDOFF §6): the editor takes focus
         // as soon as it mounts only when autoFocus is enabled and the editor is editable.
         if (autoFocus && port.isEditable()) {
@@ -148,12 +158,14 @@ export function createEditor(
   // spuriously and kill the port mid-session.
   editor.use(() => () => () => port.destroy())
   editor.use(() => () => () => outlinePort.destroy())
+  editor.use(() => () => () => findReplacePort.destroy())
   port.attach(editor)
   outlinePort.attach(editor)
+  findReplacePort.attach(editor)
 
   if (!initialEditable) {
     port.setEditable(false)
   }
 
-  return { editor }
+  return { editor, findReplace: findReplacePort }
 }

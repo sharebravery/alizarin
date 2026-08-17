@@ -113,3 +113,47 @@ export interface OutlinePort {
    */
   navigateTo(position: number): EditorResult
 }
+
+/**
+ * Result of a find or replace operation (RFC R7 §12, §13).
+ */
+export type FindReplaceResult =
+  | { ok: true; found: boolean }
+  | { ok: false; message: string }
+
+/**
+ * Editor-facing search/replace boundary (R7_SOURCE_MODE_FIND_REPLACE.md §12, §13).
+ *
+ * Implemented by WYSIWYG (ProseMirror) and Source Mode (CodeMirror) adapters.
+ * Search operations are literal text, case-insensitive with wrapping.
+ * Search and navigation operations do not fire `onUserEdit`.
+ * Replace and Replace All perform real document changes that fire `onUserEdit`.
+ */
+export interface FindReplacePort {
+  /**
+   * Set search query and replacement text.
+   * Empty query clears highlights and search state.
+   */
+  setQuery(query: string, replacement: string): EditorResult
+  /**
+   * Find next match with wrap.
+   */
+  findNext(): FindReplaceResult
+  /**
+   * Find previous match with wrap.
+   */
+  findPrevious(): FindReplaceResult
+  /**
+   * Replace current active match.
+   */
+  replaceCurrent(): FindReplaceResult
+  /**
+   * Replace all matches in document.
+   */
+  replaceAll(): FindReplaceResult
+  /**
+   * Clear active query and match highlights.
+   */
+  clear(): EditorResult
+}
+

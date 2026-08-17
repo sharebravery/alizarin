@@ -1,0 +1,208 @@
+/**
+ * WYSIWYG FindReplacePort adapter over ProseMirror using prosemirror-search.
+ *
+ * R7_SOURCE_MODE_FIND_REPLACE.md §12, §13.1.
+ *
+ * Provides current-document find and replace for the WYSIWYG editor.
+ * Search configuration is fixed:
+ * - caseSensitive: false
+ * - literal: true
+ * - regexp: false
+ * - wholeWord: false
+ *
+ * Search/navigation operations (setQuery, findNext, findPrevious, clear) do NOT
+ * modify the document and therefore do NOT fire `onUserEdit`.
+ * Replacement operations (replaceCurrent, replaceAll) perform real document
+ * changes through ProseMirror transactions, triggering existing `onUserEdit`.
+ */
+
+import type { Editor } from '@milkdown/kit/core'
+import { EditorStatus, editorViewCtx } from '@milkdown/kit/core'
+import {
+  findNext as pmFindNext,
+  findPrev as pmFindPrev,
+  getSearchState,
+  replaceAll as pmReplaceAll,
+  replaceCurrent as pmReplaceCurrent,
+  SearchQuery,
+  setSearchState,
+} from 'prosemirror-search'
+import type { EditorResult, FindReplacePort, FindReplaceResult } from './types'
+
+export class ProseMirrorFindReplacePort implements FindReplacePort {
+  private editor: Editor | null = null
+  private destroyed = false
+  private currentQuery = ''
+  private currentReplacement = ''
+
+  /** Bind the adapter to its Milkdown Editor. Called once during construction. */
+  attach(editor: Editor): void {
+    this.editor = editor
+  }
+
+  setQuery(query: string, replacement: string): EditorResult {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    try {
+      this.currentQuery = query
+      this.currentReplacement = replacement
+      const searchQuery = new SearchQuery({
+        search: query,
+        replace: replacement,
+        caseSensitive: false,
+        literal: true,
+        regexp: false,
+        wholeWord: false,
+      })
+
+      this.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        const tr = setSearchState(view.state.tr, searchQuery)
+        view.dispatch(tr)
+      })
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  findNext(): FindReplaceResult {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    try {
+      let found = false
+      this.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        found = pmFindNext(view.state, view.dispatch, view)
+      })
+      return { ok: true, found }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  findPrevious(): FindReplaceResult {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    try {
+      let found = false
+      this.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        found = pmFindPrev(view.state, view.dispatch, view)
+      })
+      return { ok: true, found }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  replaceCurrent(): FindReplaceResult {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    try {
+      let found = false
+      this.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        // If current selection is already on a match, replace it directly
+        found = pmReplaceCurrent(view.state, view.dispatch, view)
+        if (!found) {
+          // Otherwise advance to the next match and replace it
+          const hasNext = pmFindNext(view.state, view.dispatch, view)
+          if (hasNext) {
+            found = pmReplaceCurrent(view.state, view.dispatch, view)
+          }
+        }
+      })
+      return { ok: true, found }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  replaceAll(): FindReplaceResult {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    try {
+      let found = false
+      this.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        const searchState = getSearchState(view.state)
+        if (!searchState || !searchState.query.valid) {
+          found = false
+          return
+        }
+        const range = searchState.range || { from: 0, to: view.state.doc.content.size }
+        const firstMatch = searchState.query.findNext(view.state, range.from, range.to)
+        if (!firstMatch) {
+          found = false
+          return
+        }
+        pmReplaceAll(view.state, view.dispatch, view)
+        found = true
+      })
+      return { ok: true, found }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  clear(): EditorResult {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    try {
+      this.currentQuery = ''
+      this.currentReplacement = ''
+      const emptyQuery = new SearchQuery({
+        search: '',
+        replace: '',
+        caseSensitive: false,
+        literal: true,
+        regexp: false,
+        wholeWord: false,
+      })
+      this.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        const tr = setSearchState(view.state.tr, emptyQuery)
+        view.dispatch(tr)
+      })
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  /**
+   * Mark the adapter destroyed and release references.
+   */
+  destroy(): void {
+    if (this.destroyed) return
+    this.destroyed = true
+    this.editor = null
+    this.currentQuery = ''
+    this.currentReplacement = ''
+  }
+}

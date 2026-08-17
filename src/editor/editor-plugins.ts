@@ -50,8 +50,15 @@ import { trailing } from '@milkdown/kit/plugin/trailing'
 import { linkTooltipPlugin } from '@milkdown/kit/component/link-tooltip'
 import { tableBlock } from '@milkdown/kit/component/table-block'
 import { listItemBlockComponent } from '@milkdown/kit/component/list-item-block'
+import { search } from 'prosemirror-search'
+import { $prose } from '@milkdown/kit/utils'
 import { frontmatterGuard, frontmatterRemark, frontmatterSchema } from './frontmatter'
 import { htmlBreakToHardbreak } from './html-break'
+
+/**
+ * ProseMirror find/replace match highlighting and state plugin (R7C).
+ */
+export const searchPlugin = $prose(() => search())
 
 /**
  * The approved R3.5B kit plugin set. The first-party adapter/UI plugins
@@ -80,4 +87,5 @@ export const R35_EDITOR_PLUGINS: MilkdownPlugin[] = [
   frontmatterRemark,
   frontmatterSchema,
   frontmatterGuard,
+  searchPlugin,
 ].flat()

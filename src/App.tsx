@@ -371,31 +371,64 @@ function App() {
       if (blockingDialogOpenRef.current) {
         return
       }
-      const modifier = event.metaKey || event.ctrlKey
-      if (!modifier) {
-        return
-      }
+      const isMac = document.documentElement.dataset.platform === 'darwin'
       const key = event.key.toLowerCase()
+
+      // Primary modifier for document commands:
+      // macOS: Cmd (metaKey=true, ctrlKey=false)
+      // Windows/Linux: Ctrl (ctrlKey=true, metaKey=false)
+      const primaryModifier = isMac
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey
+
       if (event.shiftKey) {
-        if (key === 'n') {
+        if (primaryModifier && !event.altKey) {
+          if (key === 'n') {
+            event.preventDefault()
+            handleNewWindow()
+          } else if (key === 's') {
+            event.preventDefault()
+            handleSaveAs()
+          }
+        }
+      } else if (
+        isMac &&
+        event.metaKey &&
+        event.altKey &&
+        !event.ctrlKey &&
+        (key === 'f' || event.code === 'KeyF')
+      ) {
+        // macOS Option+Cmd+F -> open and expand Replace
+        event.preventDefault()
+        editorPaneRef.current?.openReplace()
+      } else if (
+        !isMac &&
+        event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        (key === 'h' || event.code === 'KeyH')
+      ) {
+        // Windows/Linux Ctrl+H -> open and expand Replace
+        event.preventDefault()
+        editorPaneRef.current?.openReplace()
+      } else if (primaryModifier && !event.altKey) {
+        if (key === 'f' || event.code === 'KeyF') {
+          // Cmd/Ctrl+F -> open Find
           event.preventDefault()
-          handleNewWindow()
+          editorPaneRef.current?.openFind()
+        } else if (key === 'n') {
+          event.preventDefault()
+          handleNewDocument()
+        } else if (key === 'o') {
+          event.preventDefault()
+          handleOpenFile()
         } else if (key === 's') {
           event.preventDefault()
-          handleSaveAs()
+          handleSave()
+        } else if (key === '/' || event.code === 'Slash') {
+          event.preventDefault()
+          handleToggleSourceMode()
         }
-      } else if (key === 'n') {
-        event.preventDefault()
-        handleNewDocument()
-      } else if (key === 'o') {
-        event.preventDefault()
-        handleOpenFile()
-      } else if (key === 's') {
-        event.preventDefault()
-        handleSave()
-      } else if (key === '/' || event.code === 'Slash') {
-        event.preventDefault()
-        handleToggleSourceMode()
       }
     }
     window.addEventListener('keydown', handleKeyDown)

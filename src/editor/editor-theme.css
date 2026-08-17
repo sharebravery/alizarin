@@ -568,3 +568,26 @@
   height: 0;
   content: attr(data-placeholder);
 }
+
+/* ---- Search highlights (R7 Find/Replace: quiet match styling from semantic tokens) ---- */
+.ProseMirror-search-match {
+  background-color: var(--accent-soft);
+  border-radius: 2px;
+}
+.ProseMirror-active-search-match {
+  background-color: var(--selection);
+  border-radius: 2px;
+  outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: -1px;
+}
+.alizarin-editor .milkdown .ProseMirror .ProseMirror-search-match {
+  background-color: var(--accent-soft);
+  border-radius: 2px;
+}
+.alizarin-editor .milkdown .ProseMirror .ProseMirror-active-search-match {
+  background-color: var(--selection);
+  border-radius: 2px;
+  outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: -1px;
+}
+
