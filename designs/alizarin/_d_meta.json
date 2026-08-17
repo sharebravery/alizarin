@@ -1,6 +1,6 @@
 {
   "project": "Alizarin",
-  "status": "r8-uiux-proposed-awaiting-review",
+  "status": "r8-product-uiux-approved-gate-pass",
   "designSystems": [],
   "recommendedDirection": "Open, caret ready, write. The document remains the application; editor chrome appears only in context.",
   "supportedPlatforms": {
@@ -18,16 +18,16 @@
       "path": "Alizarin R8 Prototype v6.html",
       "type": "interactive-prototype",
       "version": 6,
-      "status": "proposed-awaiting-review",
-      "note": "Proposed R8 Default Workspace/desktop UX review artifact. Includes draggable Sidebar resize and proposed Settings/Open Recent behavior. Review controls and simulated system chrome are prototype-only. No R8 v1 Pinned or Trash/Delete UI."
+      "status": "approved-product-uiux-gate-pass",
+      "note": "Approved R8 Default Workspace/desktop UX artifact. Includes draggable Sidebar resize and approved Settings/Open Recent behavior. Review controls and simulated system chrome are prototype-only. No R8 v1 Pinned or Trash/Delete UI."
     },
     {
       "name": "R8 Product / UIUX Design Gate",
       "path": "R8_UIUX_DESIGN.md",
       "type": "product-uiux-design-spec",
       "version": 3,
-      "status": "proposed-awaiting-review",
-      "note": "Product/UIUX proposal under review; additive to approved R3.5–R7 contracts and does not choose APIs, storage, authority models or technical window architecture."
+      "status": "approved-product-uiux-gate-pass",
+      "note": "Product & UIUX Design Gate PASS; additive to approved R3.5–R7 contracts and does not choose APIs, storage, authority models or technical window architecture."
     },
     {
       "name": "Editor Prototype",
@@ -92,8 +92,8 @@
       "path": "functional-scope.md",
       "type": "product-design-scope",
       "version": 8,
-      "status": "proposed-r8-design",
-      "note": "Approved pre-R8 design baseline is preserved; R8 additions remain proposed and subordinate to docs/PRD.md."
+      "status": "approved-r8-design",
+      "note": "Approved pre-R8 design baseline is preserved; R8 additions are APPROVED — Product & UIUX Design Gate PASS and remain subordinate to docs/PRD.md."
     }
   ],
   "themeRuntime": {
@@ -121,7 +121,7 @@
     ]
   },
   "r8Proposal": {
-    "status": "proposed-awaiting-review",
+    "status": "approved-product-uiux-gate-pass",
     "defaultContext": "default-workspace",
     "sidebar": {
       "preferredWidth": 232,
@@ -155,5 +155,5 @@
     ],
     "technicalWindowTypesRequired": false
   },
-  "nextDesignGate": "R8 Product/UIUX review; Architecture / Technical Design only after approval"
+  "nextDesignGate": "R8 Architecture / Technical Design"
 }
