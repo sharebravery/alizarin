@@ -15,13 +15,204 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LockResult, Mutex, MutexGuard};
 
-use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::async_runtime::{Receiver, Sender};
 
 use crate::documents::Documents;
+use crate::error::CommandError;
 use crate::files::PathLanes;
 use crate::preferences::{PreferencesState, PreferencesV1};
 use crate::workspace::WorkspaceRuntime;
+
+/// Status of the `main` window in the bootstrap coordinator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainBootstrapStatus {
+    /// No `main` window is present or being created.
+    Absent,
+    /// `main` window is being constructed/bootstrapped (hidden).
+    Bootstrapping { generation: u64 },
+    /// `main` window is ready and visible.
+    Ready { generation: u64 },
+    /// `main` window is currently being destroyed.
+    Destroying { generation: u64 },
+}
+
+/// Decision returned by `MainBootstrapCoordinator::prepare_ensure_main`.
+#[derive(Debug)]
+pub enum EnsureMainDecision {
+    /// `main` is already ready; unminimize, show and focus existing window.
+    FocusReady { generation: u64 },
+    /// `main` is bootstrapping; caller should await readiness.
+    WaitForBootstrap {
+        generation: u64,
+        rx: Receiver<Result<(), CommandError>>,
+    },
+    /// `main` is being destroyed; caller should wait for destruction to finish.
+    WaitForDestroy {
+        rx: Receiver<()>,
+    },
+    /// `main` is absent; caller is the designated creator for `generation`.
+    BeginBootstrap {
+        generation: u64,
+        ready_rx: Receiver<Result<(), CommandError>>,
+    },
+}
+
+/// Synchronization-only coordinator for `main` window bootstrap lifecycle.
+///
+/// Stores synchronization state, generation tokens and waiter channels ONLY.
+/// Owns no Markdown, FileSession, FolderContext authority, routing state,
+/// or secondary window registry.
+pub struct MainBootstrapCoordinator {
+    inner: Mutex<CoordinatorInner>,
+}
+
+struct CoordinatorInner {
+    generation: u64,
+    status: MainBootstrapStatus,
+    ready_waiters: Vec<(u64, Sender<Result<(), CommandError>>)>,
+    destroy_waiters: Vec<Sender<()>>,
+}
+
+impl MainBootstrapCoordinator {
+    pub fn new(initial_bootstrapping: bool) -> Self {
+        let (generation, status) = if initial_bootstrapping {
+            (1, MainBootstrapStatus::Bootstrapping { generation: 1 })
+        } else {
+            (0, MainBootstrapStatus::Absent)
+        };
+        Self {
+            inner: Mutex::new(CoordinatorInner {
+                generation,
+                status,
+                ready_waiters: Vec::new(),
+                destroy_waiters: Vec::new(),
+            }),
+        }
+    }
+
+    /// Read the current bootstrap status.
+    pub fn status(&self) -> MainBootstrapStatus {
+        self.inner.lock().unwrap().status
+    }
+
+    /// Prepare an `ensure_main` decision. Never blocks or does I/O.
+    pub fn prepare_ensure_main(&self) -> EnsureMainDecision {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.status {
+            MainBootstrapStatus::Ready { generation } => {
+                EnsureMainDecision::FocusReady { generation }
+            }
+            MainBootstrapStatus::Bootstrapping { generation } => {
+                let (tx, rx) = tauri::async_runtime::channel(1);
+                inner.ready_waiters.push((generation, tx));
+                EnsureMainDecision::WaitForBootstrap { generation, rx }
+            }
+            MainBootstrapStatus::Destroying { .. } => {
+                let (tx, rx) = tauri::async_runtime::channel(1);
+                inner.destroy_waiters.push(tx);
+                EnsureMainDecision::WaitForDestroy { rx }
+            }
+            MainBootstrapStatus::Absent => {
+                inner.generation += 1;
+                let gen = inner.generation;
+                inner.status = MainBootstrapStatus::Bootstrapping { generation: gen };
+                let (tx, rx) = tauri::async_runtime::channel(1);
+                inner.ready_waiters.push((gen, tx));
+                EnsureMainDecision::BeginBootstrap {
+                    generation: gen,
+                    ready_rx: rx,
+                }
+            }
+        }
+    }
+
+    /// Report that the `main` window is ready.
+    ///
+    /// Transitions status to `Ready` and notifies all waiters for `generation`.
+    /// Returns `true` if this call completed the bootstrap.
+    pub fn report_ready(&self, expected_generation: Option<u64>) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let (current_gen, should_transition) = match inner.status {
+            MainBootstrapStatus::Bootstrapping { generation } => {
+                if let Some(expected) = expected_generation {
+                    if expected != generation {
+                        return false;
+                    }
+                }
+                (generation, true)
+            }
+            MainBootstrapStatus::Ready { generation } => {
+                if let Some(expected) = expected_generation {
+                    if expected != generation {
+                        return false;
+                    }
+                }
+                (generation, false)
+            }
+            _ => return false,
+        };
+
+        if should_transition {
+            inner.status = MainBootstrapStatus::Ready { generation: current_gen };
+            let waiters = std::mem::take(&mut inner.ready_waiters);
+            for (gen, tx) in waiters {
+                if gen == current_gen {
+                    let _ = tx.try_send(Ok(()));
+                } else {
+                    let _ = tx.try_send(Err(CommandError::window_create(
+                        "bootstrap generation mismatch",
+                    )));
+                }
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Mark that `main` is being destroyed. Fails any pending ready waiters for the current generation.
+    pub fn on_main_destroyed(&self) -> Vec<Sender<Result<(), CommandError>>> {
+        let mut inner = self.inner.lock().unwrap();
+        let current_gen = inner.generation;
+        inner.status = MainBootstrapStatus::Destroying { generation: current_gen };
+        let waiters = std::mem::take(&mut inner.ready_waiters);
+        let mut to_fail = Vec::new();
+        for (gen, tx) in waiters {
+            if gen == current_gen {
+                to_fail.push(tx);
+            }
+        }
+        to_fail
+    }
+
+    /// Finish destruction cleanup. Transitions status to `Absent` and wakes destroy waiters.
+    pub fn finish_main_destruction(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.status = MainBootstrapStatus::Absent;
+        let waiters = std::mem::take(&mut inner.destroy_waiters);
+        for tx in waiters {
+            let _ = tx.try_send(());
+        }
+    }
+
+    /// Roll back an in-progress bootstrap failure. Transitions status to `Absent` and fails waiters.
+    pub fn rollback_bootstrap(&self, generation: u64, error: CommandError) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.status == (MainBootstrapStatus::Bootstrapping { generation }) {
+            inner.status = MainBootstrapStatus::Absent;
+            let waiters = std::mem::take(&mut inner.ready_waiters);
+            for (gen, tx) in waiters {
+                if gen == generation {
+                    let _ = tx.try_send(Err(error.clone()));
+                }
+            }
+            let destroy_waiters = std::mem::take(&mut inner.destroy_waiters);
+            for tx in destroy_waiters {
+                let _ = tx.try_send(());
+            }
+        }
+    }
+}
 
 /// Application-wide managed state.
 pub struct AppState {
@@ -35,10 +226,8 @@ pub struct AppState {
     workspace_runtime: WorkspaceRuntime,
     /// Application preferences domain.
     preferences: PreferencesState,
-    /// Async coordinator lock for serialized `main` window bootstrap / recreation.
-    main_bootstrap_lock: AsyncMutex<()>,
-    /// Readiness notifier for `main` window bootstrap.
-    main_ready_tx: Mutex<Option<Sender<()>>>,
+    /// Main window bootstrap coordinator.
+    main_coordinator: MainBootstrapCoordinator,
 }
 
 impl AppState {
@@ -49,8 +238,7 @@ impl AppState {
             path_lanes: PathLanes::new(),
             workspace_runtime: WorkspaceRuntime::default_for_test(),
             preferences: PreferencesState::new(PreferencesV1::default()),
-            main_bootstrap_lock: AsyncMutex::new(()),
-            main_ready_tx: Mutex::new(None),
+            main_coordinator: MainBootstrapCoordinator::new(true),
         }
     }
 
@@ -64,8 +252,7 @@ impl AppState {
             path_lanes: PathLanes::new(),
             workspace_runtime,
             preferences,
-            main_bootstrap_lock: AsyncMutex::new(()),
-            main_ready_tx: Mutex::new(None),
+            main_coordinator: MainBootstrapCoordinator::new(true),
         }
     }
 
@@ -135,27 +322,9 @@ impl AppState {
         &self.workspace_runtime
     }
 
-    /// Async coordinator lock for serialized `main` window bootstrap / recreation.
-    pub fn main_bootstrap_lock(&self) -> &AsyncMutex<()> {
-        &self.main_bootstrap_lock
-    }
-
-    /// Register a ready waiter channel for `main` window bootstrap.
-    pub fn register_main_ready_waiter(&self) -> Receiver<()> {
-        let (tx, rx) = tauri::async_runtime::channel::<()>(1);
-        if let Ok(mut lock) = self.main_ready_tx.lock() {
-            *lock = Some(tx);
-        }
-        rx
-    }
-
-    /// Notify that the `main` window renderer is ready.
-    pub fn notify_main_ready(&self) {
-        if let Ok(mut lock) = self.main_ready_tx.lock() {
-            if let Some(tx) = lock.take() {
-                let _ = tx.try_send(());
-            }
-        }
+    /// Access the `main` window bootstrap coordinator.
+    pub fn main_coordinator(&self) -> &MainBootstrapCoordinator {
+        &self.main_coordinator
     }
 }
 
@@ -235,7 +404,7 @@ mod tests {
     #[test]
     fn app_state_has_exactly_the_binding_field_topology() {
         // Exact destructuring pins the binding shape (R8_ARCHITECTURE.md §9):
-        // exactly next_editor_index / documents / path_lanes / workspace_runtime / preferences / main_bootstrap_lock / main_ready_notify
+        // exactly next_editor_index / documents / path_lanes / workspace_runtime / preferences / main_coordinator
         // and nothing else - in particular no `Mutex<AppState>`.
         let AppState {
             next_editor_index,
@@ -243,8 +412,7 @@ mod tests {
             path_lanes,
             workspace_runtime,
             preferences,
-            main_bootstrap_lock: _,
-            main_ready_tx: _,
+            main_coordinator,
         } = AppState::new();
 
         assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);
@@ -255,6 +423,7 @@ mod tests {
         assert_eq!(path_lanes.tracked_lane_count(), 0);
         assert!(workspace_runtime.effective_root().is_dir());
         assert_eq!(preferences.get(), PreferencesV1::default());
+        assert_eq!(main_coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
     }
 
     #[test]
@@ -351,30 +520,55 @@ mod tests {
     }
 
     #[test]
-    fn main_bootstrap_lock_serializes_concurrent_callers() {
+    fn main_coordinator_state_transitions_and_waiter_resolution() {
         tauri::async_runtime::block_on(async {
-            let state = Arc::new(AppState::new());
-            let counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let coordinator = MainBootstrapCoordinator::new(true);
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
 
-            let mut handles = Vec::new();
-            for _ in 0..10 {
-                let state_clone = Arc::clone(&state);
-                let counter_clone = Arc::clone(&counter);
-                handles.push(tauri::async_runtime::spawn(async move {
-                    let _guard = state_clone.main_bootstrap_lock().lock().await;
-                    let current = counter_clone.fetch_add(1, Ordering::SeqCst);
-                    // Simulate work inside the coordinator
-                    std::thread::sleep(Duration::from_millis(5));
-                    counter_clone.fetch_sub(1, Ordering::SeqCst);
-                    current
-                }));
+            // 1. Concurrent caller prepares ensure main during bootstrap -> receives WaitForBootstrap
+            let decision = coordinator.prepare_ensure_main();
+            let mut rx = match decision {
+                EnsureMainDecision::WaitForBootstrap { generation, rx } => {
+                    assert_eq!(generation, 1);
+                    rx
+                }
+                other => panic!("expected WaitForBootstrap, got {other:?}"),
+            };
+
+            // 2. Report ready transitions to Ready and wakes waiter
+            let completed = coordinator.report_ready(Some(1));
+            assert!(completed, "report_ready should complete bootstrap");
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
+            assert!(rx.recv().await.unwrap().is_ok(), "waiter should receive Ok");
+
+            // 3. Further prepare_ensure_main receives FocusReady
+            match coordinator.prepare_ensure_main() {
+                EnsureMainDecision::FocusReady { generation } => assert_eq!(generation, 1),
+                other => panic!("expected FocusReady, got {other:?}"),
             }
 
-            for handle in handles {
-                let _ = handle.await.unwrap();
-            }
+            // 4. on_main_destroyed transitions to Destroying
+            let failed_waiters = coordinator.on_main_destroyed();
+            assert!(failed_waiters.is_empty());
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Destroying { generation: 1 });
 
-            assert_eq!(counter.load(Ordering::SeqCst), 0);
+            // 5. Caller attempting ensure_main while destroying receives WaitForDestroy
+            let mut destroy_rx = match coordinator.prepare_ensure_main() {
+                EnsureMainDecision::WaitForDestroy { rx } => rx,
+                other => panic!("expected WaitForDestroy, got {other:?}"),
+            };
+
+            // 6. finish_main_destruction transitions to Absent and wakes destroy waiter
+            coordinator.finish_main_destruction();
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Absent);
+            assert_eq!(destroy_rx.recv().await, Some(()));
+
+            // 7. Next caller receives BeginBootstrap for generation 2
+            match coordinator.prepare_ensure_main() {
+                EnsureMainDecision::BeginBootstrap { generation, .. } => assert_eq!(generation, 2),
+                other => panic!("expected BeginBootstrap, got {other:?}"),
+            }
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
         });
     }
 }

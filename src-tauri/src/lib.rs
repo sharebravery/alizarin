@@ -108,18 +108,18 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 let label = window.label().to_owned();
-                let app_handle = window.app_handle().clone();
+                let state = window.app_handle().state::<AppState>();
                 if label == "main" {
-                    tauri::async_runtime::spawn(async move {
-                        let state = app_handle.state::<AppState>();
-                        let _guard = state.main_bootstrap_lock().lock().await;
-                        // Stale destruction from old main must not remove the newly recreated main
-                        if app_handle.get_webview_window("main").is_none() {
-                            cleanup_destroyed_window(&state, "main");
-                        }
-                    });
+                    let failed_waiters = state.main_coordinator().on_main_destroyed();
+                    for tx in failed_waiters {
+                        let _ = tx.try_send(Err(crate::error::CommandError::window_create(
+                            "main window was destroyed before becoming ready",
+                        )));
+                    }
+                    cleanup_destroyed_window(&state, "main");
+                    state.main_coordinator().finish_main_destruction();
                 } else {
-                    cleanup_destroyed_window(&window.app_handle().state::<AppState>(), &label);
+                    cleanup_destroyed_window(&state, &label);
                 }
             }
         })
