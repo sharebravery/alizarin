@@ -123,8 +123,8 @@ describe('ProseMirrorFindReplacePort', () => {
     }
   })
 
-  it('setQuery with empty or whitespace string clears search state without firing onUserEdit', () => {
-    port.replaceMarkdown('Hello world hello')
+  it('setQuery with empty string clears search state, while whitespace searches literal spaces', () => {
+    port.replaceMarkdown('Hello world hello   space')
     findReplace.setQuery('hello', 'hi')
 
     let editCount = 0
@@ -142,13 +142,11 @@ describe('ProseMirrorFindReplacePort', () => {
       const deco = getMatchHighlights(view.state)
       expect(deco.find().length).toBe(0)
 
-      // Whitespace-only query also clears search state
-      findReplace.setQuery('hello', 'hi')
-      expect(getMatchHighlights(viewOf(handle).state).find().length).toBe(2)
-
+      // Whitespace-only query searches literal spaces
       const resSpace = findReplace.setQuery('   ', '')
       expect(resSpace).toEqual({ ok: true })
-      expect(getMatchHighlights(viewOf(handle).state).find().length).toBe(0)
+      expect(getMatchHighlights(viewOf(handle).state).find().length).toBe(1)
+      expect(findReplace.findNext()).toEqual({ ok: true, found: true })
       expect(editCount).toBe(0)
     } finally {
       unsub()

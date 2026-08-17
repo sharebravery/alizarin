@@ -279,6 +279,42 @@ describe('FindReplaceBar', () => {
     expect(port.clear).toHaveBeenCalledTimes(1)
   })
 
+  it('restores retained query on port when transitioning from closed to open', async () => {
+    // 1. Open and type query
+    await renderBar({ open: true, replaceExpanded: true })
+    const queryInput = container.querySelector<HTMLInputElement>('[data-testid="find-query-input"]')!
+    const replaceInput = container.querySelector<HTMLInputElement>('[data-testid="replace-input"]')!
+
+    await act(async () => {
+      setInputValue(queryInput, 'retained-query')
+      setInputValue(replaceInput, 'retained-replace')
+    })
+    expect(port.setQuery).toHaveBeenCalledWith('retained-query', 'retained-replace')
+
+    // 2. Close Find bar -> port.clear() called
+    await renderBar({ open: false, replaceExpanded: true })
+    expect(port.clear).toHaveBeenCalledTimes(1)
+
+    vi.clearAllMocks()
+
+    // 3. Reopen Find bar without typing
+    await renderBar({ open: true, replaceExpanded: true })
+
+    // Query is reapplied to port upon reopen
+    expect(port.setQuery).toHaveBeenCalledWith('retained-query', 'retained-replace')
+
+    // Enter immediately searches with findNext on restored query
+    const reopenedQueryInput = container.querySelector<HTMLInputElement>('[data-testid="find-query-input"]')!
+    expect(reopenedQueryInput.value).toBe('retained-query')
+
+    await act(async () => {
+      reopenedQueryInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+    })
+    expect(port.findNext).toHaveBeenCalledTimes(1)
+  })
+
   it('calls port.clear() on unmount if open was true', async () => {
     await renderBar({ open: true })
     expect(port.clear).not.toHaveBeenCalled()

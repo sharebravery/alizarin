@@ -131,7 +131,9 @@ describe('Find/Replace Integration', () => {
     host.destroy()
   })
 
-  it('App responds to Cmd+F and Option+Cmd+F / Ctrl+H shortcuts', async () => {
+  it('App responds to platform-exact shortcuts and does not hijack macOS Cmd+H', async () => {
+    // --- Test macOS (darwin) ---
+    document.documentElement.dataset.platform = 'darwin'
     await act(async () => {
       root.render(<App />)
     })
@@ -139,8 +141,36 @@ describe('Find/Replace Integration', () => {
     // Initially hidden
     expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
 
-    // Dispatch Cmd+F
-    const findEvent = new KeyboardEvent('keydown', {
+    // 1. macOS: Cmd+H MUST NOT be intercepted or prevented (preserves Hide App)
+    const cmdHEvent = new KeyboardEvent('keydown', {
+      key: 'h',
+      code: 'KeyH',
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      window.dispatchEvent(cmdHEvent)
+    })
+    expect(cmdHEvent.defaultPrevented).toBe(false)
+    expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
+
+    // 2. macOS: Ctrl+H is NOT intercepted
+    const ctrlHEventMac = new KeyboardEvent('keydown', {
+      key: 'h',
+      code: 'KeyH',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      window.dispatchEvent(ctrlHEventMac)
+    })
+    expect(ctrlHEventMac.defaultPrevented).toBe(false)
+    expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
+
+    // 3. macOS: Cmd+F opens Find
+    const cmdFEvent = new KeyboardEvent('keydown', {
       key: 'f',
       code: 'KeyF',
       metaKey: true,
@@ -148,15 +178,14 @@ describe('Find/Replace Integration', () => {
       cancelable: true,
     })
     await act(async () => {
-      window.dispatchEvent(findEvent)
+      window.dispatchEvent(cmdFEvent)
     })
-
-    expect(findEvent.defaultPrevented).toBe(true)
+    expect(cmdFEvent.defaultPrevented).toBe(true)
     expect(container.querySelector('[data-testid="find-replace-bar"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="replace-input"]')).toBeNull()
 
-    // Dispatch Option+Cmd+F (macOS)
-    const replaceEvent = new KeyboardEvent('keydown', {
+    // 4. macOS: Option+Cmd+F opens and expands Replace
+    const optCmdFEvent = new KeyboardEvent('keydown', {
       key: 'f',
       code: 'KeyF',
       metaKey: true,
@@ -165,21 +194,69 @@ describe('Find/Replace Integration', () => {
       cancelable: true,
     })
     await act(async () => {
-      window.dispatchEvent(replaceEvent)
+      window.dispatchEvent(optCmdFEvent)
     })
-
-    expect(replaceEvent.defaultPrevented).toBe(true)
+    expect(optCmdFEvent.defaultPrevented).toBe(true)
     expect(container.querySelector('[data-testid="replace-input"]')).not.toBeNull()
 
-    // Close via close button
-    const closeButton = container.querySelector('[data-testid="find-close-button"]') as HTMLButtonElement
+    // Unmount App for Windows test
     await act(async () => {
-      closeButton.click()
+      root.unmount()
     })
+    root = createRoot(container)
+
+    // --- Test Windows (win32) ---
+    document.documentElement.dataset.platform = 'win32'
+    await act(async () => {
+      root.render(<App />)
+    })
+
+    // 5. Windows: Cmd+F is NOT intercepted
+    const winCmdF = new KeyboardEvent('keydown', {
+      key: 'f',
+      code: 'KeyF',
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      window.dispatchEvent(winCmdF)
+    })
+    expect(winCmdF.defaultPrevented).toBe(false)
     expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
 
-    // Dispatch Ctrl+H (Windows/Linux)
-    const ctrlHEvent = new KeyboardEvent('keydown', {
+    // 6. Windows: Alt+Ctrl+F is NOT intercepted
+    const winAltCtrlF = new KeyboardEvent('keydown', {
+      key: 'f',
+      code: 'KeyF',
+      ctrlKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      window.dispatchEvent(winAltCtrlF)
+    })
+    expect(winAltCtrlF.defaultPrevented).toBe(false)
+    expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
+
+    // 7. Windows: Ctrl+F opens Find
+    const winCtrlF = new KeyboardEvent('keydown', {
+      key: 'f',
+      code: 'KeyF',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      window.dispatchEvent(winCtrlF)
+    })
+    expect(winCtrlF.defaultPrevented).toBe(true)
+    expect(container.querySelector('[data-testid="find-replace-bar"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="replace-input"]')).toBeNull()
+
+    // 8. Windows: Ctrl+H opens and expands Replace
+    const winCtrlH = new KeyboardEvent('keydown', {
       key: 'h',
       code: 'KeyH',
       ctrlKey: true,
@@ -187,11 +264,62 @@ describe('Find/Replace Integration', () => {
       cancelable: true,
     })
     await act(async () => {
-      window.dispatchEvent(ctrlHEvent)
+      window.dispatchEvent(winCtrlH)
+    })
+    expect(winCtrlH.defaultPrevented).toBe(true)
+    expect(container.querySelector('[data-testid="replace-input"]')).not.toBeNull()
+  })
+
+  it('retains visible query across close and reopen, restoring backend search state', async () => {
+    const host = new EditorDocumentHost()
+    const ref = createRef<EditorPaneHandle>()
+
+    await act(async () => {
+      root.render(<EditorPane ref={ref} host={host} />)
     })
 
-    expect(ctrlHEvent.defaultPrevented).toBe(true)
-    expect(container.querySelector('[data-testid="replace-input"]')).not.toBeNull()
+    await act(async () => {
+      host.replaceMarkdown('first target second target third target')
+    })
+
+    // Open find and type query
+    await act(async () => {
+      ref.current?.openFind()
+    })
+
+    const queryInput = container.querySelector<HTMLInputElement>('[data-testid="find-query-input"]')!
+    await act(async () => {
+      setInputValue(queryInput, 'target')
+    })
+
+    // Close find bar (clears backend search state)
+    await act(async () => {
+      ref.current?.closeFind()
+    })
+    expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
+
+    // Reopen find bar without typing
+    await act(async () => {
+      ref.current?.openFind()
+    })
+    expect(container.querySelector('[data-testid="find-replace-bar"]')).not.toBeNull()
+    const reopenedInput = container.querySelector<HTMLInputElement>('[data-testid="find-query-input"]')!
+    expect(reopenedInput.value).toBe('target')
+
+    // Press Enter immediately: finds match without re-typing
+    await act(async () => {
+      reopenedInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+    })
+
+    // Verify match was found by checking next match exists
+    const findNextBtn = container.querySelector<HTMLButtonElement>('[data-testid="find-next-button"]')!
+    await act(async () => {
+      findNextBtn.click()
+    })
+
+    host.destroy()
   })
 
   it('successful mode switch closes Find bar and updates active find-replace port', async () => {

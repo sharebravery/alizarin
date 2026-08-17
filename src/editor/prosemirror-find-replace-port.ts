@@ -47,9 +47,8 @@ export class ProseMirrorFindReplacePort implements FindReplacePort {
     try {
       this.currentQuery = query
       this.currentReplacement = replacement
-      const isBlank = query.trim() === ''
       const searchQuery = new SearchQuery({
-        search: isBlank ? '' : query,
+        search: query,
         replace: replacement,
         caseSensitive: false,
         literal: true,

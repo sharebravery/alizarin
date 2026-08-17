@@ -43,8 +43,11 @@ export function FindReplaceBar({
   useEffect(() => {
     if (open) {
       queryInputRef.current?.focus()
+      if (query !== '') {
+        port?.setQuery(query, replacement)
+      }
     }
-  }, [open])
+  }, [open, port])
 
   useEffect(() => {
     if (!open && prevOpenRef.current) {

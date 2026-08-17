@@ -70,6 +70,17 @@ describe('CodeMirrorFindReplacePort', () => {
       const findResult = handle.findReplace.findNext()
       expect(findResult).toEqual({ ok: true, found: false })
     })
+
+    it('searches literal whitespace without trimming', () => {
+      handle = createSourceEditor(container, {
+        defaultValue: 'hello world   spaces',
+      })
+      handle.findReplace.setQuery('   ', '')
+      const result = handle.findReplace.findNext()
+      expect(result).toEqual({ ok: true, found: true })
+      expect(handle.view.state.selection.main.from).toBe(11)
+      expect(handle.view.state.selection.main.to).toBe(14)
+    })
   })
 
   describe('findNext navigation with wrap', () => {
