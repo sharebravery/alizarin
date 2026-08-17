@@ -36,6 +36,7 @@ Do not reintroduce superseded generic `New Window`, generic `Open Folder`, old O
 - A narrow real-platform reproduction is allowed only when unknown platform behavior blocks implementation.
 - Full automated + macOS + Windows + integration adversarial acceptance runs once at the final R8 Gate.
 - A PR PASS means only that the slice may integrate; it is not a Phase PASS.
+- Localization infrastructure/language settings remain separately-approved scope and are not part of R8 A–E.
 
 ## 3. Subagent model
 
@@ -97,7 +98,7 @@ Implement:
 
 Do not implement full app-level Open/Recent/OS-open routing yet.
 
-Targeted tests: concurrent ensure-main, Home leaves secondary untouched, main recreation keeps effective root, removed legacy paths, lifecycle regression.
+Targeted tests: concurrent ensure-main, Home leaves secondary untouched, `main` closed → recreated with the same current-process effective Workspace root, removed legacy paths, lifecycle regression. Treat successful `main` recreation with the correct effective root as a prerequisite for R8C1 routing work.
 
 **High risk — adversarial review required.**
 
@@ -114,9 +115,10 @@ Implement compact Settings:
 - Workspace change persists now, applies next launch only;
 - no Apply/Save/Reset;
 - approved modal/focus/Escape semantics;
-- Alizarin tokens + Tailwind styling.
+- implement the Paper/Dark/Pompon Alizarin semantic-token/theme overrides required by the approved design, not only the preference wiring;
+- Alizarin tokens + Tailwind styling remain the visual authority.
 
-Targeted tests: typed updates, cross-window projection, current root unchanged, Settings interaction, theme/text/word-count rendering.
+Targeted tests: typed updates, cross-window projection, current root unchanged, Settings interaction, theme/token/text/word-count rendering.
 
 ### R8A4 — Sidebar seed + resize
 
@@ -155,7 +157,7 @@ No drag UI, watcher, polling or bulk file manager.
 
 Targeted tests: lock/deadlock matrix, collision/descendant/case-only, owner/non-owner, active descendants, Trash/protection/recovery, EXDEV.
 
-**High risk — adversarial review required.**
+**High risk — adversarial review required. Before R8B2 begins, the B1 adversarial pass must explicitly verify the implemented acquire order against `R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.1`: sorted namespace lane(s) → source file lane when applicable → short `Documents` section, with namespace lanes held continuously through filesystem mutation and post-move identity update.**
 
 ### R8B2 — Files UI + drag
 
@@ -203,7 +205,7 @@ Targeted tests: owner priority, Workspace/main, external/secondary, local siblin
 
 Implement native menu/shortcuts for approved commands: New, Open, Recent, Save/Save As, Settings, Find/Replace, Sidebar/Files/Outline/Source, Workspace, Show in Workspace, Export/Print entries, Close, Quit, conventional Help/About.
 
-Menus are presentation only and call existing semantic handlers. No generic New Window/Open Folder and no second command/lifecycle system.
+Menus are presentation only and call existing semantic handlers. Open, Recent and Show in Workspace menu actions must call the global router/reveal seams introduced in R8C1; do not wire temporary pre-C1 stubs. Settings invokes the already-existing R8A3 Settings surface. No generic New Window/Open Folder and no second command/lifecycle system.
 
 Targeted tests: command routing and availability state.
 
@@ -298,7 +300,7 @@ Same product-equivalent matrix on Windows11/WebView2, including Explorer reveal,
 
 ### Agent D — adversarial integration
 
-Attack ownership/open races, ensure-main, main recreation, Save As crossing Workspace, local-vs-global routing, Quit vs OS-open/new-window/close, corrupt prefs/unavailable root, lock separation, Files mutation/recovery, stale Recent, hidden bootstrap failures, geometry restoring sessions, removed paths reappearing, and renderer authority drift.
+Attack ownership/open races, ensure-main, main recreation, Save As crossing Workspace, local-vs-global routing, Quit vs OS-open/new-window/close, corrupt prefs/unavailable root, lock separation, Files mutation/recovery, stale Recent, hidden bootstrap failures, geometry restoring sessions, removed paths reappearing, renderer authority drift, and concurrent drag-move vs rename racing the same directory/path namespace.
 
 ChatGPT then performs the final Acceptance Review. Only `PASS` or `BLOCK` are valid. CI green alone is insufficient.
 
