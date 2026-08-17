@@ -1,10 +1,179 @@
 # Alizarin R8 — Product / UI/UX Design Gate
 
-Status: **APPROVED — Product & UIUX Design Gate PASS; Architecture / Technical Design not started**
+Status: **APPROVED — Product & UIUX Design Gate PASS; Architecture / Technical Design Gate PASS; current work is a binding R8 UI/UX Delta correction**
 
 Prototype: `Alizarin R8 Prototype v6.html`
 
-This document records the approved R8 product and interaction baseline. It deliberately does **not** choose APIs, Rust state, Tauri plugins, persistence formats, single-instance implementation, preferences authority, or window/state architecture. Those decisions belong to the next Architecture / Technical Design gate.
+This document records the approved R8 Product/UIUX baseline plus the current binding UI/UX Delta. The Product/UIUX Gate and Architecture / Technical Design Gate have both passed. Architecture authority now lives in the binding R8 architecture documents; this design file does not reopen those technical decisions.
+
+## R8 UI/UX Delta — Architecture-aligned correction
+
+Status: **BINDING DESIGN DELTA — derived only from approved R8 Product Amendment + Architecture Review resolutions**
+
+This is a narrow correction to the approved R8 Product/UIUX baseline after Architecture Review. It does not reopen or redesign the Editor, Source Mode, Find/Replace, lifecycle surfaces, themes, or other frozen interaction areas.
+
+When this Delta conflicts with older wording later in this document, this Delta wins. Binding sources, in order:
+
+1. `docs/R8_PRODUCT_AMENDMENT.md`;
+2. `docs/R8_ARCHITECTURE_REVIEW_RESOLUTION.md`;
+3. `docs/R8_ARCHITECTURE.md`;
+4. the original approved R8 Product/UIUX baseline below.
+
+### Settings delta
+
+Keep the existing compact, single-page Settings dialog and the existing four controls:
+
+- Theme — Pure / Paper / Dark / Pompon;
+- Editor text size;
+- Show word count;
+- Remember sidebar state.
+
+Add one approved row:
+
+- **Workspace Folder** — show the configured path/value quietly, with native `Change…`.
+
+Workspace Folder behavior/presentation:
+
+- choosing a directory saves the preference immediately;
+- the current process Workspace, current windows, current documents and current FolderContexts do not change;
+- the new folder takes effect only on the **next full Alizarin launch**;
+- express that with one light helper line, e.g. `Takes effect after restarting Alizarin.`; after a change, a concise `Saved. Takes effect after restarting Alizarin.` state is sufficient;
+- no Apply / Save / Reset buttons;
+- do not imply file migration, copy, merge, move or deletion from the previous Workspace.
+
+### Files Sidebar delta
+
+Files / Outline remains the approved information architecture. The Sidebar remains quiet and document-oriented, but lightweight Files management is now approved inside the current window's FolderContext:
+
+- New Markdown File;
+- New Folder;
+- Rename;
+- Move to Trash / Move to Recycle Bin;
+- Show in Finder / Show in File Explorer;
+- Open;
+- Open in New Window;
+- drag file/folder to move inside the current FolderContext.
+
+Presentation/interaction constraints:
+
+- direct Sidebar divider resize stays `200–360px`, preferred/default `232px`;
+- no permanent Files toolbar is added;
+- create/rename stays inline or locally anchored to the tree;
+- file/folder context menus stay compact;
+- Trash/Recycle Bin is separated from ordinary navigation/rename actions but not dramatized;
+- drag means Move, never Copy;
+- valid drop target uses a quiet target surface/outline based on Alizarin semantic tokens;
+- invalid drop target uses a restrained rejection surface + non-drop cursor; no large red alarm fill;
+- collisions, self/descendant rejection, active-document rules and other validity come from binding Architecture and are not redefined by the prototype;
+- filesystem ordering remains authoritative; do not suggest manual sorting/reordering.
+
+Recommended compact context-menu IA:
+
+Markdown file:
+
+- Open
+- Open in New Window
+- Rename
+- Show in Finder / File Explorer
+- Move to Trash / Recycle Bin
+
+Folder:
+
+- New Markdown File
+- New Folder
+- Rename
+- Show in Finder / File Explorer
+- Move to Trash / Recycle Bin
+
+Files root/background:
+
+- New Markdown File
+- New Folder
+
+### Workspace Home delta
+
+`main` is the stable Workspace Home anchor, not a separate editor product mode.
+
+A file-born secondary `editor-*` window:
+
+- is created from one concrete Markdown file;
+- gets that file's parent directory as its initial FolderContext;
+- shows that parent directory in Files, Typora-style;
+- otherwise uses the same editor, lifecycle, theme, Sidebar and Files management as `main`.
+
+Secondary windows expose one restrained **Go to Workspace** action in titlebar/menu surfaces. It means only:
+
+- restore/focus `main`, or recreate/focus `main` if it does not exist;
+- do not convert the secondary into Workspace;
+- do not change the invoking window's current FolderContext, active document, dirty state or ownership;
+- leave the invoking secondary window open and unchanged.
+
+For a Workspace file intentionally open in a secondary window, expose **Show in Workspace** only in that secondary window's restrained overflow/menu surface:
+
+- availability: only while the current file belongs to the effective Default Workspace;
+- external-file secondary windows do not show or enable this action;
+- action: focus/restore `main` and reveal/highlight that file in the Workspace Files tree;
+- do **not** open the file in `main`;
+- do **not** transfer canonical ownership or change the invoking secondary window;
+- this is distinct from **Go to Workspace**, which only returns/focuses the Workspace Home without targeting a file.
+
+A shortcut entry for Go to Workspace remains allowed by the approved Product Amendment, but the **exact accelerator is not frozen by this design**, and the prototype must not display an invented concrete key combination. **Before R8C2 implementation begins, ChatGPT / command-design review must freeze the concrete accelerator against the existing shortcut/conflict matrix. The execution agent must not choose the shortcut. Until that accelerator is formally frozen, implementation must not invent a temporary accelerator.**
+
+Window identity remains lightweight:
+
+- `main` may show one restrained Home/Workspace marker in Files root/titlebar;
+- secondary windows show ordinary folder identity;
+- both use the same selected theme and same full-window visual language;
+- do not use different whole-window background colors, role themes, large badges or user-facing modes.
+
+### Routing / menu cleanup delta
+
+The generic `New Window` command and generic `Open Folder…` command are removed from R8.
+
+Binding visible routing:
+
+- Files-row click → current window, FolderContext unchanged;
+- Open in New Window → concrete file-born secondary unless target already has an owner;
+- app-level Open File…, Open Recent and OS-originated file-open → Workspace target routes to/focuses `main`; external target routes to/focuses a file-born secondary;
+- New Document → focus/recreate `main`;
+- canonical owner always wins and is focused instead of creating another writer.
+
+Menus/titlebar should reflect the current semantic commands without creating a permanent toolbar. Do not reintroduce generic New Window or Open Folder.
+
+The titlebar and editor remain one continuous visual plane. No full-width divider, contrasting titlebar fill or permanent action strip is added.
+
+### Required prototype review states
+
+The R8 prototype must now visibly review:
+
+1. main Workspace window;
+2. external secondary file-born window;
+3. Workspace-member secondary window with `Go to Workspace` plus conditional `Show in Workspace` in overflow/menu;
+4. Settings including Workspace Folder + `Change…` + next-full-launch messaging;
+5. Files context menu with the approved lightweight management actions;
+6. Sidebar resize across `200–360px`;
+7. drag valid state;
+8. drag invalid state.
+
+Prototype scene/theme/platform switches remain design-review-only controls and must not ship.
+
+### Delta non-goals
+
+This correction does not add or redesign:
+
+- Editor/WYSIWYG behavior;
+- Source Mode;
+- Find / Replace;
+- lifecycle/conflict/recovery dialogs;
+- tabs;
+- Sidebar search;
+- tags/collections/backlinks;
+- full file-manager breadth or bulk operations;
+- manual sort/reorder;
+- Workspace migration UI;
+- separate Workspace/external visual themes;
+- a permanent toolbar;
+- any capability not already approved by the binding R8 documents.
 
 ## 1. Product direction
 
@@ -458,8 +627,8 @@ It must allow review of:
 
 The prototype must not contain R8 v1 Pinned UI or Trash / Recycle Bin confirmation UI.
 
-## 16. Gate result / next gate
+## 16. Gate result / current status
 
-This document is **APPROVED — Product & UIUX Design Gate PASS**.
+The original R8 Product & UIUX Design Gate is **APPROVED / PASS**.
 
-The next phase is **R8 Architecture / Technical Design**. That later phase may decide technical authorities, APIs, persistence formats, Tauri integrations, single-instance behavior and window/state architecture. Those decisions must not be inferred from this design document.
+The R8 Architecture / Technical Design Gate is also **APPROVED / PASS**. This document now carries only the binding UI/UX Delta needed to keep visible design artifacts aligned with those approved R8 decisions. Older baseline wording below remains historical where the Delta or newer binding documents supersede it.
