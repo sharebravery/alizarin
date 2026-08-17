@@ -1,10 +1,10 @@
 # Alizarin R8 — Product / UI/UX Design Gate
 
-Status: **PROPOSED — awaiting Product/UIUX review; Architecture / Technical Design not started**
+Status: **APPROVED — Product & UIUX Design Gate PASS; Architecture / Technical Design not started**
 
 Prototype: `Alizarin R8 Prototype v6.html`
 
-This document records the proposed R8 product and interaction baseline for review. It deliberately does **not** choose APIs, Rust state, Tauri plugins, persistence formats, single-instance implementation, preferences authority, or window/state architecture. Those decisions belong to the next Architecture / Technical Design gate.
+This document records the approved R8 product and interaction baseline. It deliberately does **not** choose APIs, Rust state, Tauri plugins, persistence formats, single-instance implementation, preferences authority, or window/state architecture. Those decisions belong to the next Architecture / Technical Design gate.
 
 ## 1. Product direction
 
@@ -458,10 +458,8 @@ It must allow review of:
 
 The prototype must not contain R8 v1 Pinned UI or Trash / Recycle Bin confirmation UI.
 
-## 16. Review / next gate
+## 16. Gate result / next gate
 
-This document is **PROPOSED** while PR #54 remains under Product/UIUX review.
+This document is **APPROVED — Product & UIUX Design Gate PASS**.
 
-Do not mark the R8 Product/UIUX Gate `APPROVED` or `PASS` until review explicitly does so.
-
-After Product/UIUX approval, the next phase is **R8 Architecture / Technical Design**. That later phase may decide technical authorities, APIs, persistence formats, Tauri integrations, single-instance behavior and window/state architecture. Those decisions must not be inferred from this design document.
+The next phase is **R8 Architecture / Technical Design**. That later phase may decide technical authorities, APIs, persistence formats, Tauri integrations, single-instance behavior and window/state architecture. Those decisions must not be inferred from this design document.
