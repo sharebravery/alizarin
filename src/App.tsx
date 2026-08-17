@@ -3,7 +3,8 @@ import { EditorDocumentHost, type DocumentPort, type OutlinePort } from '@/edito
 import { useUiStore } from '@/stores/ui-store'
 import { Titlebar } from '@/components/Titlebar'
 import { Sidebar } from '@/components/Sidebar'
-import { EditorPane } from '@/components/EditorPane'
+import { EditorPane, type EditorPaneHandle } from '@/components/EditorPane'
+import { SourceModeNoticeBanner } from '@/components/SourceModeNoticeBanner'
 import { LifecycleErrorDialog } from '@/components/LifecycleErrorDialog'
 import { RecoveryErrorBanner } from '@/components/RecoveryErrorBanner'
 import { RecoveryNoticeBanner } from '@/components/RecoveryNoticeBanner'
@@ -101,6 +102,10 @@ function App() {
   // straight down to the Outline tab. Zustand keeps owning shared shell UI
   // state only (sidebarOpen / sidebarView).
   const [outlinePort, setOutlinePort] = useState<OutlinePort | null>(null)
+  const editorPaneRef = useRef<EditorPaneHandle | null>(null)
+  const [mode, setMode] = useState<'wysiwyg' | 'source'>('wysiwyg')
+  const [switching, setSwitching] = useState(false)
+  const [sourceModeNotice, setSourceModeNotice] = useState<string | null>(null)
   const lifecycleErrorResolverRef = useRef<((choice: LifecycleErrorChoice) => void) | null>(null)
   const [lifecycleError, setLifecycleError] = useState<LifecycleErrorSurface | null>(null)
   const [lifecycleState, setLifecycleState] = useState<DocumentLifecycleState | null>(null)
@@ -112,6 +117,33 @@ function App() {
   // the current blocking-dialog state without re-subscribing on every toggle.
   const blockingDialogOpenRef = useRef(blockingDialogOpen)
   blockingDialogOpenRef.current = blockingDialogOpen
+
+  const handleToggleSourceMode = useCallback(async () => {
+    if (blockingDialogOpenRef.current) {
+      return
+    }
+    const controller = controllerRef.current
+    if (controller?.getState().transitionState === 'recovery-error') {
+      return
+    }
+    const host = editorHostRef.current
+    if (host === null || !host.getExternalEditable() || host.isDestroyed()) {
+      return
+    }
+    if (switching) {
+      return
+    }
+    setSwitching(true)
+    try {
+      const outcome = await editorPaneRef.current?.toggleMode()
+      if (outcome && outcome.ok) {
+        setMode(outcome.mode)
+        setSourceModeNotice(null)
+      }
+    } finally {
+      setSwitching(false)
+    }
+  }, [switching])
 
   const refreshRecoveryCandidates = useCallback(async () => {
     try {
@@ -361,6 +393,9 @@ function App() {
       } else if (key === 's') {
         event.preventDefault()
         handleSave()
+      } else if (key === '/' || event.code === 'Slash') {
+        event.preventDefault()
+        handleToggleSourceMode()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
@@ -373,6 +408,7 @@ function App() {
     handleSave,
     handleSaveAs,
     handleNewWindow,
+    handleToggleSourceMode,
   ])
 
   const bindDocumentPort = useCallback((port: DocumentPort) => {
@@ -407,6 +443,7 @@ function App() {
         <div className="flex min-w-0 flex-1 flex-col">
           <Titlebar
             state={lifecycleState}
+            mode={mode}
             onNewDocument={handleNewDocument}
             onOpenFile={handleOpenFile}
             onOpenFolder={handleOpenFolder}
@@ -414,6 +451,7 @@ function App() {
             onSaveAs={handleSaveAs}
             hasRecoveryCandidates={recoveryCandidates.length > 0}
             onRecoverChanges={handleOpenRecoveryDialog}
+            onToggleSourceMode={handleToggleSourceMode}
             onNewWindow={handleNewWindow}
             onOpenError={handleOpenError}
           />
@@ -435,9 +473,22 @@ function App() {
               }
               onReview={handleOpenRecoveryDialog}
             />
+            <SourceModeNoticeBanner
+              message={sourceModeNotice}
+              onDismiss={() => setSourceModeNotice(null)}
+            />
             <EditorPane
+              ref={editorPaneRef}
+              host={editorHostRef.current}
               onDocumentPort={bindDocumentPort}
               onOutlineReady={bindOutlinePort}
+              onModeChange={(newMode) => {
+                setMode(newMode)
+                setSourceModeNotice(null)
+              }}
+              onUnsafeNotice={(msg) => {
+                setSourceModeNotice(msg)
+              }}
             />
           </div>
         </div>

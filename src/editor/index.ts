@@ -29,6 +29,7 @@ export type { ExtensionsFactory } from './codemirror-document-port'
 export { createSourceEditor, sourceTheme } from './create-source-editor'
 export type { SourceEditorHandle, CreateSourceEditorOptions } from './create-source-editor'
 export { MilkdownOutlinePort, UNTITLED_HEADING } from './outline-port'
+export { CodeMirrorOutlinePort } from './codemirror-outline-port'
 export { R35_EDITOR_PLUGINS } from './editor-plugins'
 export {
   selectionToolbarTooltip,
@@ -36,3 +37,10 @@ export {
   type ToolbarAction,
 } from './selection-toolbar'
 export { placeholderPlugin, PLACEHOLDER_TEXT } from './placeholder'
+export { isSafeModeHandoff } from './safety-gate'
+export { performModeHandoff } from './mode-handoff'
+export type {
+  ActiveEngine,
+  ModeHandoffOutcome,
+  PerformModeHandoffOptions,
+} from './mode-handoff'

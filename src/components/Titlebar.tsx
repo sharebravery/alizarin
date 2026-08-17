@@ -67,6 +67,7 @@ import {
 export type TitlebarProps = {
   /** Lifecycle snapshot owned by the App's DocumentLifecycleController. */
   state: DocumentLifecycleState | null
+  mode?: 'wysiwyg' | 'source'
   onNewDocument: () => void
   onOpenFile: () => void
   onOpenFolder: () => void
@@ -74,6 +75,7 @@ export type TitlebarProps = {
   onSaveAs: () => void
   hasRecoveryCandidates?: boolean
   onRecoverChanges?: () => void
+  onToggleSourceMode?: () => void
   onNewWindow: () => void
   /** Reopen the existing recoverable conflict/error dialog, when active. */
   onOpenError: () => void
@@ -81,6 +83,7 @@ export type TitlebarProps = {
 
 export function Titlebar({
   state,
+  mode = 'wysiwyg',
   onNewDocument,
   onOpenFile,
   onOpenFolder,
@@ -88,6 +91,7 @@ export function Titlebar({
   onSaveAs,
   hasRecoveryCandidates = false,
   onRecoverChanges,
+  onToggleSourceMode,
   onNewWindow,
   onOpenError,
 }: TitlebarProps) {
@@ -109,6 +113,7 @@ export function Titlebar({
     openFile: isMac ? '⌘O' : 'Ctrl+O',
     save: isMac ? '⌘S' : 'Ctrl+S',
     saveAs: isMac ? '⇧⌘S' : 'Ctrl+Shift+S',
+    toggleSourceMode: isMac ? '⌘/' : 'Ctrl+/',
     newWindow: isMac ? '⇧⌘N' : 'Ctrl+Shift+N',
   }
   const warningLabel =
@@ -284,6 +289,23 @@ export function Titlebar({
             >
               <span>{lifecycleCopy.documentMenu.recoverChanges}</span>
             </DropdownMenuItem>
+          )}
+          {onToggleSourceMode && (
+            <>
+              <DropdownMenuSeparator className="mx-0.5 my-1 bg-hairline" />
+              <DropdownMenuItem
+                className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+                data-testid="document-menu-toggle-source"
+                onClick={() => run(onToggleSourceMode)}
+              >
+                <span>
+                  {mode === 'source'
+                    ? lifecycleCopy.documentMenu.visualMode
+                    : lifecycleCopy.documentMenu.sourceMode}
+                </span>
+                <span className="text-[9px] text-faint">{shortcut.toggleSourceMode}</span>
+              </DropdownMenuItem>
+            </>
           )}
           <DropdownMenuSeparator className="mx-0.5 my-1 bg-hairline" />
           <DropdownMenuItem

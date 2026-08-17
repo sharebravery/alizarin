@@ -32,18 +32,23 @@ export class EditorDocumentHost implements DocumentPort {
   private externalEditable = true
   private destroyed = false
   private currentGeneration: GenerationToken = 1
+  private currentAbortController: AbortController | null = null
 
   private readonly userEditListeners = new Set<() => void>()
   private readonly compositionEndListeners = new Set<() => void>()
   private unlistenUserEdit: Unsubscribe | null = null
   private unlistenCompositionEnd: Unsubscribe | null = null
 
-  /**
-   * Current requested editability from the public lifecycle boundary.
+  /** Current requested editability from the public lifecycle boundary.
    * RFC §7.2: mode handoff may begin only when `externalEditable === true`.
    */
   getExternalEditable(): boolean {
     return this.externalEditable
+  }
+
+  /** Whether the host is destroyed. */
+  isDestroyed(): boolean {
+    return this.destroyed
   }
 
   /** Current active editor engine delegate, if attached. */
@@ -86,29 +91,44 @@ export class EditorDocumentHost implements DocumentPort {
 
   /**
    * Allocate a fresh generation token for a new handoff attempt.
+   * Cancels any prior in-flight handoff's AbortSignal.
    * RFC §7.3: every handoff has one token; every step verifies it.
    */
   nextGeneration(): GenerationToken {
+    this.currentAbortController?.abort()
     this.currentGeneration += 1
+    this.currentAbortController = new AbortController()
     return this.currentGeneration
   }
 
   /**
+   * Current generation's cancellation signal, or null if invalidated / inactive.
+   */
+  getAbortSignal(): AbortSignal | null {
+    return this.currentAbortController?.signal ?? null
+  }
+
+  /**
    * Check if a generation token is still valid and current.
-   * Returns false if invalidated, superseded, or if the host is destroyed.
+   * Returns false if invalidated, aborted, superseded, or if the host is destroyed.
    */
   isCurrentGeneration(token: GenerationToken): boolean {
     if (this.destroyed) {
+      return false
+    }
+    if (this.currentAbortController?.signal.aborted) {
       return false
     }
     return token === this.currentGeneration
   }
 
   /**
-   * Invalidate the current generation token.
+   * Invalidate the current generation token and abort its signal.
    * Preempts any in-flight handoff candidate (RFC §7.2, §7.3).
    */
   invalidateGeneration(): void {
+    this.currentAbortController?.abort()
+    this.currentAbortController = null
     this.currentGeneration += 1
   }
 

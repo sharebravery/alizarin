@@ -20,7 +20,15 @@ export const lifecycleCopy = {
     save: 'Save',
     saveAs: 'Save As…',
     recoverChanges: 'Recover Changes…',
+    sourceMode: 'Source Mode',
+    visualMode: 'Visual Mode',
     newWindow: 'New Window',
+  },
+
+  sourceModeNotice: {
+    unsafeLoss:
+      'This document contains formatting that cannot be represented in Visual Mode without changes.',
+    dismiss: 'Dismiss',
   },
 
   /**
