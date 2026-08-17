@@ -1,40 +1,44 @@
 # Alizarin design assets
 
-Status: **R8 Product / UI/UX Design Gate approved; architecture / technical design pending**
+Status: **R8 Product / UI/UX baseline PROPOSED — awaiting review; Architecture / Technical Design not started**
 
 ## Current authority
 
-Read `docs/DESIGN_HANDOFF.md` for the existing binding editor/lifecycle UX baseline, then read `R8_UIUX_DESIGN.md` for the approved R8 product and interaction direction.
+Read `docs/DESIGN_HANDOFF.md` for the existing editor/lifecycle UX baseline, then read `R8_UIUX_DESIGN.md` for the proposed R8 Product / UIUX direction under review.
 
 Current design references:
 
-- `docs/DESIGN_HANDOFF.md` — existing binding editor/lifecycle UX and app-chrome rules;
+- `docs/DESIGN_HANDOFF.md` — existing binding editor/lifecycle UX plus the proposed R8 design-baseline addendum;
 - `Alizarin Prototype v6.html` — approved quiet-writing/editor interaction reference;
-- `R8_UIUX_DESIGN.md` — approved R8 product / UI/UX design gate;
-- `Alizarin R8 Prototype v6.html` — approved R8 Workspace / Pinned / desktop interaction prototype;
+- `R8_UIUX_DESIGN.md` — proposed R8 Product / UIUX Design Gate;
+- `Alizarin R8 Prototype v6.html` — proposed R8 Workspace / desktop interaction prototype;
 - `tokens.md` — approved visual tokens / brand / shell geometry;
 - `brand/Alizarin Brand v1.html` — approved brand system;
-- `functional-scope.md` — current design-facing scope, subordinate to `docs/PRD.md` until the later binding R8 RFC updates product docs;
+- `functional-scope.md` — current proposed R8 design-facing scope, subordinate to `docs/PRD.md`;
 - earlier prototypes and `archive/` — historical references only.
 
 Prototype review docks and scene/theme/platform controls are prototype-only and must not appear in production UI.
 
-## Approved R8 direction
+## Proposed R8 direction
 
-**Open → write → Alizarin quietly keeps your document home available.**
+**Open → write → Alizarin quietly keeps a Markdown document home available without hiding the filesystem.**
 
-The R8 product direction combines low-friction document-home behavior with an open filesystem:
+The proposed R8 baseline is:
 
-- Workspace is the default home for Alizarin-created documents;
-- Workspace files stay ordinary Markdown files;
-- Sidebar remains optional/collapsible so the editor is still visually dominant;
-- external Markdown remains editable at its original path;
-- explicit `Pinned` references remember important external Markdown without copying, moving or symlinking it;
-- automatic Recent external files live under `File → Open Recent`, not the Sidebar;
-- Workspace navigation is single-window-first; multi-window remains a secondary external/side-by-side capability;
-- Settings is a compact dialog with native-menu, overflow and quiet Sidebar-footer entry points;
-- right-click menus provide desktop navigation plus safe Workspace Move to Trash / Recycle Bin behavior;
-- Pure remains the default theme; Paper / Dark / Pompon activate in R8 through the existing token system.
+- `Default Workspace` is Alizarin's internal default Markdown document home;
+- normal launch and `New Window` enter Default Workspace context with an Untitled document ready to write;
+- the UI does not add a permanent `Workspace` heading, chooser, switcher, settings page, or mode switch;
+- Workspace files remain ordinary Markdown files and appear in Sidebar `Files`;
+- app-internal navigation is single-window-first;
+- Finder / Explorer / OS-originated document opens preserve existing work and open independently by default;
+- Workspace Window / External File Window / external FolderContext are product scenarios of the same Editor Window surface, not separate required technical window classes;
+- `File → Open Recent` provides automatic recent-file recall without adding Sidebar Recent;
+- R8 v1 has no Pinned/Favorites and no in-app Trash/Delete;
+- file/folder context menus stay narrow and use Finder / File Explorer as the file-management escape hatch;
+- Settings is a compact single-page dialog available from native menu, titlebar overflow, Sidebar footer, and `Cmd/Ctrl+,`;
+- Pure remains the default theme; Paper / Dark / Pompon remain planned R8 runtime themes;
+- optional word count stays in restrained titlebar metadata and does not create a status bar;
+- HTML/PDF/Print use neutral export presentation and do not mutate Markdown.
 
 ## Quiet-writing contract
 
@@ -44,7 +48,7 @@ At rest:
 page + text + caret
 ```
 
-R8 does not add a startup library dashboard, permanent toolbar, permanent status bar, mode chooser, or workspace chooser.
+R8 does not add a startup library dashboard, permanent toolbar, permanent status bar, mode chooser, workspace chooser, tabs, or database-library chrome.
 
 ## Platform design scope
 
@@ -54,10 +58,10 @@ v1 targets:
 - macOS 14+;
 - Linux deferred.
 
-Native OS chrome may differ. R8 Prototype v6 includes platform-specific titlebar/sidebar review states; these are interaction references, not production DOM architecture.
+Native OS chrome may differ. The R8 prototype includes macOS/Windows chrome review states as Product/UIUX references only; technical implementation remains a later Architecture decision.
 
-## Next design / engineering gate
+## Review status / next gate
 
-Next step is **R8 Architecture / Technical Design**.
+PR #54 remains under Product/UIUX review. Do not treat the proposed R8 prototype/spec as approved or implementation-ready yet.
 
-Do not hand the prototype directly to an execution agent. The technical design must first freeze preferences authority, pinned-file identity, Workspace/FolderContext boundaries, OS-open/single-instance behavior, Trash/Recycle Bin safety, command routing, export, platform integration and acceptance testing. After that, write the binding R8 RFC / implementation plan.
+After explicit Product/UIUX approval, the next step is **R8 Architecture / Technical Design**. Do not hand the prototype directly to an execution agent before that gate.
