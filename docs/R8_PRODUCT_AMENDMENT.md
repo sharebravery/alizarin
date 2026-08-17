@@ -58,7 +58,7 @@ The product model is therefore: **Workspace is a stable place; `main` is its sin
 
 A restrained Home/Workspace action may be exposed from secondary-window titlebar/menu/shortcut surfaces. All entry points route to the same semantic command.
 
-For a file that belongs to the Default Workspace but is intentionally open in a secondary window, an optional `Show in Workspace` action may focus `main` and reveal/highlight that file in the Workspace Files tree without opening it there or transferring ownership.
+For a file that belongs to the Default Workspace but is intentionally open in a secondary window, `Show in Workspace` may focus `main` and reveal/highlight that file in the Workspace Files tree without opening it there or transferring ownership.
 
 ## Open routing
 
