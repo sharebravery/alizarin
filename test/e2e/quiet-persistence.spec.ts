@@ -19,7 +19,9 @@
 import assert from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import {
+  chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -55,6 +57,31 @@ function getAllWorkspaceDirs(): string[] {
         const d = join(temp, e, 'Alizarin')
         if (existsSync(d)) {
           dirs.push(d)
+        }
+      }
+    }
+  } catch {
+    /* temp scan best-effort */
+  }
+  return dirs
+}
+
+/** Return all e2e recovery directories located under tmpdir. */
+function getRecoveryDirs(): string[] {
+  const temp = tmpdir()
+  const dirs: string[] = []
+  try {
+    for (const e of readdirSync(temp)) {
+      if (e.startsWith('alizarin-e2e-recovery-')) {
+        const full = join(temp, e)
+        dirs.push(full)
+        const rec = join(full, 'recovery')
+        if (existsSync(rec)) {
+          dirs.push(rec)
+        }
+        const v1 = join(full, 'recovery', 'v1')
+        if (existsSync(v1)) {
+          dirs.push(v1)
         }
       }
     }
@@ -174,6 +201,36 @@ async function replaceMarkdown(label: string, markdown: string): Promise<void> {
   )
 }
 
+async function setComposing(label = 'main', composing: boolean): Promise<void> {
+  await browser.tauri.execute(
+    (_tauri: unknown, isComp: boolean) => {
+      const el = document.querySelector('.milkdown [contenteditable]')
+      if (!el) return
+      if (isComp) {
+        el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      } else {
+        el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+      }
+    },
+    withExecuteOptions({ windowLabel: label }),
+    composing,
+  )
+}
+
+async function isComposing(label = 'main'): Promise<boolean> {
+  return browser.tauri.execute(
+    () => {
+      const port = (
+        window as unknown as {
+          __alizarinEditor?: { getDocumentPort: () => { isComposing: () => boolean } | null }
+        }
+      ).__alizarinEditor?.getDocumentPort()
+      return port?.isComposing() ?? false
+    },
+    withExecuteOptions({ windowLabel: label }),
+  )
+}
+
 async function getDocName(label = 'main'): Promise<string> {
   return browser.tauri.execute(
     () => document.querySelector('[data-testid="titlebar-doc-name"]')?.textContent?.trim() ?? '',
@@ -194,7 +251,7 @@ describe('R6.5E Quiet Persistence Desktop Acceptance', () => {
     await normalizeMainWindow()
   })
 
-  it('1. pristine New creates no file; first edit materializes Untitled*.md; later edits autosave in place (Rows 1, 2, 3, 13)', async () => {
+  it('1. pristine New creates no file; first edit materializes Untitled*.md; later edits autosave in place (Rows 1, 2, 3)', async () => {
     const marker1 = makeMarker('TESTMARKERMAT1')
     const marker2 = makeMarker('TESTMARKERMAT2')
     const initialSnapshot = snapshotWorkspaceFiles()
@@ -402,7 +459,178 @@ describe('R6.5E Quiet Persistence Desktop Acceptance', () => {
     }
   })
 
-  it('4. external conflict preserves source, retains edit in journal, shows recovery notice, restores detached document, and Save uses Save As (Rows 5, 7, 8, 10, 11)', async () => {
+  it('4. active composition defers autosave debounce, and quiet transition drains suspended edit without Dirty Guard (Row 6)', async () => {
+    const initMarker = makeMarker('COMPINIT')
+    const compMarker = makeMarker('COMPEDIT')
+
+    try {
+      // 1) Initial materialized doc.
+      await typeText('main', `# Composition Doc\n\nInitial body ${initMarker}.\n`)
+      await browser.waitUntil(
+        async () => (await getDocName('main')) !== 'Untitled' && (await getDocName('main')).endsWith('.md'),
+        { timeout: 10000 },
+      )
+      const docName = await getDocName('main')
+
+      // Wait for clean autosave.
+      await browser.waitUntil(
+        async () => !(await isDirty('main')),
+        { timeout: 10000 },
+      )
+
+      // 2) Simulate active composition.
+      await setComposing('main', true)
+      assert.equal(await isComposing('main'), true, 'editor port must report isComposing == true')
+
+      // 3) Type edit while composing.
+      await typeText('main', `COMPOSITION ACTIVE TEXT ${compMarker} `)
+      await browser.waitUntil(
+        async () => await isDirty('main'),
+        { timeout: 5000 },
+      )
+
+      // 4) Wait longer than the 700ms autosave debounce window (1000ms).
+      await browser.pause(1000)
+
+      // Verify autosave was deferred while composing: document stays dirty and edit is not yet on disk.
+      assert.equal(await isDirty('main'), true, 'autosave must be deferred during active composition')
+      const preDrainFiles = findFilesWithMarker(compMarker)
+      assert.equal(
+        preDrainFiles.length,
+        0,
+        'composition-deferred edit must not be on disk before transition',
+      )
+
+      // 5) Trigger quiet transition (Cmd+N).
+      await pressCmd('main', 'n')
+
+      // 6) Quiet transition proceeds without Dirty Guard dialog.
+      await browser.waitUntil(
+        async () => (await getDocName('main')) === 'Untitled' && !(await isDirty('main')),
+        { timeout: 10000, timeoutMsg: 'Cmd+N must quietly drain and reset to clean Untitled' },
+      )
+      assert.equal(
+        await $('[data-testid="dirty-guard-save"]').isExisting(),
+        false,
+        'quiet transition must not show Dirty Guard',
+      )
+
+      // 7) Verify previous document on disk was drained and contains compMarker.
+      const drainedFiles = findFilesWithMarker(compMarker)
+      assert.equal(drainedFiles.length, 1, 'composition-suspended edit must be drained to disk')
+      assert.ok(
+        drainedFiles[0].path.endsWith(docName),
+        `drained file path ${drainedFiles[0].path} must match docName ${docName}`,
+      )
+      assert.ok(
+        drainedFiles[0].content.includes(compMarker),
+        'drained file on disk must contain the composition edit',
+      )
+    } finally {
+      cleanupMarkerFiles(initMarker)
+      cleanupMarkerFiles(compMarker)
+    }
+  })
+
+  it('5. dirty document transitions quietly to Open without invoking Dirty Guard dialog (Row 5)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'alizarin-e2e-quiet-open-'))
+    const fileA = join(dir, 'open-doc-a.md')
+    const fileB = join(dir, 'open-doc-b.md')
+    const markerA = makeMarker('OPENA')
+    const markerB = makeMarker('OPENB')
+    writeFileSync(fileA, `# Doc A\n\nInitial A with ${markerA}.\n`, 'utf8')
+    writeFileSync(fileB, `# Doc B\n\nInitial B with ${markerB}.\n`, 'utf8')
+
+    try {
+      // 1) Open fileA via e2e seam.
+      const openedA = (await browser.tauri.execute(
+        (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, p: string) =>
+          tauri.core.invoke('open_file_for_e2e', { path: p }),
+        withExecuteOptions({ windowLabel: 'main' }),
+        fileA,
+      )) as { kind: string; opId?: string; markdown?: string; displayPath?: string }
+      await replaceMarkdown('main', openedA.markdown as string)
+      const committedA = (await browser.tauri.execute(
+        (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, opId: string) =>
+          tauri.core.invoke('commit_open', { opId }),
+        withExecuteOptions({ windowLabel: 'main' }),
+        openedA.opId as string,
+      )) as { kind: string; sessionId?: string; displayPath?: string }
+      await browser.tauri.execute(
+        (_tauri: unknown, sid: string | null, path: string | null) => {
+          ;(window as unknown as {
+            __alizarinLifecycle?: { applyCommittedFileIdentity: (s: string | null, p: string | null) => void }
+          }).__alizarinLifecycle?.applyCommittedFileIdentity(sid, path)
+        },
+        withExecuteOptions({ windowLabel: 'main' }),
+        committedA.sessionId as string,
+        committedA.displayPath as string,
+      )
+
+      await browser.waitUntil(
+        async () => (await getDocName('main')) === 'open-doc-a.md',
+        { timeout: 10000 },
+      )
+
+      // 2) Dirty edit on fileA.
+      const dirtyText = `DIRTY RAPID TEXT FOR OPEN ${markerA}`
+      await typeText('main', dirtyText)
+      await browser.waitUntil(
+        async () => await isDirty('main'),
+        { timeout: 5000 },
+      )
+
+      // 3) Trigger Open of fileB via e2e open seam.
+      const openedB = (await browser.tauri.execute(
+        (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, p: string) =>
+          tauri.core.invoke('open_file_for_e2e', { path: p }),
+        withExecuteOptions({ windowLabel: 'main' }),
+        fileB,
+      )) as { kind: string; opId?: string; markdown?: string; displayPath?: string }
+      assert.equal(openedB.kind, 'prepared')
+
+      // Commit open of fileB -> switches identity without Dirty Guard.
+      await replaceMarkdown('main', openedB.markdown as string)
+      const committedB = (await browser.tauri.execute(
+        (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, opId: string) =>
+          tauri.core.invoke('commit_open', { opId }),
+        withExecuteOptions({ windowLabel: 'main' }),
+        openedB.opId as string,
+      )) as { kind: string; sessionId?: string; displayPath?: string }
+      await browser.tauri.execute(
+        (_tauri: unknown, sid: string | null, path: string | null) => {
+          ;(window as unknown as {
+            __alizarinLifecycle?: { applyCommittedFileIdentity: (s: string | null, p: string | null) => void }
+          }).__alizarinLifecycle?.applyCommittedFileIdentity(sid, path)
+        },
+        withExecuteOptions({ windowLabel: 'main' }),
+        committedB.sessionId as string,
+        committedB.displayPath as string,
+      )
+
+      await browser.waitUntil(
+        async () => (await getDocName('main')) === 'open-doc-b.md' && !(await isDirty('main')),
+        { timeout: 10000, timeoutMsg: 'titlebar must switch to open-doc-b.md and be clean' },
+      )
+
+      // 4) Assert Dirty Guard was NOT invoked.
+      assert.equal(
+        await $('[data-testid="dirty-guard-save"]').isExisting(),
+        false,
+        'quiet open must never invoke Dirty Guard dialog',
+      )
+
+      // 5) Verify fileA on disk contains the dirty edit (quiet persistence ran).
+      await browser.waitUntil(
+        async () => readFileSync(fileA, 'utf8').includes(dirtyText),
+        { timeout: 10000, timeoutMsg: 'fileA must contain dirty edit on disk' },
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('6. external conflict preserves source, retains edit in journal, shows recovery notice, and restores detached document (Rows 5, 7, 8, 10)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'alizarin-e2e-conflict-recovery-'))
     const file = join(dir, 'conflict-target.md')
     const ORIGINAL = '# Conflict Original\n'
@@ -513,8 +741,7 @@ describe('R6.5E Quiet Persistence Desktop Acceptance', () => {
         'Original source file must remain intact and untouched by recovery restore',
       )
 
-      // 10) Saved semantics: recovered doc has no attached session (Row 11).
-      // Reset main to clean Untitled quietly under journal protection.
+      // 10) Reset main to clean Untitled quietly under journal protection.
       await pressCmd('main', 'n')
       await browser.waitUntil(
         async () => (await getDocName('main')) === 'Untitled',
@@ -533,7 +760,107 @@ describe('R6.5E Quiet Persistence Desktop Acceptance', () => {
     }
   })
 
-  it('5. protection failure on conflict blocks transition and exposes Lifecycle Error dialog (Row 9)', async () => {
+  it('7. recovered document Save uses Save As semantics and never overwrites original source file (Row 11)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'alizarin-e2e-rec-saveas-'))
+    const file = join(dir, 'source-original.md')
+    const ORIGINAL = '# Source Original\n'
+    const EXTERNAL = '# EXTERNAL REPLACEMENT CONTENT\n'
+    const recMarker = makeMarker('RECSAVEAS')
+    writeFileSync(file, ORIGINAL, 'utf8')
+
+    try {
+      // 1) Open file via e2e seam.
+      const opened = (await browser.tauri.execute(
+        (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, p: string) =>
+          tauri.core.invoke('open_file_for_e2e', { path: p }),
+        withExecuteOptions({ windowLabel: 'main' }),
+        file,
+      )) as { kind: string; opId?: string; markdown?: string; displayPath?: string }
+      await replaceMarkdown('main', opened.markdown as string)
+      const committed = (await browser.tauri.execute(
+        (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, opId: string) =>
+          tauri.core.invoke('commit_open', { opId }),
+        withExecuteOptions({ windowLabel: 'main' }),
+        opened.opId as string,
+      )) as { kind: string; sessionId?: string; displayPath?: string }
+      await browser.tauri.execute(
+        (_tauri: unknown, sid: string | null, path: string | null) => {
+          ;(window as unknown as {
+            __alizarinLifecycle?: { applyCommittedFileIdentity: (s: string | null, p: string | null) => void }
+          }).__alizarinLifecycle?.applyCommittedFileIdentity(sid, path)
+        },
+        withExecuteOptions({ windowLabel: 'main' }),
+        committed.sessionId as string,
+        committed.displayPath as string,
+      )
+
+      await browser.waitUntil(
+        async () => (await getDocName('main')) === 'source-original.md',
+        { timeout: 10000 },
+      )
+
+      // 2) Edit locally.
+      await typeText('main', `LOCAL RECOVERY CANDIDATE TEXT ${recMarker} `)
+      await browser.waitUntil(
+        async () => await isDirty('main'),
+        { timeout: 5000 },
+      )
+
+      // 3) External replace on disk.
+      writeFileSync(file, EXTERNAL, 'utf8')
+
+      // 4) Cmd+N -> quiet transition under journal protection.
+      await pressCmd('main', 'n')
+      await browser.waitUntil(
+        async () => (await getDocName('main')) === 'Untitled',
+        { timeout: 10000 },
+      )
+
+      // 5) Open Recovery Dialog and restore the candidate.
+      await $('[data-testid="document-menu-button"]').click()
+      const recoverMenuItem = await $('[data-testid="document-menu-recover-changes"]')
+      await recoverMenuItem.waitForExist({ timeout: 10000 })
+      await recoverMenuItem.click()
+
+      const recoveryDialog = await $('[data-testid="recovery-candidates-dialog"]')
+      await recoveryDialog.waitForExist({ timeout: 10000 })
+      const openBtn = await $('[data-testid="recovery-candidate-open"]')
+      await openBtn.waitForExist({ timeout: 5000 })
+      await openBtn.click()
+
+      // 6) Verify restored document is detached: title is "Recovered — source-original.md", dirty = true.
+      await browser.waitUntil(
+        async () => (await getDocName('main')).startsWith('Recovered'),
+        { timeout: 10000, timeoutMsg: 'restored doc title must be Recovered — ...' },
+      )
+      assert.equal(await isDirty('main'), true, 'recovered doc must start dirty')
+
+      // 7) Trigger Save (Cmd+S or document-menu-save).
+      // On detached recovered doc, save() routes to needs-save-as (Save As dialog flow).
+      // It must NOT save back into source-original.md.
+      await pressCmd('main', 's')
+      await browser.pause(500)
+
+      // 8) Verify original source file remains completely intact and untouched.
+      assert.equal(
+        readFileSync(file, 'utf8'),
+        EXTERNAL,
+        'original source file must remain untouched when saving a detached recovered document',
+      )
+
+      // 9) Reset cleanly to Untitled.
+      await pressCmd('main', 'n')
+      await browser.waitUntil(
+        async () => (await getDocName('main')) === 'Untitled',
+        { timeout: 10000 },
+      )
+    } finally {
+      cleanupMarkerFiles(recMarker)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('8. protection failure on conflict blocks transition and surfaces Lifecycle Error dialog with Keep Editing / Save As (Row 9)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'alizarin-e2e-prot-fail-'))
     const file = join(dir, 'conflict-save.md')
     const ORIGINAL = '# Conflict Save Original\n'
@@ -614,7 +941,159 @@ describe('R6.5E Quiet Persistence Desktop Acceptance', () => {
     }
   })
 
-  it('6. multi-window: concurrent materializations allocate unique files, and foreign file select focuses owner (Rows 5 & 12)', async () => {
+  it('9. protection failure (both recovery journal and source write fail) blocks destructive transition and surfaces Lifecycle Error dialog (Row 9)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'alizarin-e2e-fail-block-'))
+    const file = join(dir, 'fail-block-target.md')
+    const ORIGINAL = '# Fail Block Target\n'
+    const EXTERNAL = '# EXTERNAL CONFLICT MODIFICATION\n'
+    writeFileSync(file, ORIGINAL, 'utf8')
+
+    // Find recovery directories to inject write failure
+    const recoveryDirs = getRecoveryDirs()
+
+    try {
+      // 1) Open file via e2e seam.
+      const opened = (await browser.tauri.execute(
+        (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, p: string) =>
+          tauri.core.invoke('open_file_for_e2e', { path: p }),
+        withExecuteOptions({ windowLabel: 'main' }),
+        file,
+      )) as { kind: string; opId?: string; markdown?: string; displayPath?: string }
+      await replaceMarkdown('main', opened.markdown as string)
+      const committed = (await browser.tauri.execute(
+        (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, opId: string) =>
+          tauri.core.invoke('commit_open', { opId }),
+        withExecuteOptions({ windowLabel: 'main' }),
+        opened.opId as string,
+      )) as { kind: string; sessionId?: string; displayPath?: string }
+      await browser.tauri.execute(
+        (_tauri: unknown, sid: string | null, path: string | null) => {
+          ;(window as unknown as {
+            __alizarinLifecycle?: { applyCommittedFileIdentity: (s: string | null, p: string | null) => void }
+          }).__alizarinLifecycle?.applyCommittedFileIdentity(sid, path)
+        },
+        withExecuteOptions({ windowLabel: 'main' }),
+        committed.sessionId as string,
+        committed.displayPath as string,
+      )
+
+      await browser.waitUntil(
+        async () => (await getDocName('main')) === 'fail-block-target.md',
+        { timeout: 10000 },
+      )
+
+      // 2) Local dirty edit.
+      await typeText('main', 'UNPROTECTED EDIT ')
+      await browser.waitUntil(
+        async () => await isDirty('main'),
+        { timeout: 5000 },
+      )
+
+      // 3) Create external conflict on source file (source save will fail/conflict).
+      writeFileSync(file, EXTERNAL, 'utf8')
+
+      // 4) Make recovery directories unwritable (chmod 0o555) so journal checkpoint also fails.
+      for (const rd of recoveryDirs) {
+        try {
+          chmodSync(rd, 0o555)
+        } catch {}
+      }
+
+      // 5) Trigger destructive transition (Cmd+N).
+      await pressCmd('main', 'n')
+
+      // 6) Verify transition is BLOCKED and LifecycleErrorDialog surfaces with Save As… and Keep Editing / OK.
+      const keepEditing = await $('[data-testid="lifecycle-error-keep-editing"]')
+      const okBtn = await $('[data-testid="lifecycle-error-ok"]')
+      const saveAsBtn = await $('[data-testid="lifecycle-error-save-as"]')
+
+      await browser.waitUntil(
+        async () => (await keepEditing.isExisting()) || (await okBtn.isExisting()),
+        { timeout: 10000, timeoutMsg: 'Lifecycle Error dialog must surface when protection fails during transition' },
+      )
+      assert.ok(await saveAsBtn.isExisting(), 'dialog must offer Save As…')
+
+      // Assert transition was blocked: titlebar is still fail-block-target.md, not Untitled.
+      assert.equal(await getDocName('main'), 'fail-block-target.md', 'transition must remain blocked')
+
+      // 7) Click Keep Editing / OK -> dialog dismisses, document stays open and dirty.
+      if (await keepEditing.isExisting()) {
+        await keepEditing.click()
+      } else {
+        await okBtn.click()
+      }
+
+      await browser.waitUntil(
+        async () => !(await $('[data-testid="lifecycle-error-save-as"]').isExisting()),
+        { timeout: 5000, timeoutMsg: 'dialog must dismiss after Keep Editing / OK' },
+      )
+      assert.equal(await getDocName('main'), 'fail-block-target.md')
+      assert.equal(await isDirty('main'), true, 'document must stay dirty and editing uncorrupted')
+
+      // Verify original file on disk still contains EXTERNAL (was never overwritten).
+      assert.equal(readFileSync(file, 'utf8'), EXTERNAL)
+    } finally {
+      // Restore recovery directory permissions
+      for (const rd of recoveryDirs) {
+        try {
+          chmodSync(rd, 0o755)
+        } catch {}
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('10. stale revision N in-flight cannot authorize transition or falsely mark document clean; N+1 is durably protected (Row 13)', async () => {
+    const markerRevN = makeMarker('REVN')
+    const markerRevNPlus1 = makeMarker('REVNPLUSONE')
+
+    try {
+      // 1) Materialize initial draft.
+      await typeText('main', `# Stale Revision Test\n\nInitial draft ${markerRevN}\n`)
+      await browser.waitUntil(
+        async () => (await getDocName('main')) !== 'Untitled' && (await getDocName('main')).endsWith('.md'),
+        { timeout: 10000 },
+      )
+      const docName = await getDocName('main')
+
+      // 2) Rapidly append Revision N+1 while Revision N autosave is pending or in flight.
+      await typeText('main', `APPENDED REVISION N+1 ${markerRevNPlus1}\n`)
+      assert.equal(await isDirty('main'), true)
+
+      // 3) Immediately trigger quiet transition (Cmd+N).
+      // If revision N was in-flight, it must NOT authorize transition or falsely mark clean for N;
+      // quiet transition must drain Revision N+1 to disk before resetting.
+      await pressCmd('main', 'n')
+
+      // 4) Wait for quiet transition to complete.
+      await browser.waitUntil(
+        async () => (await getDocName('main')) === 'Untitled' && !(await isDirty('main')),
+        { timeout: 10000, timeoutMsg: 'Cmd+N must quietly drain latest revision N+1 and reset to Untitled' },
+      )
+      assert.equal(
+        await $('[data-testid="dirty-guard-save"]').isExisting(),
+        false,
+        'transition must proceed without Dirty Guard dialog',
+      )
+
+      // 5) Verify on disk that the materialized file contains Revision N+1.
+      const filesNPlus1 = findFilesWithMarker(markerRevNPlus1)
+      assert.equal(filesNPlus1.length, 1, 'Revision N+1 must be durably written to disk')
+      assert.ok(
+        filesNPlus1[0].path.endsWith(docName),
+        `file on disk ${filesNPlus1[0].path} must match ${docName}`,
+      )
+      assert.ok(
+        filesNPlus1[0].content.includes(markerRevNPlus1),
+        'disk file must contain Revision N+1 content',
+      )
+    } finally {
+      cleanupMarkerFiles(markerRevN)
+      cleanupMarkerFiles(markerRevNPlus1)
+    }
+  })
+
+  it('11. multi-window: concurrent materializations allocate unique files, and foreign file select focuses owner (Rows 5 & 12)', async () => {
     const markerWin1 = makeMarker('MARKERWIN1')
     const markerWin2 = makeMarker('MARKERWIN2')
 
