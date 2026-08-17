@@ -38,12 +38,16 @@ export class EditorDocumentHost implements DocumentPort {
   private unlistenUserEdit: Unsubscribe | null = null
   private unlistenCompositionEnd: Unsubscribe | null = null
 
-  /**
-   * Current requested editability from the public lifecycle boundary.
+  /** Current requested editability from the public lifecycle boundary.
    * RFC §7.2: mode handoff may begin only when `externalEditable === true`.
    */
   getExternalEditable(): boolean {
     return this.externalEditable
+  }
+
+  /** Whether the host is destroyed. */
+  isDestroyed(): boolean {
+    return this.destroyed
   }
 
   /** Current active editor engine delegate, if attached. */

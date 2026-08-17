@@ -21,13 +21,17 @@ import type { Extension } from '@codemirror/state'
 import { EditorState } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { CodeMirrorDocumentPort, type ExtensionsFactory } from './codemirror-document-port'
+import { CodeMirrorOutlinePort } from './codemirror-outline-port'
+import type { OutlinePort } from './types'
 
 export interface SourceEditorHandle {
   /** The CodeMirror EditorView instance. */
   readonly view: EditorView
   /** The DocumentPort adapter for this editor instance. */
   readonly port: CodeMirrorDocumentPort
-  /** Destroy the editor and port. */
+  /** The OutlinePort adapter for this editor instance. */
+  readonly outline: CodeMirrorOutlinePort
+  /** Destroy the editor and ports. */
   destroy(): void
 }
 
@@ -40,6 +44,10 @@ export interface CreateSourceEditorOptions {
    * Called once when the editor is created with the CodeMirrorDocumentPort.
    */
   onReady?: (port: CodeMirrorDocumentPort) => void
+  /**
+   * Called once when the editor is created with the CodeMirrorOutlinePort.
+   */
+  onOutlineReady?: (port: OutlinePort) => void
 }
 
 /**
@@ -87,6 +95,7 @@ export function createSourceEditor(
   options: CreateSourceEditorOptions = {},
 ): SourceEditorHandle {
   const port = new CodeMirrorDocumentPort()
+  const outline = new CodeMirrorOutlinePort()
   const initialEditable = options.editable ?? true
 
   const extensionsFactory: ExtensionsFactory = (editable: boolean): Extension[] => [
@@ -102,6 +111,7 @@ export function createSourceEditor(
     ]),
     port.userEditExtension(),
     port.compositionExtension(),
+    outline.outlineExtension(),
   ]
 
   const state = EditorState.create({
@@ -115,17 +125,21 @@ export function createSourceEditor(
   })
 
   port.attach(view, extensionsFactory)
+  outline.attach(view)
 
   if (!initialEditable) {
     port.setEditable(false)
   }
 
   options.onReady?.(port)
+  options.onOutlineReady?.(outline)
 
   return {
     view,
     port,
+    outline,
     destroy() {
+      outline.destroy()
       port.destroy()
     },
   }

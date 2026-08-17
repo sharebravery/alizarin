@@ -1,96 +1,176 @@
-import { useRef } from 'react'
-import { Milkdown, MilkdownProvider, useEditor } from '@milkdown/react'
-import { createEditor, type DocumentPort, type OutlinePort } from '@/editor'
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+} from 'react'
+import {
+  createEditor,
+  performModeHandoff,
+  type ActiveEngine,
+  type DocumentPort,
+  type EditorDocumentHost,
+  type ModeHandoffOutcome,
+  type OutlinePort,
+} from '@/editor'
 import '@/editor/styles'
 
+export interface EditorPaneHandle {
+  toggleMode: () => Promise<ModeHandoffOutcome>
+}
+
+export interface EditorPaneProps {
+  host?: EditorDocumentHost | null
+  onDocumentPort?: (port: DocumentPort) => void
+  onOutlineReady?: (port: OutlinePort) => void
+  onModeChange?: (mode: 'wysiwyg' | 'source') => void
+  onUnsafeNotice?: (message: string) => void
+}
+
 /**
- * The R3.5B WYSIWYG editor surface.
+ * Alizarin editor surface supporting controlled mode handoff between
+ * WYSIWYG (Milkdown/ProseMirror) and Source Mode (CodeMirror 6).
  *
- * Mounts one Milkdown Kit editor per window through the centralized
- * `createEditor` factory (ARCHITECTURE.md §7). `@milkdown/react`'s `useEditor`
- * owns the editor lifecycle: it calls `.create()` after the factory returns and
- * `.destroy()` on unmount. The `DocumentPort` is only surfaced after Milkdown
- * reports the editor mounted (`onReady` inside the factory), so the lifecycle
- * layer can never act on an un-created editor. React StrictMode double-mounts
- * create -> destroy -> create; each mount delivers its own ready port and the
- * prior port is destroyed with its editor, so no stale port leaks.
+ * DOCUMENT_LIFECYCLE.md §2, ARCHITECTURE.md §7, R7_SOURCE_MODE_FIND_REPLACE.md §4, §8.
  *
- * The port is surfaced through `onDocumentPort` (for the R4 lifecycle
- * controller) and, in the E2E build only, through `window.__alizarinEditor` so
- * WebdriverIO can drive programmatic replacement / read markdown per window.
+ * Mounts the default WYSIWYG editor on initial load. `toggleMode()` executes
+ * a controlled mode handoff through `performModeHandoff` with readonly preemption,
+ * generation token tracking, and strict Source -> WYSIWYG safety gating.
  */
-export function EditorPane({
-  onDocumentPort,
-  onOutlineReady,
-}: {
-  onDocumentPort?: (port: DocumentPort) => void
-  onOutlineReady?: (port: OutlinePort) => void
-}) {
-  return (
-    <main
-      className="relative min-w-0 flex-1 overflow-hidden bg-background"
-      aria-label="Editor"
-      data-testid="editor-pane"
-    >
-      <div className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-width:thin] max-lg:px-6">
-        <div
-          className="page alizarin-editor relative mx-auto flex min-h-full max-w-[calc(var(--content-width)_+_var(--focus-gutter))] flex-col pl-[var(--focus-gutter)] max-lg:pl-[30px]"
-          data-testid="editor-root"
-        >
-          <MilkdownProvider>
-            <EditorMount
-              onDocumentPort={onDocumentPort}
-              onOutlineReady={onOutlineReady}
-            />
-          </MilkdownProvider>
-        </div>
-      </div>
-    </main>
-  )
-}
+export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
+  function EditorPane(
+    {
+      host,
+      onDocumentPort,
+      onOutlineReady,
+      onModeChange,
+      onUnsafeNotice,
+    },
+    ref,
+  ) {
+    const mountContainerRef = useRef<HTMLDivElement>(null)
+    const activeEngineRef = useRef<ActiveEngine | null>(null)
+    const hostRef = useRef(host)
+    hostRef.current = host
+    const onDocPortRef = useRef(onDocumentPort)
+    onDocPortRef.current = onDocumentPort
+    const onOutlineRef = useRef(onOutlineReady)
+    onOutlineRef.current = onOutlineReady
+    const onModeChangeRef = useRef(onModeChange)
+    onModeChangeRef.current = onModeChange
+    const onUnsafeNoticeRef = useRef(onUnsafeNotice)
+    onUnsafeNoticeRef.current = onUnsafeNotice
 
-function EditorMount({
-  onDocumentPort,
-  onOutlineReady,
-}: {
-  onDocumentPort?: (port: DocumentPort) => void
-  onOutlineReady?: (port: OutlinePort) => void
-}) {
-  // Hold the latest callbacks in refs so the `useEditor` factory stays stable
-  // (deps=[]); changing them must not recreate the editor.
-  const cbRef = useRef(onDocumentPort)
-  cbRef.current = onDocumentPort
-  const outlineCbRef = useRef(onOutlineReady)
-  outlineCbRef.current = onOutlineReady
-  const portRef = useRef<DocumentPort | null>(null)
+    // Initial mount: create and mount the default WYSIWYG editor
+    useEffect(() => {
+      const container = mountContainerRef.current
+      if (!container) {
+        return
+      }
 
-  useEditor((root) => {
-    const handle = createEditor(root as HTMLElement, {
-      onReady: (port) => {
-        portRef.current = port
-        cbRef.current?.(port)
+      let mounted = true
+      const initialRoot = document.createElement('div')
+      initialRoot.className = 'alizarin-wysiwyg-editor h-full w-full'
+      initialRoot.setAttribute('data-testid', 'wysiwyg-editor-root')
+      container.appendChild(initialRoot)
 
-        if (__E2E__) {
-          // E2E-only handle so WebdriverIO can exercise DocumentPort per
-          // window. Returns null before the editor is ready; after unmount it
-          // returns the destroyed port, whose operations fail explicitly.
-          ;(window as Window & {
-            __alizarinEditor?: { getDocumentPort: () => DocumentPort | null }
-          }).__alizarinEditor = {
-            getDocumentPort: () => portRef.current,
+      const handle = createEditor(initialRoot, {
+        onReady: (port) => {
+          if (!mounted) return
+          hostRef.current?.setActiveDelegate(port)
+          onDocPortRef.current?.(port)
+
+          if (typeof __E2E__ !== 'undefined' && __E2E__) {
+            ;(window as Window & {
+              __alizarinEditor?: { getDocumentPort: () => DocumentPort | null }
+            }).__alizarinEditor = {
+              getDocumentPort: () => hostRef.current?.getActiveDelegate() ?? null,
+            }
           }
+        },
+        onOutlineReady: (outlinePort) => {
+          if (!mounted) return
+          onOutlineRef.current?.(outlinePort)
+        },
+      })
+
+      activeEngineRef.current = {
+        kind: 'wysiwyg',
+        handle,
+        root: initialRoot,
+      }
+
+      void handle.editor.create().catch(() => {
+        /* destruction or mount race handled safely */
+      })
+
+      return () => {
+        mounted = false
+        const active = activeEngineRef.current
+        activeEngineRef.current = null
+        if (active) {
+          if (active.kind === 'wysiwyg') {
+            void active.handle.editor.destroy().catch(() => {})
+          } else {
+            active.handle.destroy()
+          }
+          active.root.remove()
         }
-      },
-      onOutlineReady: (outlinePort) => {
-        outlineCbRef.current?.(outlinePort)
-      },
-    })
+      }
+    }, [])
 
-    // The integration calls `editor.destroy()` on unmount; the adapter's destroy
-    // (which drops its subscribers and fails all further operations explicitly)
-    // is wired to that inside `createEditor`.
-    return handle.editor
-  }, [])
+    const toggleMode = useCallback(async (): Promise<ModeHandoffOutcome> => {
+      const currentHost = hostRef.current
+      const currentEngine = activeEngineRef.current
+      const container = mountContainerRef.current
 
-  return <Milkdown />
-}
+      if (!currentHost || !currentEngine || !container) {
+        return { ok: false, reason: 'destroyed', message: 'Editor surface not ready' }
+      }
+
+      const outcome = await performModeHandoff({
+        host: currentHost,
+        currentEngine,
+        mountContainer: container,
+        onOutlineReady: (outline) => {
+          onOutlineRef.current?.(outline)
+        },
+        onUnsafeNotice: (msg) => {
+          onUnsafeNoticeRef.current?.(msg)
+        },
+      })
+
+      if (outcome.ok) {
+        activeEngineRef.current = outcome.newEngine
+        onModeChangeRef.current?.(outcome.mode)
+      }
+
+      return outcome
+    }, [])
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        toggleMode,
+      }),
+      [toggleMode],
+    )
+
+    return (
+      <main
+        className="relative min-w-0 flex-1 overflow-hidden bg-background"
+        aria-label="Editor"
+        data-testid="editor-pane"
+      >
+        <div className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-width:thin] max-lg:px-6">
+          <div
+            ref={mountContainerRef}
+            className="page alizarin-editor relative mx-auto flex min-h-full max-w-[calc(var(--content-width)_+_var(--focus-gutter))] flex-col pl-[var(--focus-gutter)] max-lg:pl-[30px]"
+            data-testid="editor-root"
+          />
+        </div>
+      </main>
+    )
+  },
+)
