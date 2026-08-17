@@ -14,6 +14,7 @@ export interface FindReplaceBarProps {
   port: FindReplacePort | null
   open: boolean
   replaceExpanded: boolean
+  focusSignal?: number
   onClose: () => void
   onOpenReplace?: () => void
   className?: string
@@ -29,6 +30,7 @@ export function FindReplaceBar({
   port,
   open,
   replaceExpanded,
+  focusSignal,
   onClose,
   onOpenReplace: _onOpenReplace,
   className,
@@ -43,9 +45,12 @@ export function FindReplaceBar({
   useEffect(() => {
     if (open) {
       queryInputRef.current?.focus()
-      if (query !== '') {
-        port?.setQuery(query, replacement)
-      }
+    }
+  }, [open, focusSignal])
+
+  useEffect(() => {
+    if (open && query !== '') {
+      port?.setQuery(query, replacement)
     }
   }, [open, port])
 

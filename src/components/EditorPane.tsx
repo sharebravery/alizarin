@@ -73,6 +73,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     const [findOpen, setFindOpen] = useState(false)
     const [replaceExpanded, setReplaceExpanded] = useState(false)
     const [findReplacePort, setFindReplacePort] = useState<FindReplacePort | null>(null)
+    const [focusSignal, setFocusSignal] = useState(0)
 
     // Initial mount: create and mount the default WYSIWYG editor
     useEffect(() => {
@@ -186,11 +187,13 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
     const openFind = useCallback(() => {
       setFindOpen(true)
+      setFocusSignal((s) => s + 1)
     }, [])
 
     const openReplace = useCallback(() => {
       setFindOpen(true)
       setReplaceExpanded(true)
+      setFocusSignal((s) => s + 1)
     }, [])
 
     const closeFind = useCallback(() => {
@@ -220,6 +223,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           port={findReplacePort}
           open={findOpen}
           replaceExpanded={replaceExpanded}
+          focusSignal={focusSignal}
           onClose={closeFind}
           onOpenReplace={openReplace}
         />

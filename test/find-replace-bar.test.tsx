@@ -141,6 +141,25 @@ describe('FindReplaceBar', () => {
     expect(document.activeElement).toBe(queryInput)
   })
 
+  it('refocuses query input when focusSignal changes while already open', async () => {
+    await renderBar({ open: true, focusSignal: 0 })
+
+    const queryInput = container.querySelector<HTMLInputElement>('[data-testid="find-query-input"]')!
+    expect(document.activeElement).toBe(queryInput)
+
+    // Move focus away to close button
+    const closeBtn = container.querySelector<HTMLButtonElement>('[data-testid="find-close-button"]')!
+    await act(async () => {
+      closeBtn.focus()
+    })
+    expect(document.activeElement).toBe(closeBtn)
+
+    // Update focusSignal while already open
+    await renderBar({ open: true, focusSignal: 1 })
+
+    expect(document.activeElement).toBe(queryInput)
+  })
+
   it('calls port.setQuery when query or replacement changes', async () => {
     await renderBar({ open: true, replaceExpanded: true })
 

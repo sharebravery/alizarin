@@ -131,6 +131,55 @@ describe('Find/Replace Integration', () => {
     host.destroy()
   })
 
+  it('refocuses query input on subsequent openFind and openReplace when already open', async () => {
+    const host = new EditorDocumentHost()
+    const ref = createRef<EditorPaneHandle>()
+
+    await act(async () => {
+      root.render(<EditorPane ref={ref} host={host} />)
+    })
+
+    // 1. Open Find
+    await act(async () => {
+      ref.current?.openFind()
+    })
+
+    const queryInput = container.querySelector<HTMLInputElement>('[data-testid="find-query-input"]')!
+    expect(document.activeElement).toBe(queryInput)
+
+    // 2. Move focus away to close button or outside
+    const closeBtn = container.querySelector<HTMLButtonElement>('[data-testid="find-close-button"]')!
+    await act(async () => {
+      closeBtn.focus()
+    })
+    expect(document.activeElement).toBe(closeBtn)
+
+    // 3. Call openFind() again while already open
+    await act(async () => {
+      ref.current?.openFind()
+    })
+
+    // Query input is refocused
+    expect(document.activeElement).toBe(queryInput)
+
+    // 4. Move focus away again
+    await act(async () => {
+      closeBtn.focus()
+    })
+    expect(document.activeElement).toBe(closeBtn)
+
+    // 5. Call openReplace() while already open
+    await act(async () => {
+      ref.current?.openReplace()
+    })
+
+    // Row 2 is expanded and query input is refocused
+    expect(container.querySelector('[data-testid="replace-input"]')).not.toBeNull()
+    expect(document.activeElement).toBe(queryInput)
+
+    host.destroy()
+  })
+
   it('App responds to platform-exact shortcuts and does not hijack macOS Cmd+H', async () => {
     // --- Test macOS (darwin) ---
     document.documentElement.dataset.platform = 'darwin'
