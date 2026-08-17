@@ -154,6 +154,13 @@ async function typeText(label: string, text: string): Promise<void> {
       const el = document.querySelector('.milkdown [contenteditable]') as HTMLElement | null
       if (!el) return
       el.focus()
+      const sel = window.getSelection()
+      if (sel && sel.rangeCount === 0) {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        range.collapse(false)
+        sel.addRange(range)
+      }
       document.execCommand('insertText', false, md)
     },
     withExecuteOptions({ windowLabel: label }),

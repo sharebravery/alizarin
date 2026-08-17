@@ -13,6 +13,26 @@ import assert from 'node:assert'
 import { withExecuteOptions } from '@wdio/tauri-service'
 import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
 
+async function typeText(label: string, text: string): Promise<void> {
+  await browser.tauri.execute(
+    (_tauri: unknown, md: string) => {
+      const el = document.querySelector('.milkdown [contenteditable]') as HTMLElement | null
+      if (!el) return
+      el.focus()
+      const sel = window.getSelection()
+      if (sel && sel.rangeCount === 0) {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        range.collapse(false)
+        sel.addRange(range)
+      }
+      document.execCommand('insertText', false, md)
+    },
+    withExecuteOptions({ windowLabel: label }),
+    text,
+  )
+}
+
 async function pressCmdN(): Promise<void> {
   await browser.tauri.execute(
     (_tauri: unknown) => {
@@ -67,8 +87,9 @@ describe('Recovery-error real-app acceptance (runs last; poisons state)', () => 
     )
     assert.equal(poisoned, null, 'poison_documents must succeed')
 
-    // 2) Normal product command: New fails closed against the poisoned lock
+    // 2) Normal product command: edit / New fails closed against the poisoned lock
     //    -> recovery-error -> banner renders.
+    await typeText('main', 'poison trigger ')
     await pressCmdN()
     const banner = await $('[data-testid="recovery-banner"]')
     await banner.waitForExist({ timeout: 10000, timeoutMsg: 'New on poisoned state must render recovery banner' })
