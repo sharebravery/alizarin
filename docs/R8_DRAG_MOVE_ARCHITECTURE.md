@@ -2,77 +2,90 @@
 
 Status: **PROPOSED — part of PR #55 Architecture / Technical Design review**
 
-This addendum extends `R8_ARCHITECTURE.md §5` with drag-to-move for Files sidebar items. It does not create a second file-management authority.
+This addendum specializes `R8_ARCHITECTURE.md §7`. Drag-to-move uses the same current-window `FolderContext`, Rust path authority and identity rules as the rest of Files management.
 
 ## Scope
 
-Files and folders may be moved by drag-and-drop within the current authoritative `FolderContext`.
+Files and folders may be moved within the current window's authoritative `FolderContext`.
 
-Renderer drag state is presentation-only. The renderer submits Rust-issued relative source and destination entry IDs; Rust re-resolves and validates both under the current `FolderContext` at action time.
+The rule is identical in `main` and `editor-*`; only the FolderContext root chosen when that window was created differs.
+
+Renderer drag state is presentation-only. The renderer sends Rust-issued relative source/destination entry IDs. Rust re-resolves both under the current FolderContext at drop time.
 
 The operation is filesystem Move, not Copy and not manual tree reordering.
 
-## Core flow
+## Shared mutation core
+
+Rename and drag-to-move should reuse one Rust path-mutation core rather than maintaining separate identity algorithms.
 
 ```text
-sidebar drag/drop
-→ source entry id + destination folder id/root
-→ Rust validates current FolderContext and both entries
-→ reject self/descendant moves and destination conflicts
-→ perform filesystem move/rename
-→ update active ownership identities when affected
-→ return typed result
+sidebar drop / rename
+→ source entry id + destination parent/root + requested basename
+→ Rust re-resolves under current FolderContext
+→ acquire required path serialization in deterministic order
+→ reject conflict / self / descendant / stale entry
+→ perform filesystem rename/move
+→ update active single-file identity when affected
+→ typed result
 → refresh affected tree branches
 ```
 
-Destination root is represented explicitly rather than by an absolute path supplied by the renderer.
+Destination root is represented explicitly, never as an authoritative absolute path supplied by the renderer.
 
 ## Identity and ownership
 
-For an unopened item, successful move changes only filesystem location and tree presentation.
+For an unopened item, successful move changes filesystem location and tree presentation only.
 
-For an actively owned Markdown file, Rust updates the owning `FileSession.canonical_path` and `path_owners` coherently after the filesystem move succeeds. The existing logical document/session lineage remains open in its owner window.
+For a directly active Markdown file, Rust preserves the existing logical document/session lineage and updates:
 
-For a moved folder containing active descendant documents, the move is accepted only if Rust can update every affected active descendant identity coherently as one operation. Otherwise the move is rejected without partial Alizarin identity mutation.
+- `FileSession.canonical_path`;
+- `path_owners` old key → new canonical key;
 
-No renderer-provided path becomes file authority.
+under the existing File Safety lock ordering and path serialization rules.
+
+For v1, a folder rename/move/trash is rejected if the affected subtree contains any active Alizarin `FileSession`. R8 does not introduce a multi-window/multi-document identity transaction merely to support folder movement.
+
+If the filesystem move succeeds but a later in-memory identity revalidation unexpectedly fails, fail closed and surface an explicit consistency error. Do not invent an unverified filesystem rollback that may overwrite a concurrent external change.
 
 ## Validation
 
 Rust rejects:
 
-- source or destination no longer available;
-- source outside the current FolderContext;
-- destination outside the current FolderContext;
-- a folder moved into itself or any descendant;
+- stale/missing source or destination;
+- source outside current FolderContext;
+- destination outside current FolderContext;
+- folder moved into itself or a descendant;
 - destination name collision;
-- unsafe/symlink traversal according to the existing FolderContext policy.
+- active-descendant folder mutation;
+- unsafe/symlink traversal according to the existing canonical FolderContext policy.
 
-External filesystem races are surfaced as typed operation failures; the tree refreshes from authoritative filesystem state after completion/failure as appropriate.
+External filesystem races are typed failures. The tree refreshes from authoritative filesystem state after completion/failure as appropriate.
 
 ## UI behavior
 
-- dragging a file over a valid folder highlights that folder as the move target;
-- dragging a file/folder to the tree root moves it to the current FolderContext root;
-- dragging a folder into another valid folder moves the whole folder;
-- invalid targets show no valid drop affordance;
-- successful drop refreshes the affected source/destination branches;
-- filesystem sort order remains authoritative after the move.
+- valid folder/root target receives restrained drop affordance;
+- file → folder/root;
+- folder → folder/root;
+- invalid targets do not show a valid drop affordance;
+- successful drop refreshes affected source/destination branches;
+- filesystem sort order remains authoritative.
+
+No multi-select drag, copy-drag, external Finder/Explorer import, drag-out export or manual ordering is part of R8.
 
 ## Acceptance
-
-Architecture/implementation acceptance must cover:
 
 - file → folder;
 - file → root;
 - folder → folder;
 - folder → root;
 - self/descendant rejection;
-- same-name destination rejection with no overwrite;
-- active-file move keeps the same open logical document and updates ownership identity;
-- folder move containing active descendant documents;
-- external rename/delete race during drop;
-- no absolute path exposed to renderer;
-- macOS and Windows real pointer drag/drop behavior.
+- same-name rejection with no overwrite;
+- stale source/destination race;
+- active-file move keeps the same open logical document and ownership;
+- folder move containing an active descendant is rejected with no filesystem mutation;
+- concurrent source/destination moves cannot deadlock;
+- filesystem-success / identity-revalidation failure is explicit and fail-closed;
+- no absolute path becomes renderer authority;
+- real pointer drag/drop works on macOS WKWebView and Windows WebView2.
 
-The implementation belongs to the R8B lightweight Files management slice.
+The implementation belongs to the R8B lightweight Files-management slice.
