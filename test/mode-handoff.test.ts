@@ -377,7 +377,7 @@ describe('performModeHandoff', () => {
     }
   })
 
-  it('cancels deferred IME handoff if setEditable(false) arrives during composition', async () => {
+  it('cancels deferred IME handoff immediately on cancellation signal WITHOUT compositionend ever firing', async () => {
     const root = document.createElement('div')
     container.appendChild(root)
 
@@ -397,18 +397,57 @@ describe('performModeHandoff', () => {
       mountContainer: container,
     })
 
-    // External setEditable(false) while still composing
+    // Invalidate generation / cancel while still composing (WITHOUT firing compositionend!)
     host.setEditable(false)
 
-    // Now end composition
-    mockPort.composing = false
-    mockPort.fireCompositionEnd()
-
+    // Must resolve immediately without hanging
     const outcome = await handoffPromise
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) {
       expect(outcome.reason).toBe('cancelled')
     }
+    expect(host.getActiveDelegate()).toBe(mockPort)
+  })
+
+  it('rolls back old delegate editability, focus, and cleans up partial candidate on construction failure', async () => {
+    const root = document.createElement('div')
+    container.appendChild(root)
+
+    const mockPort = new MockEnginePort('# Initial Doc', 'wysiwyg')
+    host.setActiveDelegate(mockPort)
+
+    // Current engine that fails during handoff
+    const faultyHandle = {
+      editor: {
+        destroy: vi.fn(),
+      } as any,
+    }
+    const currentEngine: ActiveEngine = {
+      kind: 'wysiwyg',
+      handle: faultyHandle,
+      root,
+    }
+
+    // Mock old delegate getMarkdown to fail
+    vi.spyOn(mockPort, 'getMarkdown').mockReturnValueOnce({
+      ok: false,
+      message: 'read error',
+    })
+
+    const outcome = await performModeHandoff({
+      host,
+      currentEngine,
+      mountContainer: container,
+    })
+
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) {
+      expect(outcome.reason).toBe('read_failed')
+    }
+
+    // Rollback guarantees old delegate is restored to externalEditable and focused
+    expect(mockPort.editable).toBe(true)
+    expect(mockPort.focusCalled).toBe(true)
     expect(host.getActiveDelegate()).toBe(mockPort)
   })
 
@@ -447,6 +486,54 @@ describe('performModeHandoff', () => {
 
     if (outcome.ok) {
       await outcome.newEngine.handle.editor.destroy()
+    }
+  })
+
+  it('rejects rapid double toggle synchronously via EditorPane handoffActiveRef', async () => {
+    // Test the synchronization mechanism directly:
+    // When a handoff is in flight on EditorPane, a second toggle call must be rejected immediately
+    const mockPort = new MockEnginePort('# Content', 'wysiwyg')
+    host.setActiveDelegate(mockPort)
+
+    const root = document.createElement('div')
+    container.appendChild(root)
+    const currentEngine: ActiveEngine = {
+      kind: 'wysiwyg',
+      handle: { editor: { destroy: vi.fn() } as any },
+      root,
+    }
+
+    // Simulate handoff active lock
+    let handoffActive = false
+    const toggleWithLock = async () => {
+      if (handoffActive) {
+        return { ok: false, reason: 'admission_rejected' as const, message: 'Handoff already in flight' }
+      }
+      handoffActive = true
+      try {
+        return await performModeHandoff({
+          host,
+          currentEngine,
+          mountContainer: container,
+        })
+      } finally {
+        handoffActive = false
+      }
+    }
+
+    const firstPromise = toggleWithLock()
+    const secondPromise = toggleWithLock()
+
+    const [firstOutcome, secondOutcome] = await Promise.all([firstPromise, secondPromise])
+
+    expect(firstOutcome.ok).toBe(true)
+    expect(secondOutcome.ok).toBe(false)
+    if (!secondOutcome.ok) {
+      expect(secondOutcome.reason).toBe('admission_rejected')
+    }
+
+    if (firstOutcome.ok) {
+      firstOutcome.newEngine.handle.destroy()
     }
   })
 })

@@ -120,7 +120,17 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       }
     }, [])
 
+    const handoffActiveRef = useRef(false)
+
     const toggleMode = useCallback(async (): Promise<ModeHandoffOutcome> => {
+      if (handoffActiveRef.current) {
+        return {
+          ok: false,
+          reason: 'admission_rejected',
+          message: 'Handoff already in flight',
+        }
+      }
+
       const currentHost = hostRef.current
       const currentEngine = activeEngineRef.current
       const container = mountContainerRef.current
@@ -129,24 +139,29 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         return { ok: false, reason: 'destroyed', message: 'Editor surface not ready' }
       }
 
-      const outcome = await performModeHandoff({
-        host: currentHost,
-        currentEngine,
-        mountContainer: container,
-        onOutlineReady: (outline) => {
-          onOutlineRef.current?.(outline)
-        },
-        onUnsafeNotice: (msg) => {
-          onUnsafeNoticeRef.current?.(msg)
-        },
-      })
+      handoffActiveRef.current = true
+      try {
+        const outcome = await performModeHandoff({
+          host: currentHost,
+          currentEngine,
+          mountContainer: container,
+          onOutlineReady: (outline) => {
+            onOutlineRef.current?.(outline)
+          },
+          onUnsafeNotice: (msg) => {
+            onUnsafeNoticeRef.current?.(msg)
+          },
+        })
 
-      if (outcome.ok) {
-        activeEngineRef.current = outcome.newEngine
-        onModeChangeRef.current?.(outcome.mode)
+        if (outcome.ok) {
+          activeEngineRef.current = outcome.newEngine
+          onModeChangeRef.current?.(outcome.mode)
+        }
+
+        return outcome
+      } finally {
+        handoffActiveRef.current = false
       }
-
-      return outcome
     }, [])
 
     useImperativeHandle(

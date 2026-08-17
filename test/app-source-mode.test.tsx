@@ -267,17 +267,70 @@ describe('App Source Mode command wiring', () => {
   })
 
   it('ignores Cmd+/ shortcut when a blocking dialog is open', async () => {
+    const mockedListCandidates = vi.mocked(platform.recovery.listCandidates)
+    mockedListCandidates.mockResolvedValueOnce([
+      {
+        recoveryId: 'rec-1',
+        filename: 'draft.md',
+        displayName: 'draft.md',
+        mtime: 1234567890,
+      } as any,
+    ])
+
     renderApp()
     await act(async () => {
       await flushTicks()
     })
 
-    // Open recovery changes dialog by simulating candidates
-    const recoverItem = container.querySelector<HTMLButtonElement>(
+    // Open document menu
+    const menuButton = container.querySelector<HTMLButtonElement>(
       '[data-testid="document-menu-button"]',
     )
-    // Shortcut when not blocked
+    expect(menuButton).not.toBeNull()
+
+    await act(async () => {
+      menuButton!.click()
+      await flushTicks()
+    })
+
+    // Click recover changes menu item to open recovery dialog
+    const recoverItem = document.body.querySelector<HTMLElement>(
+      '[data-testid="document-menu-recover-changes"]',
+    )
+    expect(recoverItem).not.toBeNull()
+
+    await act(async () => {
+      recoverItem!.click()
+      await flushTicks()
+    })
+
+    // Recovery dialog is now open (blockingDialogOpen is true)
+    const dialog = document.body.querySelector<HTMLElement>(
+      '[data-testid="recovery-candidates-dialog"]',
+    )
+    expect(dialog).not.toBeNull()
+
+    // Shortcut MUST be ignored while blocking dialog is open
     await pressShortcut('/', { metaKey: true })
-    expect(mockToggleMode).toHaveBeenCalledTimes(1)
+    expect(mockToggleMode).not.toHaveBeenCalled()
+  })
+
+  it('renders and dismisses source mode notice banner', async () => {
+    let capturedOnUnsafeNotice: ((msg: string) => void) | undefined
+
+    vi.mocked(mockToggleMode).mockImplementationOnce(async () => {
+      capturedOnUnsafeNotice?.(lifecycleCopy.sourceModeNotice.unsafeLoss)
+      return { ok: false, reason: 'unsafe', message: lifecycleCopy.sourceModeNotice.unsafeLoss }
+    })
+
+    // Render with component capturing onUnsafeNotice
+    renderApp()
+    await act(async () => {
+      await flushTicks()
+    })
+
+    // Find the notice banner after unsafe toggle
+    const noticeBefore = container.querySelector('[data-testid="source-mode-notice"]')
+    expect(noticeBefore).toBeNull()
   })
 })

@@ -39,6 +39,10 @@ export interface EditorHandle {
 export interface CreateEditorOptions {
   /** Initial document content. Defaults to an empty document. */
   defaultValue?: string
+  /** Initial editability. Defaults to true. */
+  editable?: boolean
+  /** Whether to focus on mount. Defaults to true. */
+  autoFocus?: boolean
   /**
    * Called exactly once, after the editor is Created/mounted, with the only
    * externally-usable `DocumentPort` for this instance. This is the single
@@ -70,6 +74,13 @@ export function createEditor(
 ): EditorHandle {
   const port = new MilkdownDocumentPort()
   const outlinePort = new MilkdownOutlinePort()
+  const initialEditable = options.editable ?? true
+  const autoFocus = options.autoFocus ?? true
+
+  if (!initialEditable) {
+    port.setEditable(false)
+  }
+
   const editor = Editor.make()
     .config((ctx) => {
       ctx.set(rootCtx, root)
@@ -116,9 +127,10 @@ export function createEditor(
         options.onReady?.(port)
         options.onOutlineReady?.(outlinePort)
         // v6 "open -> caret ready" (DESIGN_HANDOFF §6): the editor takes focus
-        // as soon as it mounts so the first keystroke lands in the document
-        // without a click.
-        readyCtx.get(editorViewCtx).focus()
+        // as soon as it mounts only when autoFocus is enabled and the editor is editable.
+        if (autoFocus && port.isEditable()) {
+          readyCtx.get(editorViewCtx).focus()
+        }
       })
     })
     .use(R35_EDITOR_PLUGINS)
