@@ -23,6 +23,10 @@ import {
   smoke,
   newWindow,
   identity,
+  ensureMain,
+  goToWorkspace,
+  routeNewDocument,
+  onNewDocumentRequested,
   onCloseRequested,
   destroyCurrent,
   saveDocument,
@@ -82,24 +86,53 @@ describe('platform boundary (R0 smoke)', () => {
   })
 })
 
-describe('platform.windows boundary (R1)', () => {
+describe('platform.windows boundary (R1/R8)', () => {
   beforeEach(() => {
     mockedInvoke.mockReset()
     mockedInvoke.mockImplementation(() => Promise.resolve(smokeResult))
   })
 
-  it('exposes typed newWindow and identity wrappers on platform.windows', () => {
-    expect(typeof platform.windows.newWindow).toBe('function')
+  it('exposes typed windows methods on platform.windows', () => {
     expect(typeof platform.windows.identity).toBe('function')
-    expect(platform.windows.newWindow).toBe(newWindow)
+    expect(typeof platform.windows.ensureMain).toBe('function')
+    expect(typeof platform.windows.goToWorkspace).toBe('function')
+    expect(typeof platform.windows.routeNewDocument).toBe('function')
+    expect(typeof platform.windows.onNewDocumentRequested).toBe('function')
     expect(platform.windows.identity).toBe(identity)
+    expect(platform.windows.ensureMain).toBe(ensureMain)
+    expect(platform.windows.goToWorkspace).toBe(goToWorkspace)
+    expect(platform.windows.routeNewDocument).toBe(routeNewDocument)
+    expect(platform.windows.onNewDocumentRequested).toBe(onNewDocumentRequested)
   })
 
-  it('newWindow invokes the new_window command with no renderer-supplied label', async () => {
-    mockedInvoke.mockResolvedValueOnce({ label: 'editor-1' })
-    const result = await platform.windows.newWindow()
-    expect(mockedInvoke).toHaveBeenCalledWith('new_window')
-    expect(result).toEqual({ label: 'editor-1' })
+  it('ensureMain invokes ensure_main command', async () => {
+    mockedInvoke.mockResolvedValueOnce({ label: 'main', recreated: false })
+    const result = await platform.windows.ensureMain()
+    expect(mockedInvoke).toHaveBeenCalledWith('ensure_main')
+    expect(result).toEqual({ label: 'main', recreated: false })
+  })
+
+  it('goToWorkspace invokes go_to_workspace command', async () => {
+    mockedInvoke.mockResolvedValueOnce({ label: 'main', recreated: false })
+    const result = await platform.windows.goToWorkspace()
+    expect(mockedInvoke).toHaveBeenCalledWith('go_to_workspace')
+    expect(result).toEqual({ label: 'main', recreated: false })
+  })
+
+  it('routeNewDocument invokes route_new_document command', async () => {
+    mockedInvoke.mockResolvedValueOnce({ label: 'main', recreated: true })
+    const result = await platform.windows.routeNewDocument()
+    expect(mockedInvoke).toHaveBeenCalledWith('route_new_document')
+    expect(result).toEqual({ label: 'main', recreated: true })
+  })
+
+  it('onNewDocumentRequested listens to new-document-requested event', async () => {
+    const unlisten = vi.fn()
+    mockedListen.mockResolvedValueOnce(unlisten)
+    const handler = vi.fn()
+    const cleanup = await platform.windows.onNewDocumentRequested(handler)
+    expect(mockedListen).toHaveBeenCalledWith('new-document-requested', expect.any(Function))
+    expect(cleanup).toBe(unlisten)
   })
 
   it('identity invokes the identity command with no caller argument', async () => {
@@ -109,9 +142,9 @@ describe('platform.windows boundary (R1)', () => {
     expect(result).toEqual({ label: 'main' })
   })
 
-  it('newWindow rejects with a typed CommandError when Rust cannot build the window', async () => {
+  it('ensureMain rejects with a typed CommandError on failure', async () => {
     mockedInvoke.mockRejectedValueOnce({ kind: 'window-create', message: 'boom' })
-    await expect(platform.windows.newWindow()).rejects.toEqual({
+    await expect(platform.windows.ensureMain()).rejects.toEqual({
       kind: 'window-create',
       message: 'boom',
     })

@@ -30,18 +30,18 @@
 use std::path::PathBuf;
 
 use serde::Serialize;
-use tauri::{AppHandle, State, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use uuid::Uuid;
 
 use crate::error::{CommandError, CommandResult};
 use crate::folder::{
-    folder_snapshot_core, list_folder_children_core, open_folder_flow, prepare_folder_entry_core,
+    folder_snapshot_core, list_folder_children_core, prepare_folder_entry_core,
     FolderSnapshot, FolderSnapshotError, ListFolderChildrenError, ListFolderChildrenResult,
-    OpenFolderError, OpenFolderResult, PrepareFolderEntryError,
+    PrepareFolderEntryError,
 };
 #[cfg(feature = "e2e")]
-use crate::folder::open_folder_core;
+use crate::folder::{open_folder_core, OpenFolderError, OpenFolderResult};
 use crate::materialize::{
     materialize_untitled_flow, MaterializeUntitledError, MaterializeUntitledResult,
 };
@@ -65,11 +65,113 @@ use crate::save_as::{
 use crate::workspace::WorkspaceRuntimeSnapshot;
 use crate::state::AppState;
 
-/// Result of `new_window`: the label Rust assigned to the freshly created
-/// editor window.
-#[derive(Debug, Serialize)]
-pub struct NewWindowResult {
+/// Result of `ensure_main` / `go_to_workspace` / `route_new_document`: the label of the
+/// `main` window and whether it was recreated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnsureMainResult {
     pub label: String,
+    pub recreated: bool,
+}
+
+/// Serialized `ensure_main` flow.
+///
+/// Ensures the `main` window exists, is unminimized, shown, and focused.
+/// If `main` does not exist, it is recreated with the immutable current-process
+/// `effective_root` Workspace FolderContext.
+pub async fn ensure_main_flow(
+    app: &AppHandle,
+    state: &AppState,
+) -> CommandResult<EnsureMainResult> {
+    let _guard = state.main_bootstrap_lock().lock().await;
+
+    // 1. If main window currently exists in Tauri:
+    if let Some(main_window) = app.get_webview_window("main") {
+        if let Ok(is_minimized) = main_window.is_minimized() {
+            if is_minimized {
+                let _ = main_window.unminimize();
+            }
+        }
+        let _ = main_window.show();
+        let _ = main_window.set_focus();
+        return Ok(EnsureMainResult {
+            label: "main".to_string(),
+            recreated: false,
+        });
+    }
+
+    // 2. `main` is absent: recreate it with the current-process effective Workspace FolderContext
+    let folder_context = state.workspace_runtime().create_folder_context();
+
+    {
+        let mut documents = state.lock_documents().map_err(|_| {
+            CommandError::window_create(
+                "Documents lock is poisoned while registering main window",
+            )
+        })?;
+        if documents.contains_window(&"main".to_string()) {
+            documents.remove_window(&"main".to_string());
+        }
+        documents
+            .register_window_with_folder("main".to_string(), Some(folder_context))
+            .map_err(|err| {
+                CommandError::window_create(format!(
+                    "failed to register main window: {err:?}"
+                ))
+            })?;
+    }
+
+    // Build the editor window for `main`
+    match build_editor_window(app, "main") {
+        Ok(window) => {
+            let _ = window.show();
+            let _ = window.set_focus();
+            Ok(EnsureMainResult {
+                label: "main".to_string(),
+                recreated: true,
+            })
+        }
+        Err(err) => {
+            // Roll back the registration: never leave a ghost WindowState
+            if let Ok(mut documents) = state.lock_documents() {
+                documents.remove_window(&"main".to_string());
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Ensure the `main` window is present, restored, brought to front, and focused.
+#[tauri::command]
+pub async fn ensure_main(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<EnsureMainResult> {
+    ensure_main_flow(&app, &state).await
+}
+
+/// Go to Workspace: semantic command from secondary windows to return to Home (`main`).
+/// The invoking secondary window remains completely unchanged.
+#[tauri::command]
+pub async fn go_to_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<EnsureMainResult> {
+    ensure_main_flow(&app, &state).await
+}
+
+/// New Document routing: ensures `main` is present/focused, and if `main` was already
+/// running, tells `main` to run its New Document lifecycle.
+#[tauri::command]
+pub async fn route_new_document(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<EnsureMainResult> {
+    let result = ensure_main_flow(&app, &state).await?;
+    if !result.recreated {
+        let _ = app.emit_to("main", "new-document-requested", ());
+    }
+    Ok(result)
 }
 
 /// Result of `identity`: the real label of the calling `WebviewWindow`.
@@ -78,47 +180,7 @@ pub struct WindowIdentity {
     pub label: String,
 }
 
-/// Create a new editor window.
-///
-/// Rust allocates a unique monotonic label and builds the window; the renderer
-/// passes no label of its own. The label is registered in `Documents` BEFORE
-/// the window is built, so a live editor window never exists without its
-/// `WindowState`; a failed build rolls the registration back best-effort.
-#[tauri::command]
-pub async fn new_window(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> CommandResult<NewWindowResult> {
-    let label = state.next_editor_label();
-    {
-        let mut documents = state.lock_documents().map_err(|_| {
-            CommandError::window_create(
-                "Documents lock is poisoned while registering a new editor window",
-            )
-        })?;
-        documents.register_window(label.clone()).map_err(|err| {
-            CommandError::window_create(format!(
-                "failed to register editor window {label}: {err:?}"
-            ))
-        })?;
-    }
-    // The Documents lock is released before any window work, so no global
-    // state is held across the build.
-    if let Err(err) = build_editor_window(&app, &label) {
-        // Roll back the registration: a registered label without a window is
-        // a ghost WindowState, and a live window must never lack one.
-        if let Ok(mut documents) = state.lock_documents() {
-            documents.remove_window(&label);
-        }
-        return Err(err);
-    }
-    Ok(NewWindowResult { label })
-}
-
 /// Return the label of the `WebviewWindow` that invoked this command.
-///
-/// The caller passes nothing; identity comes from the Tauri window context, so
-/// a renderer cannot act as an arbitrary different window.
 #[tauri::command]
 pub fn identity(window: WebviewWindow) -> WindowIdentity {
     WindowIdentity {
@@ -166,24 +228,7 @@ pub fn abort_open(
     abort_open_core(&state, window.label(), op_id)
 }
 
-/// Open a folder through the native folder picker and set (or replace) the
-/// caller window's `FolderContext`.
-///
-/// The picker runs on the privileged Rust side and is parented to the
-/// invoking `WebviewWindow`; the renderer never supplies a path
-/// (R6_FOLDER_SIDEBAR.md §4). Cancel returns `canceled` without any state
-/// change; otherwise the result carries the canonical root's display name
-/// and its immediate children. Only the caller window's folder context is
-/// touched - other windows and the active document are never affected.
-#[tauri::command]
-pub async fn open_folder(
-    window: WebviewWindow,
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<OpenFolderResult, OpenFolderError> {
-    let picked = pick_folder_target(&window, &app).await?;
-    open_folder_flow(&state, window.label(), picked)
-}
+
 
 /// Lazy immediate-children listing inside the caller window's authoritative
 /// `FolderContext`.
@@ -478,30 +523,7 @@ async fn pick_open_target(
     }
 }
 
-/// Resolve the native Open Folder picker to a filesystem path.
-///
-/// `None` means the user canceled. Only directory paths are accepted; a URL
-/// result (possible on some platforms for scoped/storage flows) is a typed
-/// read failure. The picker is parented to the invoking `WebviewWindow`,
-/// matching the native multi-window product model (ARCHITECTURE.md §10.1).
-async fn pick_folder_target(
-    window: &WebviewWindow,
-    app: &AppHandle,
-) -> Result<Option<PathBuf>, OpenFolderError> {
-    let picked = app
-        .dialog()
-        .file()
-        .set_parent(window)
-        .set_title("Open Folder")
-        .blocking_pick_folder();
-    match picked {
-        Some(FilePath::Path(path)) => Ok(Some(path)),
-        Some(FilePath::Url(url)) => Err(OpenFolderError::read_failed_message(format!(
-            "native Open Folder picker returned a non-file result: {url}"
-        ))),
-        None => Ok(None),
-    }
-}
+
 
 /// Resolve the native Save dialog to a filesystem path.
 ///
@@ -643,5 +665,120 @@ async fn pick_workspace_folder_target(
             "native folder picker returned a non-file result: {url}"
         ))),
         None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use crate::workspace::WorkspaceRuntime;
+    use crate::preferences::PreferencesState;
+
+    #[test]
+    fn main_registration_attaches_effective_root_folder_context() {
+        let temp_dir = std::env::temp_dir().join(format!("alizarin-test-cmd-ws-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+        let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+        let state = AppState::with_runtime_and_preferences(runtime, PreferencesState::new(PreferencesV1::default()));
+
+        // Initial setup registration:
+        let folder_context = state.workspace_runtime().create_folder_context();
+        state
+            .lock_documents()
+            .unwrap()
+            .register_window_with_folder("main".to_string(), Some(folder_context))
+            .expect("register main");
+
+        // Verify folder snapshot for main returns Ready with effective root display name
+        let snapshot = folder_snapshot_core(&state, "main").expect("snapshot");
+        match snapshot {
+            FolderSnapshot::Ready { display_name, active_entry_id } => {
+                assert_eq!(display_name, crate::folder::display_name(&canonical));
+                assert_eq!(active_entry_id, None);
+            }
+            FolderSnapshot::None => panic!("main must have FolderContext"),
+        }
+
+        // Simulating main close (destruction cleanup)
+        {
+            let mut docs = state.lock_documents().unwrap();
+            docs.remove_window(&"main".to_string());
+            assert!(!docs.contains_window(&"main".to_string()));
+        }
+
+        // Recreating main uses the exact same current-process effective_root
+        let folder_context_recreated = state.workspace_runtime().create_folder_context();
+        state
+            .lock_documents()
+            .unwrap()
+            .register_window_with_folder("main".to_string(), Some(folder_context_recreated))
+            .expect("re-register main");
+
+        let snapshot_recreated = folder_snapshot_core(&state, "main").expect("snapshot after recreation");
+        match snapshot_recreated {
+            FolderSnapshot::Ready { display_name, active_entry_id } => {
+                assert_eq!(display_name, crate::folder::display_name(&canonical));
+                assert_eq!(active_entry_id, None);
+            }
+            FolderSnapshot::None => panic!("recreated main must have FolderContext"),
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn secondary_window_folder_context_remains_independent_and_unaffected_by_main_recreation() {
+        let temp_dir_main = std::env::temp_dir().join(format!("alizarin-test-main-{}", uuid::Uuid::new_v4()));
+        let temp_dir_sec = std::env::temp_dir().join(format!("alizarin-test-sec-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&temp_dir_main);
+        let _ = std::fs::create_dir_all(&temp_dir_sec);
+        let canonical_main = canonicalize_existing(&temp_dir_main).expect("canonicalize main");
+        let canonical_sec = canonicalize_existing(&temp_dir_sec).expect("canonicalize sec");
+
+        let runtime = WorkspaceRuntime::new(canonical_main.clone(), None);
+        let state = AppState::with_runtime_and_preferences(runtime, PreferencesState::new(PreferencesV1::default()));
+
+        // Register main
+        let main_fc = state.workspace_runtime().create_folder_context();
+        state.lock_documents().unwrap().register_window_with_folder("main".to_string(), Some(main_fc)).unwrap();
+
+        // Register secondary window with its own parent directory
+        let sec_fc = crate::documents::FolderContext {
+            canonical_root: canonical_sec.clone(),
+            display_name: crate::folder::display_name(&canonical_sec),
+        };
+        state.lock_documents().unwrap().register_window_with_folder("editor-1".to_string(), Some(sec_fc)).unwrap();
+
+        // Check secondary snapshot
+        let sec_snap = folder_snapshot_core(&state, "editor-1").unwrap();
+        match sec_snap {
+            FolderSnapshot::Ready { display_name, .. } => {
+                assert_eq!(display_name, crate::folder::display_name(&canonical_sec));
+            }
+            FolderSnapshot::None => panic!("editor-1 must have folder context"),
+        }
+
+        // Close and recreate main
+        {
+            let mut docs = state.lock_documents().unwrap();
+            docs.remove_window(&"main".to_string());
+        }
+        let main_fc_new = state.workspace_runtime().create_folder_context();
+        state.lock_documents().unwrap().register_window_with_folder("main".to_string(), Some(main_fc_new)).unwrap();
+
+        // Secondary window is strictly untouched
+        let sec_snap_after = folder_snapshot_core(&state, "editor-1").unwrap();
+        match sec_snap_after {
+            FolderSnapshot::Ready { display_name, .. } => {
+                assert_eq!(display_name, crate::folder::display_name(&canonical_sec));
+            }
+            FolderSnapshot::None => panic!("editor-1 must stay untouched"),
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir_main);
+        let _ = std::fs::remove_dir_all(&temp_dir_sec);
     }
 }

@@ -15,6 +15,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LockResult, Mutex, MutexGuard};
 
+use tauri::async_runtime::Mutex as AsyncMutex;
+
 use crate::documents::Documents;
 use crate::files::PathLanes;
 use crate::preferences::{PreferencesState, PreferencesV1};
@@ -32,6 +34,8 @@ pub struct AppState {
     workspace_runtime: WorkspaceRuntime,
     /// Application preferences domain.
     preferences: PreferencesState,
+    /// Async coordinator lock for serialized `main` window bootstrap / recreation.
+    main_bootstrap_lock: AsyncMutex<()>,
 }
 
 impl AppState {
@@ -42,6 +46,7 @@ impl AppState {
             path_lanes: PathLanes::new(),
             workspace_runtime: WorkspaceRuntime::default_for_test(),
             preferences: PreferencesState::new(PreferencesV1::default()),
+            main_bootstrap_lock: AsyncMutex::new(()),
         }
     }
 
@@ -55,6 +60,7 @@ impl AppState {
             path_lanes: PathLanes::new(),
             workspace_runtime,
             preferences,
+            main_bootstrap_lock: AsyncMutex::new(()),
         }
     }
 
@@ -122,6 +128,11 @@ impl AppState {
     /// Immutable workspace runtime domain.
     pub fn workspace_runtime(&self) -> &WorkspaceRuntime {
         &self.workspace_runtime
+    }
+
+    /// Async coordinator lock for serialized `main` window bootstrap / recreation.
+    pub fn main_bootstrap_lock(&self) -> &AsyncMutex<()> {
+        &self.main_bootstrap_lock
     }
 }
 
@@ -209,6 +220,7 @@ mod tests {
             path_lanes,
             workspace_runtime,
             preferences,
+            main_bootstrap_lock: _,
         } = AppState::new();
 
         assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);
@@ -312,5 +324,33 @@ mod tests {
         assert_eq!(prefs, PreferencesV1::default());
         drop(_documents_guard);
         prefs_thread.join().unwrap();
+    }
+
+    #[test]
+    fn main_bootstrap_lock_serializes_concurrent_callers() {
+        tauri::async_runtime::block_on(async {
+            let state = Arc::new(AppState::new());
+            let counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
+
+            let mut handles = Vec::new();
+            for _ in 0..10 {
+                let state_clone = Arc::clone(&state);
+                let counter_clone = Arc::clone(&counter);
+                handles.push(tauri::async_runtime::spawn(async move {
+                    let _guard = state_clone.main_bootstrap_lock().lock().await;
+                    let current = counter_clone.fetch_add(1, Ordering::SeqCst);
+                    // Simulate work inside the coordinator
+                    std::thread::sleep(Duration::from_millis(5));
+                    counter_clone.fetch_sub(1, Ordering::SeqCst);
+                    current
+                }));
+            }
+
+            for handle in handles {
+                let _ = handle.await.unwrap();
+            }
+
+            assert_eq!(counter.load(Ordering::SeqCst), 0);
+        });
     }
 }

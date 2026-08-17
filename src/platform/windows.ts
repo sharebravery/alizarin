@@ -1,29 +1,31 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow, Window } from '@tauri-apps/api/window'
 
 /**
- * Typed wrappers for the R1 window commands (`src-tauri/src/commands.rs`).
+ * Typed wrappers for window commands (`src-tauri/src/commands.rs`).
  *
  * These are the ONLY way renderer code reaches the Rust window machinery. The
  * command names live here, not scattered through components. No generic command
  * dispatcher (ARCHITECTURE.md §4).
  *
- * - `newWindow()` asks Rust to create a new editor window. Rust allocates the
- *   unique monotonic label and returns it; the renderer never picks a label.
- * - `identity()` asks Rust for the label of the calling window. The caller
- *   passes nothing - identity comes from the real Tauri `WebviewWindow`, so a
- *   renderer cannot pose as a different window.
- * - `onCloseRequested()` subscribes to the real Tauri close-requested event,
- *   always `preventDefault()`s it (the renderer decides when the window may
- *   close) and hands control to the lifecycle controller.
- * - `destroyCurrent()` force-destroys the current window. `destroy()` is used
- *   instead of `close()` on purpose: `close()` would re-emit
- *   `CloseRequested` and re-enter the guard (DOCUMENT_LIFECYCLE.md §11).
+ * - `ensureMain()` ensures the `main` window is present, unminimized, and focused.
+ * - `goToWorkspace()` semantic command returning to Home (`main`) without modifying the invoking window.
+ * - `routeNewDocument()` routes New Document requests from secondary windows to `main`.
+ * - `identity()` asks Rust for the label of the calling window.
+ * - `onCloseRequested()` subscribes to the real Tauri close-requested event.
+ * - `destroyCurrent()` force-destroys the current window.
  */
 
-/** Rust-assigned label of a freshly created editor window. */
+/** Rust-assigned label of a freshly created editor window (legacy/test). */
 export interface NewWindowResult {
   label: string
+}
+
+/** Result of `ensure_main` / `go_to_workspace` / `route_new_document`. */
+export interface EnsureMainResult {
+  label: string
+  recreated: boolean
 }
 
 /** Real label of the WebviewWindow that invoked `identity`. */
@@ -34,12 +36,48 @@ export interface WindowIdentity {
 /** Callback invoked after a native close request has been prevented. */
 export type CloseRequestedHandler = () => void | Promise<void>
 
-/** Removes a registered close-requested listener. Idempotent. */
+/** Removes a registered event listener. Idempotent. */
 export type WindowUnlisten = () => void
 
 /**
- * Create a new editor window. Resolves with the Rust-assigned label; rejects
- * with a {@link CommandError} (`kind: 'window-create'`) if Rust cannot build it.
+ * Ensure the `main` window exists, is restored, brought to front, and focused.
+ */
+export function ensureMain(): Promise<EnsureMainResult> {
+  return invoke<EnsureMainResult>('ensure_main')
+}
+
+/**
+ * Go to Workspace: semantic command from secondary windows to return to Home (`main`).
+ * Leaves the caller window unchanged.
+ */
+export function goToWorkspace(): Promise<EnsureMainResult> {
+  return invoke<EnsureMainResult>('go_to_workspace')
+}
+
+/**
+ * Route New Document to `main`: ensures `main` exists/focused and runs New Document on `main`.
+ */
+export function routeNewDocument(): Promise<EnsureMainResult> {
+  return invoke<EnsureMainResult>('route_new_document')
+}
+
+/**
+ * Subscribe to New Document requests directed to this window.
+ */
+export async function onNewDocumentRequested(handler: () => void): Promise<WindowUnlisten> {
+  try {
+    return await getCurrentWindow().listen('new-document-requested', () => {
+      handler()
+    })
+  } catch {
+    return listen('new-document-requested', () => {
+      handler()
+    })
+  }
+}
+
+/**
+ * Create a new editor window (legacy helper for existing tests).
  */
 export function newWindow(): Promise<NewWindowResult> {
   return invoke<NewWindowResult>('new_window')

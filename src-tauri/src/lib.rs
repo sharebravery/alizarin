@@ -61,10 +61,10 @@ use tauri::Manager;
 
 use commands::{
     abort_open, abort_save_as, checkpoint_recovery, choose_workspace_folder, clear_active,
-    clear_recovery, commit_open, commit_save_as, folder_snapshot, get_preferences,
-    get_workspace_runtime, identity, list_folder_children, list_recovery_candidates,
-    materialize_untitled, new_window, open_document, open_folder, prepare_open_folder_entry,
-    read_recovery, save_as_document, save_document, update_preferences,
+    clear_recovery, commit_open, commit_save_as, ensure_main, folder_snapshot, get_preferences,
+    get_workspace_runtime, go_to_workspace, identity, list_folder_children,
+    list_recovery_candidates, materialize_untitled, open_document, prepare_open_folder_entry,
+    read_recovery, route_new_document, save_as_document, save_document, update_preferences,
 };
 #[cfg(feature = "e2e")]
 use commands::{open_file_for_e2e, open_folder_for_e2e, poison_documents};
@@ -121,16 +121,18 @@ pub fn run() {
                 preferences_v1.workspace_folder.as_deref(),
             ).expect("resolve effective workspace runtime");
 
+            let folder_context = workspace_runtime.create_folder_context();
             let app_state = AppState::with_runtime_and_preferences(workspace_runtime, preferences_state);
             app.manage(app_state);
 
             // The static `main` window is the first registered document
             // window (DOCUMENT_LIFECYCLE.md §6): every identity command
             // derives and validates the caller against `Documents`.
+            // R8A2 attaches the initial Workspace FolderContext from effective_root.
             app.state::<AppState>()
                 .lock_documents()
                 .expect("fresh Documents lock")
-                .register_window("main".to_owned())
+                .register_window_with_folder("main".to_owned(), Some(folder_context))
                 .expect("register the main window once");
             Ok(())
         })
@@ -140,7 +142,9 @@ pub fn run() {
     fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         tauri::generate_handler![
             smoke,
-            new_window,
+            ensure_main,
+            go_to_workspace,
+            route_new_document,
             identity,
             save_document,
             materialize_untitled,
@@ -155,7 +159,6 @@ pub fn run() {
             save_as_document,
             commit_save_as,
             abort_save_as,
-            open_folder,
             list_folder_children,
             folder_snapshot,
             prepare_open_folder_entry,
@@ -173,7 +176,9 @@ pub fn run() {
     fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         tauri::generate_handler![
             smoke,
-            new_window,
+            ensure_main,
+            go_to_workspace,
+            route_new_document,
             identity,
             save_document,
             materialize_untitled,
@@ -188,7 +193,6 @@ pub fn run() {
             save_as_document,
             commit_save_as,
             abort_save_as,
-            open_folder,
             list_folder_children,
             folder_snapshot,
             prepare_open_folder_entry,

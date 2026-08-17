@@ -22,6 +22,7 @@ export const lifecycleCopy = {
     recoverChanges: 'Recover Changes…',
     sourceMode: 'Source Mode',
     visualMode: 'Visual Mode',
+    goToWorkspace: 'Go to Workspace',
     newWindow: 'New Window',
   },
 

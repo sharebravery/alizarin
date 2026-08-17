@@ -68,15 +68,15 @@ export type TitlebarProps = {
   /** Lifecycle snapshot owned by the App's DocumentLifecycleController. */
   state: DocumentLifecycleState | null
   mode?: 'wysiwyg' | 'source'
+  isMain?: boolean
   onNewDocument: () => void
   onOpenFile: () => void
-  onOpenFolder: () => void
   onSave: () => void
   onSaveAs: () => void
   hasRecoveryCandidates?: boolean
   onRecoverChanges?: () => void
   onToggleSourceMode?: () => void
-  onNewWindow: () => void
+  onGoToWorkspace?: () => void
   /** Reopen the existing recoverable conflict/error dialog, when active. */
   onOpenError: () => void
 }
@@ -84,15 +84,15 @@ export type TitlebarProps = {
 export function Titlebar({
   state,
   mode = 'wysiwyg',
+  isMain = true,
   onNewDocument,
   onOpenFile,
-  onOpenFolder,
   onSave,
   onSaveAs,
   hasRecoveryCandidates = false,
   onRecoverChanges,
   onToggleSourceMode,
-  onNewWindow,
+  onGoToWorkspace,
   onOpenError,
 }: TitlebarProps) {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
@@ -114,7 +114,6 @@ export function Titlebar({
     save: isMac ? '⌘S' : 'Ctrl+S',
     saveAs: isMac ? '⇧⌘S' : 'Ctrl+Shift+S',
     toggleSourceMode: isMac ? '⌘/' : 'Ctrl+/',
-    newWindow: isMac ? '⇧⌘N' : 'Ctrl+Shift+N',
   }
   const warningLabel =
     state?.saveState === 'conflict'
@@ -260,13 +259,6 @@ export function Titlebar({
           </DropdownMenuItem>
           <DropdownMenuItem
             className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
-            data-testid="document-menu-open-folder"
-            onClick={() => run(onOpenFolder)}
-          >
-            <span>{lifecycleCopy.documentMenu.openFolder}</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
             data-testid="document-menu-save"
             onClick={() => run(onSave)}
           >
@@ -307,15 +299,18 @@ export function Titlebar({
               </DropdownMenuItem>
             </>
           )}
-          <DropdownMenuSeparator className="mx-0.5 my-1 bg-hairline" />
-          <DropdownMenuItem
-            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
-            data-testid="document-menu-new-window"
-            onClick={() => run(onNewWindow)}
-          >
-            <span>{lifecycleCopy.documentMenu.newWindow}</span>
-            <span className="text-[9px] text-faint">{shortcut.newWindow}</span>
-          </DropdownMenuItem>
+          {!isMain && onGoToWorkspace && (
+            <>
+              <DropdownMenuSeparator className="mx-0.5 my-1 bg-hairline" />
+              <DropdownMenuItem
+                className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+                data-testid="document-menu-go-to-workspace"
+                onClick={() => run(onGoToWorkspace)}
+              >
+                <span>{lifecycleCopy.documentMenu.goToWorkspace}</span>
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </header>

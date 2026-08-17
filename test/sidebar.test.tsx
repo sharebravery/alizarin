@@ -2,7 +2,7 @@
 //
 // R6B Sidebar shell coverage (review blocker 1): Files / Outline tab
 // switching must keep both panels mounted - only the inactive panel is
-// hidden. Opening a folder, expanding the tree, switching to Outline and
+// hidden. Expanding the tree, switching to Outline and
 // back must preserve the folder/tree state (no unmount, no cache reset).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,7 +11,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
 import { SidebarProvider } from '../src/components/ui/sidebar'
 import { Sidebar } from '../src/components/Sidebar'
-import type { FolderOpenSeam } from '../src/components/FilesSidebar'
 import { useUiStore } from '../src/stores/ui-store'
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -41,9 +40,7 @@ beforeEach(() => {
 let container: HTMLElement
 let root: Root
 
-function renderShell(
-  onRegisterFolderOpen?: (seam: FolderOpenSeam | null) => void,
-) {
+function renderShell() {
   act(() => {
     root.render(
       <SidebarProvider>
@@ -51,54 +48,46 @@ function renderShell(
           sessionId={null}
           onOpenFolderEntry={() => Promise.resolve({ kind: 'canceled' })}
           onRecoveryError={vi.fn()}
-          onRegisterFolderOpen={onRegisterFolderOpen}
         />
       </SidebarProvider>,
     )
   })
 }
 
-function renderShellWithSeam(): FolderOpenSeam | null {
-  let seam: FolderOpenSeam | null = null
-  renderShell((next) => {
-    seam = next
-  })
-  return seam
-}
-
-function openFolderViaSeam(seam: FolderOpenSeam | null): void {
-  act(() => {
-    seam?.openFolder()
-  })
-}
-
-async function flush(): Promise<void> {
-  await act(async () => {
-    await Promise.resolve()
-    await Promise.resolve()
-    await Promise.resolve()
-  })
+async function flush(count = 6): Promise<void> {
+  for (let i = 0; i < count; i += 1) {
+    await act(async () => {
+      await Promise.resolve()
+    })
+  }
 }
 
 describe('Sidebar shell', () => {
   beforeEach(() => {
     useUiStore.setState({ sidebarView: 'files' })
     mockedInvoke.mockReset()
-    mockedInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'open_folder') {
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
         return Promise.resolve({
-          kind: 'opened',
+          kind: 'ready',
           displayName: 'docs',
+          activeEntryId: null,
+        })
+      }
+      if (cmd === 'list_folder_children') {
+        const parent = (args as { parentEntryId?: string } | undefined)?.parentEntryId
+        if (parent === 'sub') {
+          return Promise.resolve({
+            kind: 'children',
+            children: [{ id: 'sub/nested.md', name: 'nested.md', kind: 'file' }],
+          })
+        }
+        return Promise.resolve({
+          kind: 'children',
           children: [
             { id: 'sub', name: 'sub', kind: 'folder' },
             { id: 'a.md', name: 'a.md', kind: 'file' },
           ],
-        })
-      }
-      if (cmd === 'list_folder_children') {
-        return Promise.resolve({
-          kind: 'children',
-          children: [{ id: 'sub/nested.md', name: 'nested.md', kind: 'file' }],
         })
       }
       return Promise.resolve({ kind: 'none' })
@@ -116,13 +105,12 @@ describe('Sidebar shell', () => {
   })
 
   it('keeps both panels mounted across tab switches and preserves tree state', async () => {
-    const seam = renderShellWithSeam()
-
-    // Open a folder and expand a nested folder.
-    openFolderViaSeam(seam)
+    renderShell()
     await flush()
+
+    // Expand nested folder sub
     act(() => {
-      document.querySelector('[data-testid="folder-row"][data-entry-id="sub"]')?.click()
+      document.querySelector<HTMLElement>('[data-testid="folder-row"][data-entry-id="sub"]')?.click()
     })
     await flush()
     expect(

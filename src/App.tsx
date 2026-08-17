@@ -11,7 +11,6 @@ import { RecoveryNoticeBanner } from '@/components/RecoveryNoticeBanner'
 import { RecoveryCandidatesDialog } from '@/components/RecoveryCandidatesDialog'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import type { FolderOpenSeam } from '@/components/FilesSidebar'
 import { platform, type RecoveryCandidate } from '@/platform'
 import type {
   DocumentLifecycleState,
@@ -87,15 +86,22 @@ function App() {
     controllerRef.current = new DocumentLifecycleController()
     controllerRef.current.bindDocumentPort(editorHostRef.current)
   }
-  // R6.5A: narrow typed seam to the existing FilesSidebar open-folder flow.
-  // The titlebar document menu only triggers the seam; the native picker and
-  // folder result stay inside FilesSidebar's adoption path.
-  const folderOpenSeamRef = useRef<FolderOpenSeam | null>(null)
-  const registerFolderOpenSeam = useCallback((seam: FolderOpenSeam | null) => {
-    folderOpenSeamRef.current = seam
-  }, [])
-  const handleOpenFolder = useCallback(() => {
-    folderOpenSeamRef.current?.openFolder()
+  const [windowLabel, setWindowLabel] = useState<string>('main')
+  const isMain = windowLabel === 'main'
+
+  useEffect(() => {
+    if (typeof platform.windows?.identity === 'function') {
+      void platform.windows
+        .identity()
+        .then((id) => {
+          if (id?.label) {
+            setWindowLabel(id.label)
+          }
+        })
+        .catch(() => {
+          // Fallback for tests/non-tauri environments
+        })
+    }
   }, [])
   // R6C: the editor-owned OutlinePort is shell presentation state only - it is
   // delivered once per editor mount (destroyed with the editor) and passed
@@ -235,7 +241,37 @@ function App() {
   }, [])
 
   const handleNewDocument = useCallback(() => {
-    void controllerRef.current?.newDocument()
+    if (isMain) {
+      void controllerRef.current?.newDocument()
+    } else {
+      void platform.windows.routeNewDocument()
+    }
+  }, [isMain])
+
+  useEffect(() => {
+    if (!isMain || typeof platform.windows?.onNewDocumentRequested !== 'function') return
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    void platform.windows
+      .onNewDocumentRequested(() => {
+        void controllerRef.current?.newDocument()
+      })
+      .then((cleanup) => {
+        if (cancelled) {
+          cleanup()
+        } else {
+          unlisten = cleanup
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [isMain])
+
+  const handleGoToWorkspace = useCallback(() => {
+    void platform.windows.goToWorkspace()
   }, [])
 
   const handleOpenRecoveryDialog = useCallback(() => {
@@ -334,12 +370,6 @@ function App() {
     runSaveAsWithRecoverableErrors(controller)
   }, [runSaveAsWithRecoverableErrors])
 
-  const handleNewWindow = useCallback(() => {
-    void platform.windows.newWindow().catch((error) => {
-      console.error('[alizarin] failed to create a new window', error)
-    })
-  }, [])
-
   const handleOpenError = useCallback(() => {
     const controller = controllerRef.current
     if (controller === null) {
@@ -383,10 +413,7 @@ function App() {
 
       if (event.shiftKey) {
         if (primaryModifier && !event.altKey) {
-          if (key === 'n') {
-            event.preventDefault()
-            handleNewWindow()
-          } else if (key === 's') {
+          if (key === 's') {
             event.preventDefault()
             handleSaveAs()
           }
@@ -440,7 +467,6 @@ function App() {
     handleOpenFile,
     handleSave,
     handleSaveAs,
-    handleNewWindow,
     handleToggleSourceMode,
   ])
 
@@ -470,22 +496,21 @@ function App() {
           sessionId={lifecycleState?.sessionId ?? null}
           onOpenFolderEntry={handleOpenFolderEntry}
           onRecoveryError={handleReportRecoveryError}
-          onRegisterFolderOpen={registerFolderOpenSeam}
           outlinePort={outlinePort}
         />
         <div className="flex min-w-0 flex-1 flex-col">
           <Titlebar
             state={lifecycleState}
             mode={mode}
+            isMain={isMain}
             onNewDocument={handleNewDocument}
             onOpenFile={handleOpenFile}
-            onOpenFolder={handleOpenFolder}
             onSave={handleSave}
             onSaveAs={handleSaveAs}
             hasRecoveryCandidates={recoveryCandidates.length > 0}
             onRecoverChanges={handleOpenRecoveryDialog}
             onToggleSourceMode={handleToggleSourceMode}
-            onNewWindow={handleNewWindow}
+            onGoToWorkspace={handleGoToWorkspace}
             onOpenError={handleOpenError}
           />
           {/* min-h-0 keeps the editor pane height-constrained inside the

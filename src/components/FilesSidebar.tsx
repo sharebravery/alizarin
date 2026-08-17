@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, FolderOpen } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import {
   Collapsible,
   CollapsibleContent,
@@ -75,17 +75,11 @@ export type FilesSidebarProps = {
   onOpenFolderEntry: (entryId: string) => Promise<FolderEntryOpenOutcome>
   /**
    * Narrow lifecycle recovery entry (R6B review blocker): called ONLY for
-   * typed `recovery-error` from snapshot / openFolder / listFolderChildren.
+   * typed `recovery-error` from snapshot / listFolderChildren.
    * Folder read/entry errors stay folder-UI errors and never enter document
    * recovery.
    */
   onRecoveryError: () => void
-  /**
-   * Registers/unregisters the narrow typed seam through which the titlebar
-   * document menu runs the existing open-folder path (R6.5A). Registered on
-   * mount, null on unmount.
-   */
-  onRegisterFolderOpen?: (seam: FolderOpenSeam | null) => void
 }
 
 /** Renderer-owned compact copy for typed folder failures (never raw Rust/OS
@@ -109,7 +103,6 @@ export function FilesSidebar({
   sessionId,
   onOpenFolderEntry,
   onRecoveryError,
-  onRegisterFolderOpen,
 }: FilesSidebarProps) {
   const [folder, setFolder] = useState<OpenedFolder | null>(null)
   // Mirrors `folder` for async guards (the shadcn Sidebar desktop branch can
@@ -255,36 +248,6 @@ export function FilesSidebar({
     [refreshActiveEntry],
   )
 
-  const handleOpenFolder = useCallback(async () => {
-    setFolderError(null)
-    setEntryError(null)
-    try {
-      const result = await platform.folders.openFolder()
-      if (result.kind === 'opened') {
-        adoptFolder({ displayName: result.displayName, children: result.children })
-      }
-    } catch (error) {
-      if (isRecoveryError(error)) {
-        onRecoveryError()
-      } else if (isOpenFolderError(error)) {
-        setFolderError(compactFolderCopy(error.kind))
-      } else {
-        setFolderError(compactFolderCopy('read-failed'))
-      }
-    }
-  }, [adoptFolder, onRecoveryError])
-
-  const folderOpenSeam = useMemo<FolderOpenSeam>(
-    () => ({ openFolder: () => void handleOpenFolder() }),
-    [handleOpenFolder],
-  )
-  useEffect(() => {
-    onRegisterFolderOpen?.(folderOpenSeam)
-    return () => {
-      onRegisterFolderOpen?.(null)
-    }
-  }, [folderOpenSeam, onRegisterFolderOpen])
-
   const toggleFolder = useCallback(
     async (child: FolderChild, open: boolean) => {
       if (!open) {
@@ -410,10 +373,7 @@ export function FilesSidebar({
       ) : (
         <div className="flex flex-col gap-[9px]">
           <SidebarMenu>
-            <FolderHeader
-              displayName={folder.displayName}
-              onChangeFolder={() => void handleOpenFolder()}
-            />
+            <FolderHeader displayName={folder.displayName} />
           </SidebarMenu>
           {folderError !== null ? (
             <p
@@ -455,17 +415,9 @@ export function FilesSidebar({
 }
 
 /**
- * R6.5A quiet folder header: the display name only, plus a shadcn
- * `SidebarMenuAction` (showOnHover + FolderOpen icon + Tooltip) for Change
- * Folder. At rest there is no obvious action button and no text CTA.
+ * R8 quiet folder header: display name of current workspace/folder root.
  */
-function FolderHeader({
-  displayName,
-  onChangeFolder,
-}: {
-  displayName: string
-  onChangeFolder: () => void
-}) {
+function FolderHeader({ displayName }: { displayName: string }) {
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
@@ -476,24 +428,6 @@ function FolderHeader({
       >
         <span className="truncate">{displayName}</span>
       </SidebarMenuButton>
-      <Tooltip>
-        <SidebarMenuAction
-          showOnHover
-          // Alizarin adaptation (R6B_SHADCN_SIDEBAR.md §4.5/§6): stock shadcn
-          // hides the action only at `md` (≥768px), but Alizarin's supported
-          // desktop widths start at 720px. The base `opacity-0` keeps the
-          // action hidden at rest at every supported width; the stock
-          // group-hover/focus-within classes still reveal it.
-          className="opacity-0"
-          data-testid="files-change-folder"
-          aria-label="Change folder"
-          onClick={onChangeFolder}
-          render={<TooltipTrigger render={<button type="button" />} />}
-        >
-          <FolderOpen aria-hidden="true" />
-        </SidebarMenuAction>
-        <TooltipContent side="right">Change folder</TooltipContent>
-      </Tooltip>
     </SidebarMenuItem>
   )
 }

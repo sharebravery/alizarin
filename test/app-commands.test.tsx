@@ -63,6 +63,11 @@ Object.defineProperty(window, 'matchMedia', {
 vi.mock('@/platform', () => ({
   platform: {
     windows: {
+      identity: vi.fn(),
+      ensureMain: vi.fn(),
+      goToWorkspace: vi.fn(),
+      routeNewDocument: vi.fn(),
+      onNewDocumentRequested: vi.fn(),
       newWindow: vi.fn(),
       onCloseRequested: vi.fn(),
       destroyCurrent: vi.fn(),
@@ -103,6 +108,11 @@ vi.mock('@/components/EditorPane', () => ({
 
 import App from '../src/App'
 
+const mockedIdentity = vi.mocked(platform.windows.identity)
+const mockedEnsureMain = vi.mocked(platform.windows.ensureMain)
+const mockedGoToWorkspace = vi.mocked(platform.windows.goToWorkspace)
+const mockedRouteNewDocument = vi.mocked(platform.windows.routeNewDocument)
+const mockedOnNewDocumentRequested = vi.mocked(platform.windows.onNewDocumentRequested)
 const mockedNewWindow = vi.mocked(platform.windows.newWindow)
 const mockedSaveDocument = vi.mocked(platform.documents.saveDocument)
 const mockedSaveAsDocument = vi.mocked(platform.documents.saveAsDocument)
@@ -170,6 +180,16 @@ beforeEach(() => {
   document.body.appendChild(container)
   root = createRoot(container)
 
+  mockedIdentity.mockReset()
+  mockedIdentity.mockResolvedValue({ label: 'main' })
+  mockedEnsureMain.mockReset()
+  mockedEnsureMain.mockResolvedValue({ label: 'main', recreated: false })
+  mockedGoToWorkspace.mockReset()
+  mockedGoToWorkspace.mockResolvedValue({ label: 'main', recreated: false })
+  mockedRouteNewDocument.mockReset()
+  mockedRouteNewDocument.mockResolvedValue({ label: 'main', recreated: false })
+  mockedOnNewDocumentRequested.mockReset()
+  mockedOnNewDocumentRequested.mockResolvedValue(vi.fn())
   mockedNewWindow.mockReset()
   mockedNewWindow.mockResolvedValue({ label: 'editor-1' })
   mockedSaveDocument.mockReset()
@@ -209,13 +229,31 @@ afterEach(() => {
   container.remove()
 })
 
-describe('R4F document command keyboard shortcuts', () => {
-  it('Cmd/Ctrl+N routes New through the identity lane', async () => {
+describe('R4F/R8 document command keyboard shortcuts and routing', () => {
+  it('Cmd/Ctrl+N in main window routes New through the local identity lane', async () => {
+    mockedIdentity.mockResolvedValue({ label: 'main' })
     renderApp()
+    await act(async () => {
+      await flushTicks()
+    })
 
     await pressShortcut('n', { metaKey: true })
 
     expect(mockedClearActive).toHaveBeenCalledTimes(1)
+    expect(mockedRouteNewDocument).not.toHaveBeenCalled()
+  })
+
+  it('Cmd/Ctrl+N in secondary window routes New Document to main', async () => {
+    mockedIdentity.mockResolvedValue({ label: 'editor-1' })
+    renderApp()
+    await act(async () => {
+      await flushTicks()
+    })
+
+    await pressShortcut('n', { metaKey: true })
+
+    expect(mockedRouteNewDocument).toHaveBeenCalledTimes(1)
+    expect(mockedClearActive).not.toHaveBeenCalled()
   })
 
   it('Cmd/Ctrl+O routes Open through the native dialog boundary', async () => {
@@ -255,52 +293,12 @@ describe('R4F document command keyboard shortcuts', () => {
     expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
   })
 
-  it('Cmd/Ctrl+Shift+N creates a new window through the platform boundary', async () => {
+  it('Cmd/Ctrl+Shift+N is unbound and does not create a window', async () => {
     renderApp()
 
     await pressShortcut('N', { metaKey: true, shiftKey: true })
 
-    expect(mockedNewWindow).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('R6.5A document menu Open Folder command', () => {
-  it('runs the existing open-folder path and adopts the folder in Files', async () => {
-    mockedOpenFolder.mockResolvedValue({
-      kind: 'opened',
-      displayName: 'docs',
-      children: [{ id: 'a.md', name: 'a.md', kind: 'file' }],
-    })
-    renderApp()
-
-    act(() => {
-      ;(
-        document.querySelector(
-          '[data-testid="document-menu-button"]',
-        ) as HTMLButtonElement
-      ).click()
-    })
-    act(() => {
-      ;(
-        document.querySelector(
-          '[data-testid="document-menu-open-folder"]',
-        ) as HTMLButtonElement
-      ).click()
-    })
-    await act(async () => {
-      await flushTicks()
-    })
-
-    // The menu command keeps calling the existing production open-folder
-    // path - no second folder lifecycle - and the result lands in the
-    // existing FilesSidebar adoption path.
-    expect(mockedOpenFolder).toHaveBeenCalledTimes(1)
-    expect(
-      document.querySelector('[data-testid="files-folder-name"]')?.textContent,
-    ).toBe('docs')
-    expect(
-      document.querySelector('[data-testid="file-row"][data-entry-id="a.md"]'),
-    ).not.toBeNull()
+    expect(mockedNewWindow).not.toHaveBeenCalled()
   })
 })
 
@@ -553,12 +551,10 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     await pressShortcut('o', { metaKey: true })
     await pressShortcut('s', { metaKey: true })
     await pressShortcut('S', { metaKey: true, shiftKey: true })
-    await pressShortcut('N', { metaKey: true, shiftKey: true })
 
     // openActiveFile already called Open once; blocked shortcut must not grow it.
     expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
     expect(mockedSaveAsDocument).not.toHaveBeenCalled()
-    expect(mockedNewWindow).not.toHaveBeenCalled()
     expect(mockedClearActive).not.toHaveBeenCalled()
 
     // Dismissing the dialog restores shortcuts.
@@ -570,9 +566,9 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     })
     expect(document.querySelector('[role="dialog"]')).toBeNull()
 
-    // Shortcuts are restored: New Window runs directly.
-    await pressShortcut('N', { metaKey: true, shiftKey: true })
-    expect(mockedNewWindow).toHaveBeenCalledTimes(1)
+    // Shortcuts are restored: Save As runs directly.
+    await pressShortcut('S', { metaKey: true, shiftKey: true })
+    expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
   })
 
   it('does not execute document shortcuts while the LifecycleErrorDialog is open', async () => {
@@ -589,11 +585,9 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     await pressShortcut('n', { metaKey: true })
     await pressShortcut('o', { metaKey: true })
     await pressShortcut('S', { metaKey: true, shiftKey: true })
-    await pressShortcut('N', { metaKey: true, shiftKey: true })
 
     expect(mockedClearActive).not.toHaveBeenCalled()
     expect(mockedSaveAsDocument).not.toHaveBeenCalled()
-    expect(mockedNewWindow).not.toHaveBeenCalled()
     // openActiveFile already called Open once; the blocked shortcuts must not
     // grow that count.
     expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
@@ -611,8 +605,8 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     })
     expect(document.querySelector('[role="dialog"]')).toBeNull()
 
-    await pressShortcut('N', { metaKey: true, shiftKey: true })
-    expect(mockedNewWindow).toHaveBeenCalledTimes(1)
+    await pressShortcut('o', { metaKey: true })
+    expect(mockedOpenDocument).toHaveBeenCalledTimes(2)
   })
 
   it('retains active DocumentPort and routes document commands after StrictMode effect replay', async () => {

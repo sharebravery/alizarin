@@ -41,11 +41,22 @@ export { smoke }
 
 export type {
   NewWindowResult,
+  EnsureMainResult,
   WindowIdentity,
   CloseRequestedHandler,
   WindowUnlisten,
 } from './windows'
-export { newWindow, identity, onCloseRequested, destroyCurrent, focusByLabel } from './windows'
+export {
+  newWindow,
+  ensureMain,
+  goToWorkspace,
+  routeNewDocument,
+  onNewDocumentRequested,
+  identity,
+  onCloseRequested,
+  destroyCurrent,
+  focusByLabel,
+} from './windows'
 
 export type { SaveDocumentResult, SaveDocumentError } from './save-document'
 export { saveDocument } from './save-document'
@@ -135,6 +146,10 @@ export const platform = {
   smoke,
   windows: {
     newWindow: windows.newWindow,
+    ensureMain: windows.ensureMain,
+    goToWorkspace: windows.goToWorkspace,
+    routeNewDocument: windows.routeNewDocument,
+    onNewDocumentRequested: windows.onNewDocumentRequested,
     identity: windows.identity,
     onCloseRequested: windows.onCloseRequested,
     destroyCurrent: windows.destroyCurrent,
