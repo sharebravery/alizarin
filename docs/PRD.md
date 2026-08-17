@@ -139,15 +139,15 @@ The sidebar is collapsed by default and contains Files and Outline.
 
 Files remains a lightweight Markdown navigator, not a project-management or IDE workspace.
 
-Folder-context rules, implemented in R6, remain valid:
+R6 established the existing FolderContext behavior and remains unchanged as a historical binding plan. The R8 Product/UIUX proposal refines the user-facing routing baseline without rewriting that document:
 
-1. Open Folder sets an explicit folder root.
-2. Opening a single file with no explicit context establishes its parent as an implicit context.
-3. Opening another file inside an explicit context keeps the explicit root.
-4. Saving an untitled document may establish its parent as implicit context when no explicit root exists.
-5. Sidebar switching keeps the current folder context stable.
+1. `Open Folder…` sets or changes the current FolderContext and does not force a document switch.
+2. app-internal `Open File…` keeps the current FolderContext unchanged, including when the current context is empty;
+3. Sidebar file navigation keeps the current FolderContext stable;
+4. OS-originated external-file opens may use the target file parent as an implicit FolderContext;
+5. saving/materializing an Untitled document continues to follow the already-established quiet-persistence behavior.
 
-R8 routing clarifies that app-internal `Open File…` keeps the current FolderContext, while `Open Folder…` changes FolderContext without forcing a document switch.
+This R8 proposal therefore supersedes only the app-internal single-file routing presentation where older R6 wording could otherwise imply that `Open File…` always adopts a parent folder. `docs/R6_FOLDER_SIDEBAR.md` itself remains unchanged.
 
 Initial Files behavior:
 
