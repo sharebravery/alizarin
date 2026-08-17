@@ -87,8 +87,9 @@ function App() {
     controllerRef.current.bindDocumentPort(editorHostRef.current)
   }
   const [windowLabel, setWindowLabel] = useState<string | null>(null)
+  const [editorReady, setEditorReady] = useState(false)
   const isMain = windowLabel === 'main'
-  const isReady = windowLabel !== null
+  const isReady = windowLabel !== null && editorReady
   const isReadyRef = useRef(isReady)
   isReadyRef.current = isReady
 
@@ -102,25 +103,24 @@ function App() {
           if (id?.label) {
             setWindowLabel(id.label)
           }
-          if (typeof platform.windows?.reportWindowReady === 'function') {
-            void platform.windows.reportWindowReady().catch(() => {})
-          }
         })
         .catch(() => {
-          if (!cancelled) {
-            setWindowLabel('main')
-            if (typeof platform.windows?.reportWindowReady === 'function') {
-              void platform.windows.reportWindowReady().catch(() => {})
-            }
-          }
+          // Identity failure remains null / not-ready (fail-closed).
+          // NEVER default to 'main' and NEVER report ready.
         })
-    } else {
-      setWindowLabel('main')
     }
     return () => {
       cancelled = true
     }
   }, [])
+
+  useEffect(() => {
+    if (windowLabel !== null && editorReady) {
+      if (typeof platform.windows?.reportWindowReady === 'function') {
+        void platform.windows.reportWindowReady().catch(() => {})
+      }
+    }
+  }, [windowLabel, editorReady])
   // R6C: the editor-owned OutlinePort is shell presentation state only - it is
   // delivered once per editor mount (destroyed with the editor) and passed
   // straight down to the Outline tab. Zustand keeps owning shared shell UI
@@ -491,6 +491,7 @@ function App() {
 
   const bindDocumentPort = useCallback((port: DocumentPort) => {
     editorHostRef.current?.setActiveDelegate(port)
+    setEditorReady(true)
   }, [])
 
   const bindOutlinePort = useCallback((port: OutlinePort) => {

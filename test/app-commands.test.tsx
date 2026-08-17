@@ -11,7 +11,7 @@
 //   existing dialog semantics.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, StrictMode } from 'react'
+import { act, StrictMode, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { platform } from '@/platform'
 
@@ -100,7 +100,9 @@ vi.mock('@/platform', () => ({
 
 vi.mock('@/components/EditorPane', () => ({
   EditorPane: ({ onDocumentPort }: { onDocumentPort: (port: unknown) => void }) => {
-    onDocumentPort(fakePortHarness.port)
+    useEffect(() => {
+      onDocumentPort(fakePortHarness.port)
+    }, [onDocumentPort])
     return null
   },
 }))
@@ -261,6 +263,17 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
 
     expect(mockedClearActive).not.toHaveBeenCalled()
     expect(mockedRouteNewDocument).not.toHaveBeenCalled()
+  })
+
+  it('Cmd/Ctrl+N with rejected identity stays fail-closed, does not route New, and does not report ready', async () => {
+    mockedIdentity.mockRejectedValue(new Error('identity IPC failed'))
+    await renderApp()
+
+    await pressShortcut('n', { metaKey: true })
+
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(mockedRouteNewDocument).not.toHaveBeenCalled()
+    expect(mockedReportWindowReady).not.toHaveBeenCalled()
   })
 
   it('Cmd/Ctrl+O routes Open through the native dialog boundary', async () => {

@@ -13,9 +13,10 @@
 // held while waiting for a lane or doing I/O, and no guard crosses an await.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LockResult, Mutex, MutexGuard};
+use std::sync::{LockResult, Mutex, MutexGuard};
 
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tauri::async_runtime::Mutex as AsyncMutex;
+use tauri::async_runtime::{Receiver, Sender};
 
 use crate::documents::Documents;
 use crate::files::PathLanes;
@@ -37,7 +38,7 @@ pub struct AppState {
     /// Async coordinator lock for serialized `main` window bootstrap / recreation.
     main_bootstrap_lock: AsyncMutex<()>,
     /// Readiness notifier for `main` window bootstrap.
-    main_ready_notify: Arc<Notify>,
+    main_ready_tx: Mutex<Option<Sender<()>>>,
 }
 
 impl AppState {
@@ -49,7 +50,7 @@ impl AppState {
             workspace_runtime: WorkspaceRuntime::default_for_test(),
             preferences: PreferencesState::new(PreferencesV1::default()),
             main_bootstrap_lock: AsyncMutex::new(()),
-            main_ready_notify: Arc::new(Notify::new()),
+            main_ready_tx: Mutex::new(None),
         }
     }
 
@@ -64,7 +65,7 @@ impl AppState {
             workspace_runtime,
             preferences,
             main_bootstrap_lock: AsyncMutex::new(()),
-            main_ready_notify: Arc::new(Notify::new()),
+            main_ready_tx: Mutex::new(None),
         }
     }
 
@@ -139,14 +140,22 @@ impl AppState {
         &self.main_bootstrap_lock
     }
 
-    /// Notify that the `main` window renderer is ready.
-    pub fn notify_main_ready(&self) {
-        self.main_ready_notify.notify_waiters();
+    /// Register a ready waiter channel for `main` window bootstrap.
+    pub fn register_main_ready_waiter(&self) -> Receiver<()> {
+        let (tx, rx) = tauri::async_runtime::channel::<()>(1);
+        if let Ok(mut lock) = self.main_ready_tx.lock() {
+            *lock = Some(tx);
+        }
+        rx
     }
 
-    /// Read the `main_ready_notify` handle.
-    pub fn main_ready_notify(&self) -> &Arc<Notify> {
-        &self.main_ready_notify
+    /// Notify that the `main` window renderer is ready.
+    pub fn notify_main_ready(&self) {
+        if let Ok(mut lock) = self.main_ready_tx.lock() {
+            if let Some(tx) = lock.take() {
+                let _ = tx.try_send(());
+            }
+        }
     }
 }
 
@@ -235,7 +244,7 @@ mod tests {
             workspace_runtime,
             preferences,
             main_bootstrap_lock: _,
-            main_ready_notify: _,
+            main_ready_tx: _,
         } = AppState::new();
 
         assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);

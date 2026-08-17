@@ -38,6 +38,12 @@ vi.mock('../src/platform', () => ({
       materializeUntitled: vi.fn(),
     },
     windows: {
+      identity: vi.fn().mockResolvedValue({ label: 'main' }),
+      reportWindowReady: vi.fn().mockResolvedValue(undefined),
+      ensureMain: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
+      goToWorkspace: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
+      routeNewDocument: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
+      onNewDocumentRequested: vi.fn().mockResolvedValue(() => {}),
       onCloseRequested: vi.fn().mockResolvedValue(() => {}),
       closeCurrentWindow: vi.fn().mockResolvedValue(undefined),
     },

@@ -30,7 +30,6 @@ dependencies = [
  "tauri-plugin-store",
  "tauri-plugin-wdio",
  "tauri-plugin-wdio-webdriver",
- "tokio",
  "uuid",
 ]
 
