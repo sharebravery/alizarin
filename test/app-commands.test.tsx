@@ -68,6 +68,7 @@ vi.mock('@/platform', () => ({
       goToWorkspace: vi.fn(),
       routeNewDocument: vi.fn(),
       reportWindowReady: vi.fn(),
+      reportBootstrapFailure: vi.fn(),
       onNewDocumentRequested: vi.fn(),
       onCloseRequested: vi.fn(),
       destroyCurrent: vi.fn(),
@@ -95,6 +96,29 @@ vi.mock('@/platform', () => ({
       snapshot: vi.fn(),
       prepareOpenFolderEntry: vi.fn(),
     },
+    preferences: {
+      getPreferences: vi.fn().mockResolvedValue({
+        theme: 'pure',
+        editorTextSize: 'medium',
+        sidebarView: 'files',
+        sidebarSeed: 1,
+        sidebarPreferredWidth: 260,
+      }),
+      updatePreferences: vi.fn().mockResolvedValue({
+        theme: 'pure',
+        editorTextSize: 'medium',
+        sidebarView: 'files',
+        sidebarSeed: 1,
+        sidebarPreferredWidth: 260,
+      }),
+      getWorkspaceRuntime: vi.fn().mockResolvedValue({
+        configuredWorkspace: '/workspace',
+        effectiveRoot: '/workspace',
+        fallbackNotice: null,
+      }),
+      chooseWorkspaceFolder: vi.fn().mockResolvedValue({ kind: 'canceled' }),
+      onPreferencesChanged: vi.fn().mockResolvedValue(() => {}),
+    },
   },
 }))
 
@@ -114,6 +138,7 @@ const mockedEnsureMain = vi.mocked(platform.windows.ensureMain)
 const mockedGoToWorkspace = vi.mocked(platform.windows.goToWorkspace)
 const mockedRouteNewDocument = vi.mocked(platform.windows.routeNewDocument)
 const mockedReportWindowReady = vi.mocked(platform.windows.reportWindowReady)
+const mockedReportBootstrapFailure = vi.mocked(platform.windows.reportBootstrapFailure)
 const mockedOnNewDocumentRequested = vi.mocked(platform.windows.onNewDocumentRequested)
 const mockedSaveDocument = vi.mocked(platform.documents.saveDocument)
 const mockedSaveAsDocument = vi.mocked(platform.documents.saveAsDocument)
@@ -191,6 +216,8 @@ beforeEach(() => {
   mockedRouteNewDocument.mockResolvedValue({ label: 'main', recreated: false })
   mockedReportWindowReady.mockReset()
   mockedReportWindowReady.mockResolvedValue(undefined)
+  mockedReportBootstrapFailure.mockReset()
+  mockedReportBootstrapFailure.mockResolvedValue(undefined)
   mockedOnNewDocumentRequested.mockReset()
   mockedOnNewDocumentRequested.mockResolvedValue(vi.fn())
   mockedSaveDocument.mockReset()
@@ -230,7 +257,7 @@ afterEach(() => {
 
 describe('R4F/R8 document command keyboard shortcuts and routing', () => {
   it('Cmd/Ctrl+N in main window routes New through the local identity lane', async () => {
-    mockedIdentity.mockResolvedValue({ label: 'main' })
+    mockedIdentity.mockResolvedValue({ label: 'main', bootstrapTicket: 1 })
     await renderApp()
     await act(async () => {
       await flushTicks()
@@ -240,6 +267,7 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
 
     expect(mockedClearActive).toHaveBeenCalledTimes(1)
     expect(mockedRouteNewDocument).not.toHaveBeenCalled()
+    expect(mockedReportWindowReady).toHaveBeenCalledWith(1)
   })
 
   it('Cmd/Ctrl+N in secondary window routes New Document to main', async () => {
@@ -253,6 +281,7 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
 
     expect(mockedRouteNewDocument).toHaveBeenCalledTimes(1)
     expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(mockedReportWindowReady).toHaveBeenCalledWith(undefined)
   })
 
   it('Cmd/Ctrl+N with unresolved identity does not execute local new or route', async () => {
@@ -265,7 +294,7 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
     expect(mockedRouteNewDocument).not.toHaveBeenCalled()
   })
 
-  it('Cmd/Ctrl+N with rejected identity stays fail-closed, does not route New, and does not report ready', async () => {
+  it('Cmd/Ctrl+N with rejected identity stays fail-closed, does not route New, and reports bootstrap failure', async () => {
     mockedIdentity.mockRejectedValue(new Error('identity IPC failed'))
     await renderApp()
 
@@ -274,6 +303,7 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
     expect(mockedClearActive).not.toHaveBeenCalled()
     expect(mockedRouteNewDocument).not.toHaveBeenCalled()
     expect(mockedReportWindowReady).not.toHaveBeenCalled()
+    expect(mockedReportBootstrapFailure).toHaveBeenCalledWith('identity IPC failed')
   })
 
   it('Cmd/Ctrl+O routes Open through the native dialog boundary', async () => {

@@ -23,9 +23,10 @@ export interface EnsureMainResult {
   recreated: boolean
 }
 
-/** Real label of the WebviewWindow that invoked `identity`. */
+/** Real label and optional bootstrap ticket of the WebviewWindow that invoked `identity`. */
 export interface WindowIdentity {
   label: string
+  bootstrapTicket?: number
 }
 
 /** Callback invoked after a native close request has been prevented. */
@@ -60,8 +61,19 @@ export function routeNewDocument(): Promise<EnsureMainResult> {
  * Report that the caller window has resolved its identity and its editor
  * lifecycle is ready. Rust then shows and focuses the window.
  */
-export function reportWindowReady(): Promise<void> {
-  return invoke<void>('report_window_ready')
+export function reportWindowReady(bootstrapTicket?: number): Promise<void> {
+  return invoke<void>('report_window_ready', { bootstrapTicket })
+}
+
+/**
+ * Report renderer bootstrap failure so Rust can fail the bootstrap attempt
+ * and destroy the unready window rather than hanging coordinator waiters.
+ */
+export function reportBootstrapFailure(
+  reason: string,
+  bootstrapTicket?: number,
+): Promise<void> {
+  return invoke<void>('report_bootstrap_failure', { reason, bootstrapTicket })
 }
 
 /**

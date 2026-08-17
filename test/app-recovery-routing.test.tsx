@@ -67,6 +67,7 @@ vi.mock('@/platform', () => ({
     windows: {
       identity: vi.fn().mockResolvedValue({ label: 'main' }),
       reportWindowReady: vi.fn().mockResolvedValue(undefined),
+      reportBootstrapFailure: vi.fn().mockResolvedValue(undefined),
       ensureMain: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
       goToWorkspace: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
       routeNewDocument: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),

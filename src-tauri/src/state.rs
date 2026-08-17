@@ -90,6 +90,11 @@ impl MainBootstrapCoordinator {
         }
     }
 
+    /// Read the current generation ticket.
+    pub fn generation(&self) -> u64 {
+        self.inner.lock().unwrap().generation
+    }
+
     /// Read the current bootstrap status.
     pub fn status(&self) -> MainBootstrapStatus {
         self.inner.lock().unwrap().status
@@ -126,37 +131,37 @@ impl MainBootstrapCoordinator {
         }
     }
 
-    /// Report that the `main` window is ready.
+    /// Report that the `main` window is ready with an explicit generation ticket.
     ///
     /// Transitions status to `Ready` and notifies all waiters for `generation`.
     /// Returns `true` if this call completed the bootstrap.
     pub fn report_ready(&self, expected_generation: Option<u64>) -> bool {
         let mut inner = self.inner.lock().unwrap();
-        let (current_gen, should_transition) = match inner.status {
+        let expected = match expected_generation {
+            Some(gen) => gen,
+            None => return false, // main window MUST supply a valid bootstrap ticket
+        };
+        let should_transition = match inner.status {
             MainBootstrapStatus::Bootstrapping { generation } => {
-                if let Some(expected) = expected_generation {
-                    if expected != generation {
-                        return false;
-                    }
+                if expected != generation {
+                    return false;
                 }
-                (generation, true)
+                true
             }
             MainBootstrapStatus::Ready { generation } => {
-                if let Some(expected) = expected_generation {
-                    if expected != generation {
-                        return false;
-                    }
+                if expected != generation {
+                    return false;
                 }
-                (generation, false)
+                false
             }
             _ => return false,
         };
 
         if should_transition {
-            inner.status = MainBootstrapStatus::Ready { generation: current_gen };
+            inner.status = MainBootstrapStatus::Ready { generation: expected };
             let waiters = std::mem::take(&mut inner.ready_waiters);
             for (gen, tx) in waiters {
-                if gen == current_gen {
+                if gen == expected {
                     let _ = tx.try_send(Ok(()));
                 } else {
                     let _ = tx.try_send(Err(CommandError::window_create(
@@ -170,10 +175,49 @@ impl MainBootstrapCoordinator {
         }
     }
 
+    /// Fail the bootstrap for `expected_generation` with an explicit error.
+    /// Fails in-flight ready waiters and transitions to `Destroying`.
+    pub fn fail_bootstrap(
+        &self,
+        expected_generation: Option<u64>,
+        error: CommandError,
+    ) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let (current_gen, should_fail) = match inner.status {
+            MainBootstrapStatus::Bootstrapping { generation } => {
+                if let Some(expected) = expected_generation {
+                    if expected != generation {
+                        return false;
+                    }
+                }
+                (generation, true)
+            }
+            _ => return false,
+        };
+
+        if should_fail {
+            inner.status = MainBootstrapStatus::Destroying { generation: current_gen };
+            let waiters = std::mem::take(&mut inner.ready_waiters);
+            for (gen, tx) in waiters {
+                if gen == current_gen {
+                    let _ = tx.try_send(Err(error.clone()));
+                }
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     /// Mark that `main` is being destroyed. Fails any pending ready waiters for the current generation.
     pub fn on_main_destroyed(&self) -> Vec<Sender<Result<(), CommandError>>> {
         let mut inner = self.inner.lock().unwrap();
         let current_gen = inner.generation;
+        if inner.status == (MainBootstrapStatus::Destroying { generation: current_gen })
+            || inner.status == MainBootstrapStatus::Absent
+        {
+            return Vec::new();
+        }
         inner.status = MainBootstrapStatus::Destroying { generation: current_gen };
         let waiters = std::mem::take(&mut inner.ready_waiters);
         let mut to_fail = Vec::new();

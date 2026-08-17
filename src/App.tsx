@@ -87,6 +87,7 @@ function App() {
     controllerRef.current.bindDocumentPort(editorHostRef.current)
   }
   const [windowLabel, setWindowLabel] = useState<string | null>(null)
+  const [bootstrapTicket, setBootstrapTicket] = useState<number | undefined>(undefined)
   const [editorReady, setEditorReady] = useState(false)
   const isMain = windowLabel === 'main'
   const isReady = windowLabel !== null && editorReady
@@ -102,11 +103,17 @@ function App() {
           if (cancelled) return
           if (id?.label) {
             setWindowLabel(id.label)
+            setBootstrapTicket(id.bootstrapTicket)
+          } else {
+            void platform.windows.reportBootstrapFailure?.('invalid window identity')
           }
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           // Identity failure remains null / not-ready (fail-closed).
           // NEVER default to 'main' and NEVER report ready.
+          // Report bootstrap failure so Rust can fail coordinator waiters and destroy unready window.
+          const msg = err instanceof Error ? err.message : String(err)
+          void platform.windows.reportBootstrapFailure?.(msg)
         })
     }
     return () => {
@@ -117,10 +124,10 @@ function App() {
   useEffect(() => {
     if (windowLabel !== null && editorReady) {
       if (typeof platform.windows?.reportWindowReady === 'function') {
-        void platform.windows.reportWindowReady().catch(() => {})
+        void platform.windows.reportWindowReady(bootstrapTicket).catch(() => {})
       }
     }
-  }, [windowLabel, editorReady])
+  }, [windowLabel, editorReady, bootstrapTicket])
   // R6C: the editor-owned OutlinePort is shell presentation state only - it is
   // delivered once per editor mount (destroyed with the editor) and passed
   // straight down to the Outline tab. Zustand keeps owning shared shell UI

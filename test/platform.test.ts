@@ -26,6 +26,7 @@ import {
   goToWorkspace,
   routeNewDocument,
   reportWindowReady,
+  reportBootstrapFailure,
   onNewDocumentRequested,
   onCloseRequested,
   destroyCurrent,
@@ -127,10 +128,19 @@ describe('platform.windows boundary (R1/R8)', () => {
     expect(result).toEqual({ label: 'main', recreated: true })
   })
 
-  it('reportWindowReady invokes report_window_ready command', async () => {
+  it('reportWindowReady invokes report_window_ready command with optional ticket', async () => {
     mockedInvoke.mockResolvedValueOnce(undefined)
-    await platform.windows.reportWindowReady()
-    expect(mockedInvoke).toHaveBeenCalledWith('report_window_ready')
+    await platform.windows.reportWindowReady(42)
+    expect(mockedInvoke).toHaveBeenCalledWith('report_window_ready', { bootstrapTicket: 42 })
+  })
+
+  it('reportBootstrapFailure invokes report_bootstrap_failure command', async () => {
+    mockedInvoke.mockResolvedValueOnce(undefined)
+    await platform.windows.reportBootstrapFailure('identity rejected', 42)
+    expect(mockedInvoke).toHaveBeenCalledWith('report_bootstrap_failure', {
+      reason: 'identity rejected',
+      bootstrapTicket: 42,
+    })
   })
 
   it('onNewDocumentRequested listens to new-document-requested event via getCurrentWindow', async () => {

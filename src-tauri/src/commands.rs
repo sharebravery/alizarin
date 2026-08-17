@@ -115,7 +115,7 @@ where
     FBuild: Fn() -> CommandResult<W>,
     FShowFocus: Fn(&W) -> CommandResult<()>,
     FFocusExisting: Fn() -> CommandResult<bool>,
-    FDestroy: Fn(W),
+    FDestroy: Fn(W) -> CommandResult<()>,
 {
     loop {
         let decision = state.main_coordinator().prepare_ensure_main();
@@ -183,39 +183,37 @@ where
                     }
                 };
 
-                match ready_rx.recv().await {
+                // Real window exists from here. Post-build failure must trigger window destruction
+                // and allow WindowEvent::Destroyed to execute authoritative Documents cleanup and Absent transition.
+                let failure_err = match ready_rx.recv().await {
                     Some(Ok(())) => {
-                        if let Err(err) = show_and_focus(&window) {
-                            destroy_window(window);
-                            if let Ok(mut documents) = state.lock_documents() {
-                                documents.remove_window(&"main".to_string());
+                        match show_and_focus(&window) {
+                            Ok(()) => {
+                                return Ok(EnsureMainResult {
+                                    label: "main".to_string(),
+                                    recreated: true,
+                                });
                             }
-                            state.main_coordinator().rollback_bootstrap(generation, err.clone());
-                            return Err(err);
+                            Err(err) => err,
                         }
-                        return Ok(EnsureMainResult {
-                            label: "main".to_string(),
-                            recreated: true,
-                        });
                     }
-                    Some(Err(err)) => {
-                        destroy_window(window);
-                        if let Ok(mut documents) = state.lock_documents() {
-                            documents.remove_window(&"main".to_string());
-                        }
-                        state.main_coordinator().rollback_bootstrap(generation, err.clone());
-                        return Err(err);
-                    }
-                    None => {
-                        destroy_window(window);
-                        if let Ok(mut documents) = state.lock_documents() {
-                            documents.remove_window(&"main".to_string());
-                        }
-                        let err = CommandError::window_create("main window closed before reporting ready");
-                        state.main_coordinator().rollback_bootstrap(generation, err.clone());
-                        return Err(err);
-                    }
+                    Some(Err(err)) => err,
+                    None => CommandError::window_create("main window closed before reporting ready"),
+                };
+
+                // Mark coordinator destroying and fail any remaining waiters
+                let failed_waiters = state.main_coordinator().on_main_destroyed();
+                for tx in failed_waiters {
+                    let _ = tx.try_send(Err(failure_err.clone()));
                 }
+
+                // Attempt to destroy the live window
+                if let Err(destroy_err) = destroy_window(window) {
+                    // Destroy failed: do not remove Documents (preserve authority under live window)
+                    return Err(destroy_err);
+                }
+
+                return Err(failure_err);
             }
         }
     }
@@ -250,9 +248,7 @@ pub async fn ensure_main_flow(
                 Ok(false)
             }
         },
-        |w: WebviewWindow| {
-            let _ = w.destroy();
-        },
+        |w: WebviewWindow| w.destroy().map_err(to_command_error),
     )
     .await
 }
@@ -262,13 +258,41 @@ pub async fn ensure_main_flow(
 pub async fn report_window_ready(
     state: State<'_, AppState>,
     window: WebviewWindow,
+    bootstrap_ticket: Option<u64>,
 ) -> CommandResult<()> {
     let label = window.label();
     if label == "main" {
-        state.main_coordinator().report_ready(None);
+        let ticket = bootstrap_ticket.ok_or_else(|| {
+            CommandError::window_create("missing bootstrap ticket for main window readiness")
+        })?;
+        if !state.main_coordinator().report_ready(Some(ticket)) {
+            return Err(CommandError::window_create(format!(
+                "stale or mismatched bootstrap ticket {ticket} for main window readiness"
+            )));
+        }
     }
     window.show().map_err(to_command_error)?;
     window.set_focus().map_err(to_command_error)?;
+    Ok(())
+}
+
+/// Report renderer bootstrap failure (identity resolution or early initialization error).
+#[tauri::command]
+pub async fn report_bootstrap_failure(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    bootstrap_ticket: Option<u64>,
+    reason: Option<String>,
+) -> CommandResult<()> {
+    let label = window.label();
+    if label == "main" {
+        let error_msg = reason.unwrap_or_else(|| "renderer bootstrap failed".to_string());
+        let _ = state.main_coordinator().fail_bootstrap(
+            bootstrap_ticket,
+            CommandError::window_create(error_msg),
+        );
+    }
+    let _ = window.destroy();
     Ok(())
 }
 
@@ -305,17 +329,26 @@ pub async fn route_new_document(
     Ok(result)
 }
 
-/// Result of `identity`: the real label of the calling `WebviewWindow`.
-#[derive(Debug, Serialize)]
+/// Result of `identity`: the real label and optional bootstrap ticket of the calling `WebviewWindow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowIdentity {
     pub label: String,
+    pub bootstrap_ticket: Option<u64>,
 }
 
 /// Return the label of the `WebviewWindow` that invoked this command.
 #[tauri::command]
-pub fn identity(window: WebviewWindow) -> WindowIdentity {
+pub fn identity(state: State<'_, AppState>, window: WebviewWindow) -> WindowIdentity {
+    let label = window.label().to_owned();
+    let bootstrap_ticket = if label == "main" {
+        Some(state.main_coordinator().generation())
+    } else {
+        None
+    };
     WindowIdentity {
-        label: window.label().to_owned(),
+        label,
+        bootstrap_ticket,
     }
 }
 
@@ -938,14 +971,15 @@ mod tests {
                     ensure_main_core(
                         &state_clone,
                         || {
-                            // Mock building window and simulate renderer reporting ready
+                            // Mock building window and simulate renderer reporting ready with ticket
                             let coordinator = state_clone.main_coordinator();
-                            coordinator.report_ready(None);
+                            let ticket = coordinator.generation();
+                            assert!(coordinator.report_ready(Some(ticket)));
                             Ok(())
                         },
                         |_| Ok(()),
                         || Ok(true),
-                        |_| {},
+                        |_| Ok(()),
                     )
                     .await
                 }));
@@ -1010,7 +1044,7 @@ mod tests {
                         shown_early_clone.store(true, Ordering::SeqCst);
                         Ok(true)
                     },
-                    |_: ()| {},
+                    |_: ()| Ok(()),
                 )
                 .await
             });
@@ -1021,8 +1055,8 @@ mod tests {
             }
             assert!(!shown_early.load(Ordering::SeqCst), "must not show/focus window early while bootstrapping");
 
-            // Now simulate renderer ready
-            state.main_coordinator().report_ready(Some(1));
+            // Now simulate renderer ready with exact generation ticket
+            assert!(state.main_coordinator().report_ready(Some(1)));
 
             let result = handle.await.unwrap().expect("ensure_main must succeed after ready");
             assert_eq!(result, EnsureMainResult { label: "main".to_string(), recreated: false });
@@ -1054,7 +1088,7 @@ mod tests {
                     || Ok(()),
                     |_| Ok(()),
                     || Ok(true),
-                    |_| {},
+                    |_| Ok(()),
                 )
                 .await
             });
@@ -1111,7 +1145,7 @@ mod tests {
                 .unwrap()
                 .register_window_with_folder("main".to_string(), Some(fc))
                 .unwrap();
-            state.main_coordinator().report_ready(Some(1));
+            assert!(state.main_coordinator().report_ready(Some(1)));
 
             // 1. Old main begins destruction -> Destroying { generation: 1 }
             let _failed = state.main_coordinator().on_main_destroyed();
@@ -1122,12 +1156,13 @@ mod tests {
                 ensure_main_core(
                     &state_clone,
                     || {
-                        state_clone.main_coordinator().report_ready(None);
+                        let ticket = state_clone.main_coordinator().generation();
+                        assert!(state_clone.main_coordinator().report_ready(Some(ticket)));
                         Ok(())
                     },
                     |_| Ok(()),
                     || Ok(true),
-                    |_| {},
+                    |_| Ok(()),
                 )
                 .await
             });
@@ -1159,6 +1194,218 @@ mod tests {
                 }
                 FolderSnapshot::None => panic!("recreated main must have effective Workspace FolderContext"),
             }
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn stale_generation_ready_ticket_is_rejected() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-stale-ticket-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+
+            // Generation 1 is destroyed
+            state.main_coordinator().on_main_destroyed();
+            cleanup_destroyed_window(&state, "main");
+            state.main_coordinator().finish_main_destruction();
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
+
+            // Generation 2 begins via prepare_ensure_main
+            let decision = state.main_coordinator().prepare_ensure_main();
+            let mut rx = match decision {
+                EnsureMainDecision::BeginBootstrap { generation, ready_rx } => {
+                    assert_eq!(generation, 2);
+                    ready_rx
+                }
+                other => panic!("expected BeginBootstrap, got {other:?}"),
+            };
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
+
+            // 1. A late ready from generation 1 arrives: must be rejected
+            assert!(!state.main_coordinator().report_ready(Some(1)));
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
+
+            // 2. None ticket must also be rejected
+            assert!(!state.main_coordinator().report_ready(None));
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
+
+            // 3. Valid ready ticket (generation 2) completes the bootstrap
+            assert!(state.main_coordinator().report_ready(Some(2)));
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 2 });
+            assert!(rx.recv().await.unwrap().is_ok());
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn post_build_show_focus_failure_with_destroy_failure_preserves_documents_state() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-post-build-fail-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+            state.main_coordinator().on_main_destroyed();
+            state.main_coordinator().finish_main_destruction();
+
+            let state_clone = std::sync::Arc::clone(&state);
+            let handle = tauri::async_runtime::spawn(async move {
+                ensure_main_core(
+                    &state_clone,
+                    || Ok("mock-window"),
+                    |_| Err(CommandError::window_create("show/focus failed")),
+                    || Ok(true),
+                    |_| Err(CommandError::window_create("mock destroy failed")),
+                )
+                .await
+            });
+
+            // Wait for BeginBootstrap
+            loop {
+                if matches!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { .. }) {
+                    break;
+                }
+                yield_now().await;
+            }
+
+            // Report ready to trigger show_and_focus failure path
+            let ticket = state.main_coordinator().generation();
+            assert!(state.main_coordinator().report_ready(Some(ticket)));
+
+            let res = handle.await.unwrap();
+            assert!(res.is_err());
+            assert_eq!(res.unwrap_err(), CommandError::window_create("mock destroy failed"));
+
+            // Documents authority is preserved because window destroy failed (live mock window still exists)
+            assert!(state.lock_documents().unwrap().contains_window(&"main".to_string()));
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn post_build_show_focus_failure_with_destroy_success_cleans_up_via_destroyed() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-post-build-succ-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+            state.main_coordinator().on_main_destroyed();
+            state.main_coordinator().finish_main_destruction();
+
+            let state_clone = std::sync::Arc::clone(&state);
+            let handle = tauri::async_runtime::spawn(async move {
+                ensure_main_core(
+                    &state_clone,
+                    || Ok("mock-window"),
+                    |_| Err(CommandError::window_create("show/focus failed")),
+                    || Ok(true),
+                    |_| {
+                        // Mock destroy succeeding: triggers WindowEvent::Destroyed flow
+                        cleanup_destroyed_window(&state_clone, "main");
+                        state_clone.main_coordinator().finish_main_destruction();
+                        Ok(())
+                    },
+                )
+                .await
+            });
+
+            // Wait for BeginBootstrap
+            loop {
+                if matches!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { .. }) {
+                    break;
+                }
+                yield_now().await;
+            }
+
+            // Report ready to trigger show_and_focus failure path
+            let ticket = state.main_coordinator().generation();
+            assert!(state.main_coordinator().report_ready(Some(ticket)));
+
+            let res = handle.await.unwrap();
+            assert!(res.is_err());
+            assert_eq!(res.unwrap_err(), CommandError::window_create("show/focus failed"));
+
+            // Destroyed cleanup ran and reached Absent with clean Documents
+            assert_eq!(state.lock_documents().unwrap().windows.len(), 0);
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn report_bootstrap_failure_unblocks_waiters_and_cleans_up() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-bootstrap-fail-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+            state.main_coordinator().on_main_destroyed();
+            state.main_coordinator().finish_main_destruction();
+
+            let state_clone = std::sync::Arc::clone(&state);
+            let handle = tauri::async_runtime::spawn(async move {
+                ensure_main_core(
+                    &state_clone,
+                    || Ok("mock-window"),
+                    |_| Ok(()),
+                    || Ok(true),
+                    |_| {
+                        // Window destroyed -> WindowEvent::Destroyed flow
+                        cleanup_destroyed_window(&state_clone, "main");
+                        state_clone.main_coordinator().finish_main_destruction();
+                        Ok(())
+                    },
+                )
+                .await
+            });
+
+            // Wait for BeginBootstrap
+            loop {
+                if matches!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { .. }) {
+                    break;
+                }
+                yield_now().await;
+            }
+
+            // Renderer reports bootstrap failure with current ticket
+            let ticket = state.main_coordinator().generation();
+            assert!(state.main_coordinator().fail_bootstrap(
+                Some(ticket),
+                CommandError::window_create("identity resolution failed"),
+            ));
+
+            let res = handle.await.unwrap();
+            assert!(res.is_err());
+            assert_eq!(res.unwrap_err(), CommandError::window_create("identity resolution failed"));
+
+            // Cleanup completed to Absent
+            assert_eq!(state.lock_documents().unwrap().windows.len(), 0);
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
 
             let _ = std::fs::remove_dir_all(&temp_dir);
         });

@@ -64,8 +64,8 @@ use commands::{
     clear_recovery, commit_open, commit_save_as, ensure_main, folder_snapshot, get_preferences,
     get_workspace_runtime, go_to_workspace, identity, list_folder_children,
     list_recovery_candidates, materialize_untitled, open_document, prepare_open_folder_entry,
-    read_recovery, report_window_ready, route_new_document, save_as_document, save_document,
-    update_preferences,
+    read_recovery, report_bootstrap_failure, report_window_ready, route_new_document,
+    save_as_document, save_document, update_preferences,
 };
 #[cfg(feature = "e2e")]
 use commands::{open_file_for_e2e, open_folder_for_e2e, poison_documents};
@@ -194,6 +194,7 @@ pub fn run() {
             go_to_workspace,
             route_new_document,
             report_window_ready,
+            report_bootstrap_failure,
             identity,
             save_document,
             materialize_untitled,
