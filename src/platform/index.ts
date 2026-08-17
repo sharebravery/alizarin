@@ -34,6 +34,7 @@ import * as saveAsDocumentModule from './save-as-document'
 import * as materializeDocumentModule from './materialize-document'
 import * as recoveryModule from './recovery'
 import * as folderModule from './folder'
+import * as preferencesModule from './preferences'
 
 export type { SmokeResult } from './smoke'
 export { smoke }
@@ -107,6 +108,25 @@ export type {
 } from './folder'
 export { openFolder, listFolderChildren, snapshot, prepareOpenFolderEntry } from './folder'
 
+export type {
+  Theme,
+  SidebarView,
+  SidebarSeed,
+  PreferencesV1,
+  PreferencesUpdate,
+  WorkspaceFallbackNotice,
+  WorkspaceRuntimeSnapshot,
+  ChooseWorkspaceFolderResult,
+  PreferencesError,
+} from './preferences'
+export {
+  getPreferences,
+  updatePreferences,
+  getWorkspaceRuntime,
+  chooseWorkspaceFolder,
+  onPreferencesChanged,
+} from './preferences'
+
 export type { CommandError } from './errors'
 export { toCommandError } from './errors'
 
@@ -142,5 +162,12 @@ export const platform = {
     listFolderChildren: folderModule.listFolderChildren,
     snapshot: folderModule.snapshot,
     prepareOpenFolderEntry: folderModule.prepareOpenFolderEntry,
+  },
+  preferences: {
+    getPreferences: preferencesModule.getPreferences,
+    updatePreferences: preferencesModule.updatePreferences,
+    getWorkspaceRuntime: preferencesModule.getWorkspaceRuntime,
+    chooseWorkspaceFolder: preferencesModule.chooseWorkspaceFolder,
+    onPreferencesChanged: preferencesModule.onPreferencesChanged,
   },
 }

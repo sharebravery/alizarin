@@ -112,50 +112,24 @@ impl MaterializeUntitledError {
     }
 }
 
-#[cfg(feature = "e2e")]
-static E2E_WORKSPACE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-/// Resolve the default workspace root directory.
-/// Under `e2e` feature, uses a process-scoped temp root to prevent polluting `~/Documents/Alizarin`.
-#[cfg(feature = "e2e")]
-pub fn resolve_default_workspace_dir(_app: &AppHandle) -> Result<PathBuf, MaterializeUntitledError> {
-    let root = E2E_WORKSPACE_ROOT.get_or_init(|| {
-        let pid = std::process::id();
-        let dir = std::env::temp_dir().join(format!("alizarin-e2e-workspace-{pid}"));
-        let _ = std::fs::create_dir_all(&dir);
-        dir
-    });
-    resolve_default_workspace_dir_at(root)
+/// Resolve default workspace root directory via unified workspace resolver.
+pub fn resolve_default_workspace_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, MaterializeUntitledError> {
+    crate::workspace::resolve_default_workspace_dir(app)
+        .map_err(|err| MaterializeUntitledError::read_failed(err.to_string()))
 }
 
-/// Resolve the default workspace root directory using Tauri's official Path API.
-///
-/// Derived under `app.path().document_dir() / "Alizarin"`.
-/// Created lazily on first materialization.
-#[cfg(not(feature = "e2e"))]
-pub fn resolve_default_workspace_dir(app: &AppHandle) -> Result<PathBuf, MaterializeUntitledError> {
-    let doc_dir = app
-        .path()
-        .document_dir()
-        .map_err(|err| MaterializeUntitledError::read_failed(format!("cannot resolve document directory: {err}")))?;
-    resolve_default_workspace_dir_at(&doc_dir)
-}
-
-/// Core directory creation and canonicalization given a base documents directory.
+/// Core directory creation and canonicalization given a base documents directory via unified resolver.
 pub fn resolve_default_workspace_dir_at(base_dir: &Path) -> Result<PathBuf, MaterializeUntitledError> {
-    let target_dir = base_dir.join("Alizarin");
-    std::fs::create_dir_all(&target_dir)
-        .map_err(|err| MaterializeUntitledError::write_failed(format!("cannot create default workspace directory: {err}")))?;
-    canonicalize_existing(&target_dir)
-        .map_err(|err| MaterializeUntitledError::read_failed(format!("cannot canonicalize default workspace directory: {err}")))
+    crate::workspace::resolve_default_workspace_dir_at(base_dir)
+        .map_err(|err| MaterializeUntitledError::read_failed(err.to_string()))
 }
 
 /// Full flow for the Tauri command: validates caller under Documents lock before
-/// triggering any filesystem side effects, then resolves default workspace path
-/// and delegates to the core algorithm.
+/// triggering any filesystem side effects, then retrieves the unified effective
+/// workspace root and delegates to the core algorithm.
 pub fn materialize_untitled_flow(
     state: &AppState,
-    app: &AppHandle,
+    _app: &AppHandle,
     caller: &str,
     markdown: &str,
 ) -> Result<MaterializeUntitledResult, MaterializeUntitledError> {
@@ -172,8 +146,8 @@ pub fn materialize_untitled_flow(
         window.epoch
     };
 
-    let default_root = resolve_default_workspace_dir(app)?;
-    materialize_untitled_core_with_captured_epoch(state, caller, captured_epoch, &default_root, markdown)
+    let default_root = state.workspace_runtime().effective_root();
+    materialize_untitled_core_with_captured_epoch(state, caller, captured_epoch, default_root, markdown)
 }
 
 /// Core materialization algorithm (R6_5_QUIET_PERSISTENCE.md §8).

@@ -129,6 +129,7 @@ async function flushTicks(count = 12): Promise<void> {
 
 describe('App folder recovery-error routing (R6B)', () => {
   beforeEach(() => {
+    document.documentElement.dataset.platform = 'darwin'
     fakePortHarness.port.setEditable.mockClear()
     fakePortHarness.port.getMarkdown.mockClear()
     mockedSaveDocument.mockReset()
