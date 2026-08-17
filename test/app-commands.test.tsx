@@ -11,7 +11,7 @@
 //   existing dialog semantics.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act } from 'react'
+import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { platform } from '@/platform'
 
@@ -612,5 +612,35 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
 
     await pressShortcut('N', { metaKey: true, shiftKey: true })
     expect(mockedNewWindow).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains active DocumentPort and routes document commands after StrictMode effect replay', async () => {
+    act(() => {
+      root.render(
+        <StrictMode>
+          <App />
+        </StrictMode>,
+      )
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+
+    // 1. Open an active file through native dialog boundary
+    await openActiveFile()
+    expect(fakePortHarness.port.replaceMarkdown).toHaveBeenCalledWith('# hello\n')
+
+    // 2. User edit and save active file
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+    await pressShortcut('s', { metaKey: true })
+    expect(fakePortHarness.port.getMarkdown).toHaveBeenCalled()
+    expect(mockedSaveDocument).toHaveBeenCalled()
+
+    // 3. New document command routes to replaceMarkdown on active delegate
+    mockedClearActive.mockResolvedValueOnce({ kind: 'cleared' })
+    await pressShortcut('n', { metaKey: true })
+    expect(fakePortHarness.port.replaceMarkdown).toHaveBeenCalledWith('')
   })
 })

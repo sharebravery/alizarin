@@ -26,6 +26,9 @@ export type EditorReadResult =
 /** Removes a previously-registered listener. Idempotent. */
 export type Unsubscribe = () => void
 
+/** Opaque generation token used by EditorDocumentHost for handoff preemption. */
+export type GenerationToken = number
+
 export interface DocumentPort {
   /**
    * Read the live editor document as Markdown. Pulls on demand; never mirrored.

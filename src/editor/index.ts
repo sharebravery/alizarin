@@ -15,13 +15,19 @@ export type {
   DocumentPort,
   EditorResult,
   EditorReadResult,
+  GenerationToken,
   OutlineItem,
   OutlinePort,
   Unsubscribe,
 } from './types'
+export { EditorDocumentHost } from './document-host'
 export { createEditor } from './create-editor'
 export type { EditorHandle, CreateEditorOptions } from './create-editor'
 export { MilkdownDocumentPort } from './document-port'
+export { CodeMirrorDocumentPort } from './codemirror-document-port'
+export type { ExtensionsFactory } from './codemirror-document-port'
+export { createSourceEditor, sourceTheme } from './create-source-editor'
+export type { SourceEditorHandle, CreateSourceEditorOptions } from './create-source-editor'
 export { MilkdownOutlinePort, UNTITLED_HEADING } from './outline-port'
 export { R35_EDITOR_PLUGINS } from './editor-plugins'
 export {
