@@ -1,10 +1,10 @@
 # Alizarin R8 — Product / UI/UX Design Gate
 
-Status: **APPROVED — Product & UIUX Design Gate PASS; Architecture / Technical Design not started**
+Status: **APPROVED — Product & UIUX Design Gate PASS; Architecture / Technical Design Gate PASS; current work is a binding R8 UI/UX Delta correction**
 
 Prototype: `Alizarin R8 Prototype v6.html`
 
-This document records the approved R8 product and interaction baseline. It deliberately does **not** choose APIs, Rust state, Tauri plugins, persistence formats, single-instance implementation, preferences authority, or window/state architecture. Those decisions belong to the next Architecture / Technical Design gate.
+This document records the approved R8 Product/UIUX baseline plus the current binding UI/UX Delta. The Product/UIUX Gate and Architecture / Technical Design Gate have both passed. Architecture authority now lives in the binding R8 architecture documents; this design file does not reopen those technical decisions.
 
 ## R8 UI/UX Delta — Architecture-aligned correction
 
@@ -108,6 +108,17 @@ Secondary windows expose one restrained **Go to Workspace** action in titlebar/m
 - do not change the invoking window's current FolderContext, active document, dirty state or ownership;
 - leave the invoking secondary window open and unchanged.
 
+For a Workspace file intentionally open in a secondary window, expose **Show in Workspace** only in that secondary window's restrained overflow/menu surface:
+
+- availability: only while the current file belongs to the effective Default Workspace;
+- external-file secondary windows do not show or enable this action;
+- action: focus/restore `main` and reveal/highlight that file in the Workspace Files tree;
+- do **not** open the file in `main`;
+- do **not** transfer canonical ownership or change the invoking secondary window;
+- this is distinct from **Go to Workspace**, which only returns/focuses the Workspace Home without targeting a file.
+
+A shortcut entry for Go to Workspace remains allowed by the approved Product Amendment, but the **exact accelerator is not frozen by this design**. R8C2 must choose it against the existing shortcut/conflict matrix; the prototype must not display an invented concrete key combination.
+
 Window identity remains lightweight:
 
 - `main` may show one restrained Home/Workspace marker in Files root/titlebar;
@@ -136,12 +147,13 @@ The titlebar and editor remain one continuous visual plane. No full-width divide
 The R8 prototype must now visibly review:
 
 1. main Workspace window;
-2. secondary file-born window;
-3. Settings including Workspace Folder + `Change…` + next-full-launch messaging;
-4. Files context menu with the approved lightweight management actions;
-5. Sidebar resize across `200–360px`;
-6. drag valid state;
-7. drag invalid state.
+2. external secondary file-born window;
+3. Workspace-member secondary window with `Go to Workspace` plus conditional `Show in Workspace` in overflow/menu;
+4. Settings including Workspace Folder + `Change…` + next-full-launch messaging;
+5. Files context menu with the approved lightweight management actions;
+6. Sidebar resize across `200–360px`;
+7. drag valid state;
+8. drag invalid state.
 
 Prototype scene/theme/platform switches remain design-review-only controls and must not ship.
 
@@ -615,8 +627,8 @@ It must allow review of:
 
 The prototype must not contain R8 v1 Pinned UI or Trash / Recycle Bin confirmation UI.
 
-## 16. Gate result / next gate
+## 16. Gate result / current status
 
-This document is **APPROVED — Product & UIUX Design Gate PASS**.
+The original R8 Product & UIUX Design Gate is **APPROVED / PASS**.
 
-The next phase is **R8 Architecture / Technical Design**. That later phase may decide technical authorities, APIs, persistence formats, Tauri integrations, single-instance behavior and window/state architecture. Those decisions must not be inferred from this design document.
+The R8 Architecture / Technical Design Gate is also **APPROVED / PASS**. This document now carries only the binding UI/UX Delta needed to keep visible design artifacts aligned with those approved R8 decisions. Older baseline wording below remains historical where the Delta or newer binding documents supersede it.
