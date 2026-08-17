@@ -30,6 +30,7 @@
     "clsx": "2.1.1",
     "codemirror": "6.0.2",
     "lucide-react": "1.31.0",
+    "prosemirror-search": "1.1.1",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "remark-frontmatter": "5.0.0",

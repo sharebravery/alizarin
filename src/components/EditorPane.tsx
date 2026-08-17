@@ -4,6 +4,7 @@ import {
   useEffect,
   useImperativeHandle,
   useRef,
+  useState,
 } from 'react'
 import {
   createEditor,
@@ -11,13 +12,18 @@ import {
   type ActiveEngine,
   type DocumentPort,
   type EditorDocumentHost,
+  type FindReplacePort,
   type ModeHandoffOutcome,
   type OutlinePort,
 } from '@/editor'
+import { FindReplaceBar } from '@/components/FindReplaceBar'
 import '@/editor/styles'
 
 export interface EditorPaneHandle {
   toggleMode: () => Promise<ModeHandoffOutcome>
+  openFind: () => void
+  openReplace: () => void
+  closeFind: () => void
 }
 
 export interface EditorPaneProps {
@@ -30,13 +36,15 @@ export interface EditorPaneProps {
 
 /**
  * Alizarin editor surface supporting controlled mode handoff between
- * WYSIWYG (Milkdown/ProseMirror) and Source Mode (CodeMirror 6).
+ * WYSIWYG (Milkdown/ProseMirror) and Source Mode (CodeMirror 6), and
+ * current-document Find / Replace (R7C).
  *
- * DOCUMENT_LIFECYCLE.md §2, ARCHITECTURE.md §7, R7_SOURCE_MODE_FIND_REPLACE.md §4, §8.
+ * DOCUMENT_LIFECYCLE.md §2, ARCHITECTURE.md §7, R7_SOURCE_MODE_FIND_REPLACE.md §4, §8, §12, §13.
  *
  * Mounts the default WYSIWYG editor on initial load. `toggleMode()` executes
  * a controlled mode handoff through `performModeHandoff` with readonly preemption,
  * generation token tracking, and strict Source -> WYSIWYG safety gating.
+ * R7C: Integrates FindReplaceBar with the active engine's FindReplacePort.
  */
 export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
   function EditorPane(
@@ -61,6 +69,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     onModeChangeRef.current = onModeChange
     const onUnsafeNoticeRef = useRef(onUnsafeNotice)
     onUnsafeNoticeRef.current = onUnsafeNotice
+
+    const [findOpen, setFindOpen] = useState(false)
+    const [replaceExpanded, setReplaceExpanded] = useState(false)
+    const [findReplacePort, setFindReplacePort] = useState<FindReplacePort | null>(null)
 
     // Initial mount: create and mount the default WYSIWYG editor
     useEffect(() => {
@@ -92,6 +104,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         onOutlineReady: (outlinePort) => {
           if (!mounted) return
           onOutlineRef.current?.(outlinePort)
+        },
+        onFindReplaceReady: (frPort) => {
+          if (!mounted) return
+          setFindReplacePort(frPort)
         },
       })
 
@@ -155,6 +171,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
         if (outcome.ok) {
           activeEngineRef.current = outcome.newEngine
+          // Close Find/Replace bar and update port to new active engine
+          setFindOpen(false)
+          setReplaceExpanded(false)
+          setFindReplacePort(outcome.newEngine.handle.findReplace ?? null)
           onModeChangeRef.current?.(outcome.mode)
         }
 
@@ -164,12 +184,30 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       }
     }, [])
 
+    const openFind = useCallback(() => {
+      setFindOpen(true)
+    }, [])
+
+    const openReplace = useCallback(() => {
+      setFindOpen(true)
+      setReplaceExpanded(true)
+    }, [])
+
+    const closeFind = useCallback(() => {
+      setFindOpen(false)
+      setReplaceExpanded(false)
+      hostRef.current?.focus()
+    }, [])
+
     useImperativeHandle(
       ref,
       () => ({
         toggleMode,
+        openFind,
+        openReplace,
+        closeFind,
       }),
-      [toggleMode],
+      [toggleMode, openFind, openReplace, closeFind],
     )
 
     return (
@@ -178,6 +216,13 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         aria-label="Editor"
         data-testid="editor-pane"
       >
+        <FindReplaceBar
+          port={findReplacePort}
+          open={findOpen}
+          replaceExpanded={replaceExpanded}
+          onClose={closeFind}
+          onOpenReplace={openReplace}
+        />
         <div className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-width:thin] max-lg:px-6">
           <div
             ref={mountContainerRef}
@@ -189,3 +234,4 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     )
   },
 )
+

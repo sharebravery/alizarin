@@ -384,6 +384,18 @@ function App() {
           event.preventDefault()
           handleSaveAs()
         }
+      } else if (event.altKey && (key === 'f' || event.code === 'KeyF')) {
+        // macOS Option+Cmd+F -> open and expand Replace
+        event.preventDefault()
+        editorPaneRef.current?.openReplace()
+      } else if (key === 'f' || event.code === 'KeyF') {
+        // Cmd/Ctrl+F -> open Find
+        event.preventDefault()
+        editorPaneRef.current?.openFind()
+      } else if (key === 'h' || event.code === 'KeyH') {
+        // Windows/Linux Ctrl+H -> open and expand Replace
+        event.preventDefault()
+        editorPaneRef.current?.openReplace()
       } else if (key === 'n') {
         event.preventDefault()
         handleNewDocument()

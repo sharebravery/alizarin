@@ -15,6 +15,8 @@ export type {
   DocumentPort,
   EditorResult,
   EditorReadResult,
+  FindReplacePort,
+  FindReplaceResult,
   GenerationToken,
   OutlineItem,
   OutlinePort,
@@ -30,6 +32,8 @@ export { createSourceEditor, sourceTheme } from './create-source-editor'
 export type { SourceEditorHandle, CreateSourceEditorOptions } from './create-source-editor'
 export { MilkdownOutlinePort, UNTITLED_HEADING } from './outline-port'
 export { CodeMirrorOutlinePort } from './codemirror-outline-port'
+export { ProseMirrorFindReplacePort } from './prosemirror-find-replace-port'
+export { CodeMirrorFindReplacePort } from './codemirror-find-replace-port'
 export { R35_EDITOR_PLUGINS } from './editor-plugins'
 export {
   selectionToolbarTooltip,
