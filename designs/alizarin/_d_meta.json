@@ -1,8 +1,8 @@
 {
   "project": "Alizarin",
-  "status": "r8-uiux-approved-architecture-pending",
+  "status": "r8-uiux-proposed-awaiting-review",
   "designSystems": [],
-  "recommendedDirection": "Quiet Markdown document home: Workspace-first and editor-first, with ordinary files, explicit Pinned external references, and secondary multi-window/external contexts.",
+  "recommendedDirection": "Quiet Markdown document home: Default Workspace is the internal default home, app-internal navigation is single-window-first, and OS-originated document opens preserve current work and open independently.",
   "supportedPlatforms": {
     "v1": ["Windows 11", "macOS 14+"],
     "deferred": ["Linux"]
@@ -13,16 +13,16 @@
       "path": "Alizarin R8 Prototype v6.html",
       "type": "interactive-prototype",
       "version": 6,
-      "status": "approved-current-r8",
-      "note": "Approved R8 Workspace/Pinned/desktop UX reference. Review dock, scene/theme/platform selectors and simulated system chrome are prototype-only."
+      "status": "proposed-awaiting-review",
+      "note": "Proposed R8 Default Workspace/desktop UX review artifact. Review dock, scene/theme/platform selectors and simulated system chrome are prototype-only. No R8 v1 Pinned or Trash/Delete UI."
     },
     {
       "name": "R8 Product / UIUX Design Gate",
       "path": "R8_UIUX_DESIGN.md",
       "type": "product-uiux-design-spec",
-      "version": 1,
-      "status": "approved",
-      "note": "Binding input to R8 architecture/technical design; does not choose implementation APIs or persistence formats."
+      "version": 2,
+      "status": "proposed-awaiting-review",
+      "note": "Product/UIUX proposal under review; does not choose APIs, persistence formats, authority models or technical window architecture."
     },
     {
       "name": "Editor Prototype",
@@ -30,7 +30,7 @@
       "type": "interactive-prototype",
       "version": 6,
       "status": "approved-editor-baseline",
-      "note": "Approved quiet-writing interaction reference; R3.5B production editor is complete. Prototype review controls are not product UI."
+      "note": "Approved quiet-writing interaction reference; prototype review controls are not product UI."
     },
     {
       "name": "Editor Prototype",
@@ -86,9 +86,9 @@
       "name": "Functional Scope",
       "path": "functional-scope.md",
       "type": "product-design-scope",
-      "version": 6,
-      "status": "approved-r8-design",
-      "note": "Design-facing R8 scope. Subordinate to docs/PRD.md until the later binding R8 RFC updates product docs."
+      "version": 7,
+      "status": "proposed-r8-design",
+      "note": "Proposed design-facing R8 scope; Product/UIUX review is still open."
     }
   ],
   "themeRuntime": {
@@ -96,14 +96,13 @@
     "plannedR8": ["Paper", "Dark", "Pompon"]
   },
   "workspaceUx": {
-    "status": "approved-uiux",
-    "defaultContext": "workspace",
-    "sidebar": ["real-workspace-tree", "pinned-external-markdown", "settings-footer"],
-    "externalRecall": {
-      "longTerm": "Pinned",
-      "shortTerm": "File > Open Recent"
-    },
-    "multiWindow": "secondary-capability"
+    "status": "proposed-awaiting-review",
+    "defaultContext": "default-workspace",
+    "sidebar": ["real-workspace-tree", "settings-footer"],
+    "recentFiles": "File > Open Recent",
+    "navigationPrinciple": "app-internal single-window-first; OS-originated opens independent by default",
+    "scenarioNames": ["Workspace Window", "External File Window", "external FolderContext"],
+    "technicalWindowTypesRequired": false
   },
   "lifecycleUx": {
     "status": "approved-existing-baseline",
@@ -119,5 +118,5 @@
       "localization readiness"
     ]
   },
-  "nextDesignGate": "R8 Architecture / Technical Design"
+  "nextDesignGate": "R8 Product/UIUX review; Architecture / Technical Design only after approval"
 }
