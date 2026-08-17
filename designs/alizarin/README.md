@@ -1,44 +1,50 @@
 # Alizarin design assets
 
-Status: **R3.5B editor + R4 Lifecycle UX approved; R4 implementation complete**
+Status: **R8 Product / UI/UX Design Gate approved; architecture / technical design pending**
 
 ## Current authority
 
-Read `docs/DESIGN_HANDOFF.md` first.
+Read `docs/DESIGN_HANDOFF.md` for the existing binding editor/lifecycle UX baseline, then read `R8_UIUX_DESIGN.md` for the approved R8 product and interaction direction.
 
-Current design authority:
+Current design references:
 
-- `docs/DESIGN_HANDOFF.md` — binding UX/review contract, including approved R4 lifecycle UX and current app-chrome visual rules;
-- `Alizarin Prototype v6.html` — approved current editor interaction reference;
+- `docs/DESIGN_HANDOFF.md` — existing binding editor/lifecycle UX and app-chrome rules;
+- `Alizarin Prototype v6.html` — approved quiet-writing/editor interaction reference;
+- `R8_UIUX_DESIGN.md` — approved R8 product / UI/UX design gate;
+- `Alizarin R8 Prototype v6.html` — approved R8 Workspace / Pinned / desktop interaction prototype;
 - `tokens.md` — approved visual tokens / brand / shell geometry;
 - `brand/Alizarin Brand v1.html` — approved brand system;
-- `functional-scope.md` — current design-facing scope, subordinate to `docs/PRD.md`;
-- `Alizarin Prototype v5.html` and `archive/` — superseded historical references.
+- `functional-scope.md` — current design-facing scope, subordinate to `docs/PRD.md` until the later binding R8 RFC updates product docs;
+- earlier prototypes and `archive/` — historical references only.
 
-Prototype v6 is an interaction/design reference, not production DOM architecture. Its review controls are prototype-only.
+Prototype review docks and scene/theme/platform controls are prototype-only and must not appear in production UI.
 
-## Approved direction
+## Approved R8 direction
 
-**Open → caret ready → write.**
+**Open → write → Alizarin quietly keeps your document home available.**
 
-- product name: Alizarin;
-- Pure is the default production theme;
-- simplified pompon chrysanthemum is the product mark;
-- document remains visually dominant;
-- at rest the editor is page + text + caret;
-- titlebar and editor are one continuous visual plane, with no full-width divider/shadow between them;
-- no permanent formatting toolbar, block handle, persistent `+`, current-block marker or baseline slash palette;
-- production editor uses `@milkdown/react` + `@milkdown/kit` and Alizarin-owned UI;
-- Crepe is not the production editor UI.
+The R8 product direction combines low-friction document-home behavior with an open filesystem:
 
-## Theme scope
+- Workspace is the default home for Alizarin-created documents;
+- Workspace files stay ordinary Markdown files;
+- Sidebar remains optional/collapsible so the editor is still visually dominant;
+- external Markdown remains editable at its original path;
+- explicit `Pinned` references remember important external Markdown without copying, moving or symlinking it;
+- automatic Recent external files live under `File → Open Recent`, not the Sidebar;
+- Workspace navigation is single-window-first; multi-window remains a secondary external/side-by-side capability;
+- Settings is a compact dialog with native-menu, overflow and quiet Sidebar-footer entry points;
+- right-click menus provide desktop navigation plus safe Workspace Move to Trash / Recycle Bin behavior;
+- Pure remains the default theme; Paper / Dark / Pompon activate in R8 through the existing token system.
 
-R3.5B implemented/accepted:
+## Quiet-writing contract
 
-- Pure production presentation;
-- shared semantic theme-token architecture.
+At rest:
 
-R8 implements runtime Paper / Dark / Pompon themes. Their absence from R3.5B production code is intentional.
+```text
+page + text + caret
+```
+
+R8 does not add a startup library dashboard, permanent toolbar, permanent status bar, mode chooser, or workspace chooser.
 
 ## Platform design scope
 
@@ -48,21 +54,10 @@ v1 targets:
 - macOS 14+;
 - Linux deferred.
 
-Native OS chrome may differ. Editor behavior and lifecycle interaction must remain product-equivalent.
+Native OS chrome may differ. R8 Prototype v6 includes platform-specific titlebar/sidebar review states; these are interaction references, not production DOM architecture.
 
-## R4 lifecycle design
+## Next design / engineering gate
 
-The Lifecycle UX Gate is approved in `docs/DESIGN_HANDOFF.md §23–24`, and its R4 implementation is complete.
+Next step is **R8 Architecture / Technical Design**.
 
-Frozen behavior includes:
-
-- Dirty Save / Discard / Cancel dialog;
-- Save conflict → Save As… / Keep Editing, no force overwrite;
-- concise read/write error presentation;
-- fail-closed readonly recovery state;
-- minimal titlebar dirty/saving/conflict signals;
-- guarded Close reusing the same dirty guard;
-- explicit lifecycle/native-dialog focus restoration;
-- localization-ready semantic outcome → renderer copy boundary, without adding an i18n dependency in R4.
-
-Future work must preserve this approved lifecycle behavior while moving through the remaining R5/R6+ scope; do not redesign the v6 editor or R4 lifecycle UX incidentally.
+Do not hand the prototype directly to an execution agent. The technical design must first freeze preferences authority, pinned-file identity, Workspace/FolderContext boundaries, OS-open/single-instance behavior, Trash/Recycle Bin safety, command routing, export, platform integration and acceptance testing. After that, write the binding R8 RFC / implementation plan.
