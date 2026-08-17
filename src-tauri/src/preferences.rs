@@ -329,14 +329,80 @@ impl PreferencesState {
         self.inner.read().expect("preferences read lock").clone()
     }
 
-    /// Low-level serialized mutation pipeline with customizable disk persister.
+    /// Low-level serialized mutation pipeline with customizable disk persister and emitter.
     ///
-    /// Sequence:
-    /// 1. Acquire async update lock (serializes concurrent mutations).
+    /// Sequence (strictly under `update_lock`):
+    /// 1. Acquire async update lock (serializes concurrent mutations and event emissions).
     /// 2. Read in-memory state and build candidate.
     /// 3. Execute persister with candidate.
     /// 4. If persister fails, return Err; in-memory state is UNTOUCHED.
     /// 5. If persister succeeds, commit candidate to in-memory state.
+    /// 6. Call emitter with committed candidate BEFORE releasing update_lock.
+    /// 7. Release update_lock.
+    pub async fn update_with_pipeline<F, E>(
+        &self,
+        update: PreferencesUpdate,
+        persister: F,
+        emitter: E,
+    ) -> Result<PreferencesV1, PreferencesError>
+    where
+        F: FnOnce(&PreferencesV1) -> Result<(), PreferencesError>,
+        E: FnOnce(&PreferencesV1),
+    {
+        let _guard = self.update_lock.lock().await;
+
+        let current = self.get();
+        let mut candidate = current;
+        candidate.apply_update(update);
+
+        // 1. Persist to disk BEFORE mutating authoritative in-memory state
+        persister(&candidate)?;
+
+        // 2. Commit candidate to memory only after successful persistence
+        {
+            let mut inner = self.inner.write().expect("preferences write lock");
+            *inner = candidate.clone();
+        }
+
+        // 3. Emit event under the EXACT same update_lock serialization BEFORE releasing lock
+        emitter(&candidate);
+
+        Ok(candidate)
+    }
+
+    /// Low-level serialized workspace folder mutation pipeline with customizable disk persister and emitter.
+    pub async fn set_workspace_folder_with_pipeline<F, E>(
+        &self,
+        folder: Option<PathBuf>,
+        persister: F,
+        emitter: E,
+    ) -> Result<PreferencesV1, PreferencesError>
+    where
+        F: FnOnce(&PreferencesV1) -> Result<(), PreferencesError>,
+        E: FnOnce(&PreferencesV1),
+    {
+        let _guard = self.update_lock.lock().await;
+
+        let mut candidate = self.get();
+        candidate.workspace_folder = folder;
+        candidate.sanitize();
+
+        // 1. Persist to disk BEFORE mutating authoritative in-memory state
+        persister(&candidate)?;
+
+        // 2. Commit candidate to memory only after successful persistence
+        {
+            let mut inner = self.inner.write().expect("preferences write lock");
+            *inner = candidate.clone();
+        }
+
+        // 3. Emit event under the EXACT same update_lock serialization BEFORE releasing lock
+        emitter(&candidate);
+
+        Ok(candidate)
+    }
+
+    /// Helper for testing with custom persister only.
     pub async fn update_with_persister<F>(
         &self,
         update: PreferencesUpdate,
@@ -345,25 +411,10 @@ impl PreferencesState {
     where
         F: FnOnce(&PreferencesV1) -> Result<(), PreferencesError>,
     {
-        let _guard = self.update_lock.lock().await;
-
-        let current = self.get();
-        let mut candidate = current;
-        candidate.apply_update(update);
-
-        // Persist to disk BEFORE mutating authoritative in-memory state
-        persister(&candidate)?;
-
-        // Commit candidate to memory only after successful persistence
-        {
-            let mut inner = self.inner.write().expect("preferences write lock");
-            *inner = candidate.clone();
-        }
-
-        Ok(candidate)
+        self.update_with_pipeline(update, persister, |_| {}).await
     }
 
-    /// Low-level serialized workspace folder mutation pipeline with customizable disk persister.
+    /// Helper for testing with custom persister only.
     pub async fn set_workspace_folder_with_persister<F>(
         &self,
         folder: Option<PathBuf>,
@@ -372,54 +423,40 @@ impl PreferencesState {
     where
         F: FnOnce(&PreferencesV1) -> Result<(), PreferencesError>,
     {
-        let _guard = self.update_lock.lock().await;
-
-        let mut candidate = self.get();
-        candidate.workspace_folder = folder;
-        candidate.sanitize();
-
-        // Persist to disk BEFORE mutating authoritative in-memory state
-        persister(&candidate)?;
-
-        // Commit candidate to memory only after successful persistence
-        {
-            let mut inner = self.inner.write().expect("preferences write lock");
-            *inner = candidate.clone();
-        }
-
-        Ok(candidate)
+        self.set_workspace_folder_with_pipeline(folder, persister, |_| {}).await
     }
 
-    /// Apply an update, persist it asynchronously to disk, and emit `preferences-changed`.
+    /// Apply an update, persist it asynchronously to disk, and emit `preferences-changed`
+    /// under the serialized update lock.
     pub async fn update<R: Runtime>(
         &self,
         app: &AppHandle<R>,
         update: PreferencesUpdate,
     ) -> Result<PreferencesV1, PreferencesError> {
-        let candidate = self
-            .update_with_persister(update, |cand| persist_to_store(app, cand))
-            .await?;
-
-        // Broadcast change event to all open windows ONLY after successful commit
-        let _ = app.emit("preferences-changed", &candidate);
-
-        Ok(candidate)
+        self.update_with_pipeline(
+            update,
+            |cand| persist_to_store(app, cand),
+            |cand| {
+                let _ = app.emit("preferences-changed", cand);
+            },
+        )
+        .await
     }
 
-    /// Helper to update next-launch workspace folder.
+    /// Helper to update next-launch workspace folder. Emits under serialized update lock.
     pub async fn set_workspace_folder<R: Runtime>(
         &self,
         app: &AppHandle<R>,
         folder: Option<PathBuf>,
     ) -> Result<PreferencesV1, PreferencesError> {
-        let candidate = self
-            .set_workspace_folder_with_persister(folder, |cand| persist_to_store(app, cand))
-            .await?;
-
-        // Broadcast change event to all open windows ONLY after successful commit
-        let _ = app.emit("preferences-changed", &candidate);
-
-        Ok(candidate)
+        self.set_workspace_folder_with_pipeline(
+            folder,
+            |cand| persist_to_store(app, cand),
+            |cand| {
+                let _ = app.emit("preferences-changed", cand);
+            },
+        )
+        .await
     }
 }
 
@@ -617,10 +654,11 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_independent_preference_updates_do_not_lose_updates() {
+    fn concurrent_independent_preference_updates_and_events_are_strictly_ordered() {
         tauri::async_runtime::block_on(async {
             let state = Arc::new(PreferencesState::new(PreferencesV1::default()));
             let store = Arc::new(Mutex::new(PreferencesV1::default()));
+            let last_emitted = Arc::new(Mutex::new(PreferencesV1::default()));
 
             let task_count = 10;
             let mut handles = Vec::new();
@@ -628,10 +666,11 @@ mod tests {
             for i in 0..task_count {
                 let state_clone = Arc::clone(&state);
                 let store_clone = Arc::clone(&store);
+                let emitted_clone = Arc::clone(&last_emitted);
                 handles.push(tauri::async_runtime::spawn(async move {
                     if i % 2 == 0 {
                         state_clone
-                            .update_with_persister(
+                            .update_with_pipeline(
                                 PreferencesUpdate {
                                     editor_text_size: Some(14 + (i as u32 % 8)),
                                     ..Default::default()
@@ -640,12 +679,15 @@ mod tests {
                                     *store_clone.lock().unwrap() = cand.clone();
                                     Ok(())
                                 },
+                                |cand| {
+                                    *emitted_clone.lock().unwrap() = cand.clone();
+                                },
                             )
                             .await
                             .unwrap();
                     } else {
                         state_clone
-                            .update_with_persister(
+                            .update_with_pipeline(
                                 PreferencesUpdate {
                                     show_word_count: Some(true),
                                     ..Default::default()
@@ -653,6 +695,9 @@ mod tests {
                                 |cand| {
                                     *store_clone.lock().unwrap() = cand.clone();
                                     Ok(())
+                                },
+                                |cand| {
+                                    *emitted_clone.lock().unwrap() = cand.clone();
                                 },
                             )
                             .await
@@ -667,7 +712,14 @@ mod tests {
 
             let final_memory = state.get();
             let final_store = store.lock().unwrap().clone();
+            let final_emitted = last_emitted.lock().unwrap().clone();
+
+            // All three projections MUST strictly match under serialized execution:
+            // 1. in-memory authority
+            // 2. durable store persistence
+            // 3. latest emitted live-sync event
             assert_eq!(final_memory, final_store);
+            assert_eq!(final_memory, final_emitted);
             assert_eq!(final_memory.show_word_count, true);
         });
     }
