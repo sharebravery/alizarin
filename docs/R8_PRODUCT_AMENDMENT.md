@@ -42,6 +42,24 @@ There is no generic blank `New Window` command or secondary Untitled-window flow
 
 A window is not later converted between “Workspace” and “external” types. Save As, rename, move or later navigation can change the active document path without creating a window-role state transition.
 
+## Workspace as Home
+
+Default Workspace is the stable Home of the application. Every editor window can navigate back to it with one semantic `Go to Workspace` action.
+
+`Go to Workspace` is a pure window-navigation command:
+
+- if `main` exists, restore it if needed, bring it to the front and focus it;
+- if `main` does not exist, recreate `main` with the current process effective Default Workspace `FolderContext`, then focus it;
+- the invoking window remains completely unchanged;
+- the invoking window's `FolderContext`, active `FileSession`, dirty state and ownership are never modified;
+- an `editor-*` window is never converted into `main`.
+
+The product model is therefore: **Workspace is a stable place; `main` is its single window anchor; other windows can always return Home without changing their own directory context.**
+
+A restrained Home/Workspace action may be exposed from secondary-window titlebar/menu/shortcut surfaces. All entry points route to the same semantic command.
+
+For a file that belongs to the Default Workspace but is intentionally open in a secondary window, an optional `Show in Workspace` action may focus `main` and reveal/highlight that file in the Workspace Files tree without opening it there or transferring ownership.
+
 ## Open routing
 
 Ownership always wins: if the canonical target is already open in any window, Alizarin focuses that owner.
