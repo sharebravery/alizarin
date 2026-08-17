@@ -25,11 +25,11 @@ Status: **R7 complete; R8 Product / UIUX baseline PROPOSED — awaiting review; 
 - ○ R8 Architecture / Technical Design — after Product/UIUX approval
 - ○ R8 binding RFC / implementation slices — after Architecture approval
 
-R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 historically passed the Windows + macOS platform gate. R4 is complete. R5A/R5B characterized the real production Markdown/file round-trip and resolved the two LOSSY items recorded by R5A. R5C completed the external-change conflict hardening checkpoint.
+R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 historically passed the Windows + macOS platform gate. R4 is complete. R5A/R5B characterized the real production Markdown/file round-trip and resolved the two LOSSY items recorded by R5A. R5C completed the external-change conflict hardening checkpoint with no production save/lifecycle algorithm change required.
 
-Owner decision — 2026-08-16: the remaining R5 Windows 11/WebView2 Phase / Integration Gate is explicitly deferred and does not block later implementation. This is a scheduling/risk decision, **not** evidence that the gate passed. The Windows/WebView2 obligation remains binding before v1 release.
+Owner decision — 2026-08-16: the remaining R5 Windows 11/WebView2 Phase / Integration Gate is explicitly deferred and no longer blocks R6 implementation. This is a scheduling/risk decision, **not** evidence that the gate passed. The Windows/WebView2 obligation remains binding before v1 release and may be pulled forward earlier if R6/R7 exposes platform-sensitive behavior.
 
-R6/R6.5/R7 are complete. Draft PR #54 is the current R8 Product / UIUX review gate. Do not begin R8 implementation or make Architecture decisions from this plan until that Product/UIUX gate is explicitly approved.
+The UI Foundation checkpoint and R5 fidelity/conflict work are complete. R6/R6.5/R7 are now complete. Draft PR #54 is the current R8 Product / UIUX review gate. Do not reopen completed UI Foundation, product design, lifecycle architecture, editor architecture, or R5A/R5B/R5C work unless a new regression is reproduced. Do not begin R8 implementation or make Architecture decisions from this plan until that Product/UIUX gate is explicitly approved.
 
 ## 2. Execution contract
 
@@ -43,7 +43,7 @@ Before implementation read, in order:
 6. `DESIGN_HANDOFF.md`
 7. this file
 8. `E2E_TESTING.md` when desktop interaction/testing is in scope
-9. the binding phase specification for the current implementation phase.
+9. the binding phase specification for the current phase (`R6_FOLDER_SIDEBAR.md` for R6); completed phase specifications remain historical binding references.
 
 Rules:
 
@@ -215,11 +215,11 @@ Completed scope:
 
 ### Deferred platform acceptance
 
-The remaining Windows 11/WebView2 R5 compatibility acceptance was explicitly deferred by the owner on 2026-08-16. It is **not marked PASS** and remains part of the v1 release/platform verification obligation.
+The remaining Windows 11/WebView2 R5 compatibility acceptance was explicitly deferred by the owner on 2026-08-16 to avoid blocking R6 implementation. It is **not marked PASS** and remains part of the v1 release/platform verification obligation.
 
 ## 8. R6 / R6.5 — Folder/sidebar + quiet persistence ✅
 
-Historical binding specifications remain authoritative for completed implementation, including `docs/R6_FOLDER_SIDEBAR.md` and the R6.5 quiet-persistence/recovery plans.
+Binding implementation specification: `docs/R6_FOLDER_SIDEBAR.md`. Historical binding specifications remain authoritative for completed implementation, including that R6 plan and the R6.5 quiet-persistence/recovery plans.
 
 Completed product baseline includes:
 
