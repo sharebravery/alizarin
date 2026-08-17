@@ -1,6 +1,6 @@
 # Alizarin — Design Handoff
 
-Status: **Prototype v6 / R3.5B editor design approved; R4 lifecycle UX gate approved. R8 Product / UIUX baseline PROPOSED — awaiting review.**
+Status: **Prototype v6 / R3.5B editor design approved; R4 lifecycle UX gate approved. R8 APPROVED — Product & UIUX Design Gate PASS.**
 
 ## 1. Product feeling
 
@@ -12,7 +12,7 @@ The user should not need to understand blocks, workspaces, editor modes, tool pa
 
 Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace.
 
-R8 proposes `Default Workspace` as a real internal product concept without requiring a user-facing Workspace mode; this is additive to the approved product feeling above.
+R8 establishes `Default Workspace` as a real internal product concept without requiring a user-facing Workspace mode; this is additive to the approved product feeling above.
 
 ## 2. Binding design sources
 
@@ -24,7 +24,7 @@ Use these sources in this order:
 4. `designs/alizarin/brand/Alizarin Brand v1.html` — brand system;
 5. `designs/alizarin/_d_meta.json` — design status.
 
-R8 review sources are currently **PROPOSED, not approved**:
+R8 Product / UIUX sources are **APPROVED — Product & UIUX Design Gate PASS**:
 
 - `designs/alizarin/R8_UIUX_DESIGN.md`;
 - `designs/alizarin/Alizarin R8 Prototype v6.html`.
@@ -68,7 +68,7 @@ Reference values:
 
 These are responsive references, not fixed layout requirements.
 
-R8 proposes an Editor text-size preference with default `16px`, range `13–24px`, step `1px`; it changes WYSIWYG/Source content and derived heading scale only, not application chrome.
+R8 uses an Editor text-size preference with default `16px`, range `13–24px`, step `1px`; it changes WYSIWYG/Source content and derived heading scale only, not application chrome.
 
 ## 6. Default window state
 
@@ -215,7 +215,7 @@ Add only with later usability evidence and design approval.
 - active file uses restrained emphasis/accent;
 - hover remains neutral.
 
-R8 proposed Default Workspace presentation:
+R8 approved Default Workspace presentation:
 
 - `Files` browses the real Default Workspace file tree in the default context;
 - do not add a permanent `Workspace` heading above the tree;
@@ -474,11 +474,11 @@ Rules:
 
 Actual locale resources/language settings belong to R8 or a later explicitly scoped localization phase. Do not add an i18n dependency in R4 merely for future-proofing.
 
-The current R8 v1 Product/UIUX proposal does not include a language selector or full localization UI.
+The approved R8 v1 Product/UIUX baseline does not include a language selector or full localization UI.
 
-## 25. R8 Product / UIUX proposal — awaiting review
+## 25. R8 Product & UIUX Design Gate — PASS / APPROVED
 
-This section aligns the existing design handoff with Draft PR #54. It is **PROPOSED**, not approved, and does not choose Architecture.
+This section aligns the existing design handoff with Draft PR #54. It is **APPROVED — Product & UIUX Design Gate PASS** and does not choose Architecture.
 
 ### 25.1 Default Workspace and context language
 
@@ -636,4 +636,4 @@ The R8 prototype must retain review scenes for Quiet Workspace, Workspace Sideba
 
 ### 25.9 Gate status
 
-R8 Product / UIUX remains **PROPOSED — awaiting review**. Architecture / Technical Design starts only after explicit Product/UIUX approval.
+R8 is **APPROVED — Product & UIUX Design Gate PASS**. Architecture / Technical Design is the next gate.
