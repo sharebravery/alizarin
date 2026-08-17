@@ -4,17 +4,19 @@ Status: **Prototype v6 / R3.5B editor design approved; R4 lifecycle UX gate appr
 
 ## 1. Product feeling
 
-Alizarin is a quiet Markdown writing tool with a low-friction default document home.
+Alizarin is a quiet Markdown writing tool.
 
 > open → caret ready → write.
 
-The user should not need to understand blocks, Workspace modes, editor modes, tool palettes, databases or configuration before writing.
+The user should not need to understand blocks, workspaces, editor modes, tool palettes, databases or configuration before writing.
 
-`Default Workspace` is a real internal product concept, but the UI does not require the user to choose or switch a Workspace mode. Alizarin remains editor-first and Markdown files remain ordinary user-owned files.
+Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace.
+
+R8 proposes `Default Workspace` as a real internal product concept without requiring a user-facing Workspace mode; this is additive to the approved product feeling above.
 
 ## 2. Binding design sources
 
-For the existing approved editor/lifecycle baseline, use these sources in this order:
+Use these sources in this order:
 
 1. `designs/alizarin/Alizarin Prototype v6.html` — approved/current editor interaction reference;
 2. `designs/alizarin/tokens.md` — visual tokens, themes, shell geometry;
@@ -220,6 +222,9 @@ R8 proposed Default Workspace presentation:
 - do not add Pinned/Favorites or Recent sections;
 - middle navigation scrolls independently;
 - Settings remains a low-contrast persistent Sidebar footer entry;
+- expanded Sidebar divider is draggable; default / preferred width `232px`, normal min `200px`, max `360px`;
+- responsive shell may temporarily clamp rendered width without overwriting remembered preferred width;
+- clean first launch remains collapsed;
 - macOS traffic lights share compact top chrome with the Sidebar brand;
 - Windows must not reserve a macOS-style blank traffic-light spacer.
 
@@ -247,7 +252,7 @@ There is no permanent status bar.
 
 At rest the titlebar shows only the restrained document identity. Lifecycle state may temporarily add a small adjacent signal:
 
-- clean/idle → no extra lifecycle status;
+- clean/idle → no extra status;
 - dirty → one unobtrusive dot after/beside the document title;
 - saving → localized transient `Saving…` text; do not animate the document surface;
 - conflict/error → one compact warning indicator beside the title while the actionable condition remains relevant;
@@ -467,7 +472,9 @@ Rules:
 - English literals are acceptable in that single boundary until internationalization lands;
 - exact supported language list is not an R4 decision.
 
-Actual locale resources/language settings belong to a later explicitly scoped localization phase. R8 v1 Product/UIUX explicitly does not add a language selector or full localization UI.
+Actual locale resources/language settings belong to R8 or a later explicitly scoped localization phase. Do not add an i18n dependency in R4 merely for future-proofing.
+
+The current R8 v1 Product/UIUX proposal does not include a language selector or full localization UI.
 
 ## 25. R8 Product / UIUX proposal — awaiting review
 
@@ -511,6 +518,10 @@ This section aligns the existing design handoff with Draft PR #54. It is **PROPO
 - no Untitled entries;
 - no folders;
 - `Clear Recent` at submenu bottom;
+- selecting a Recent file uses the same current-window Open lifecycle as `Open File…` and keeps FolderContext unchanged;
+- already-owned target → focus owner;
+- Open failure leaves current document / FolderContext unchanged and uses the existing Open-failure UX;
+- no separate Recent lifecycle;
 - no Sidebar Recent or recent folders.
 
 ### 25.4 Settings
@@ -529,9 +540,11 @@ Contents:
 - Show word count — off by default;
 - Remember sidebar state — on by default.
 
-Remember sidebar state stores only visible/collapsed, Sidebar width, and Files/Outline active tab. It does not store tree expansion, scroll position, selected row, external FolderContext, or external-folder history.
+Theme, Editor text size, Show word count, and Remember sidebar state are application-wide preferences and persist across application restart. Theme, Editor text size, and Show word count live-sync to all currently open windows.
 
-Settings live-apply. No Apply / Save / Reset.
+Sidebar current state remains per-window: visible/collapsed, preferred width, and Files/Outline active tab. With Remember sidebar state ON, the latest recorded values seed future New Window windows and the next launch without forcing already-open windows to change. With it OFF, the current window is not reset; future windows / launches use `collapsed / 232px / Files`. Tree expansion, scroll position, selected row, external FolderContext, and external-folder history are not remembered.
+
+Settings live-apply. No Apply / Save / Reset. These are user-behavior rules only; technical preference authority/storage/synchronization remains Architecture scope.
 
 ### 25.5 Export / Print
 
