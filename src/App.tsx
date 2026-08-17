@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { DocumentPort, OutlinePort } from '@/editor'
+import { EditorDocumentHost, type DocumentPort, type OutlinePort } from '@/editor'
 import { useUiStore } from '@/stores/ui-store'
 import { Titlebar } from '@/components/Titlebar'
 import { Sidebar } from '@/components/Sidebar'
@@ -77,9 +77,14 @@ function recoverableSurfaceFromOutcome(
 function App() {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
   const setSidebarOpen = useUiStore((s) => s.setSidebarOpen)
+  const editorHostRef = useRef<EditorDocumentHost | null>(null)
+  if (editorHostRef.current === null) {
+    editorHostRef.current = new EditorDocumentHost()
+  }
   const controllerRef = useRef<DocumentLifecycleController | null>(null)
   if (controllerRef.current === null) {
     controllerRef.current = new DocumentLifecycleController()
+    controllerRef.current.bindDocumentPort(editorHostRef.current)
   }
   // R6.5A: narrow typed seam to the existing FilesSidebar open-folder flow.
   // The titlebar document menu only triggers the seam; the native picker and
@@ -370,8 +375,14 @@ function App() {
     handleNewWindow,
   ])
 
+  useEffect(() => {
+    return () => {
+      editorHostRef.current?.destroy()
+    }
+  }, [])
+
   const bindDocumentPort = useCallback((port: DocumentPort) => {
-    controllerRef.current?.bindDocumentPort(port)
+    editorHostRef.current?.setActiveDelegate(port)
   }, [])
 
   const bindOutlinePort = useCallback((port: OutlinePort) => {

@@ -1,0 +1,132 @@
+/**
+ * Source Mode CodeMirror 6 construction and configuration factory.
+ *
+ * R7_SOURCE_MODE_FIND_REPLACE.md §5, §6.
+ *
+ * Factory function to mount CodeMirror 6 on a container HTMLElement.
+ * Configures:
+ * - Markdown language parsing (@codemirror/lang-markdown)
+ * - Syntax highlighting with default highlight style
+ * - History and history keymaps (@codemirror/commands)
+ * - Line wrapping
+ * - Monospace source theme matching Alizarin semantic tokens
+ * - Editable compartment
+ * - Synchronous user edit and composition end observers
+ */
+
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { markdown } from '@codemirror/lang-markdown'
+import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import type { Extension } from '@codemirror/state'
+import { EditorState } from '@codemirror/state'
+import { EditorView, keymap } from '@codemirror/view'
+import { CodeMirrorDocumentPort, type ExtensionsFactory } from './codemirror-document-port'
+
+export interface SourceEditorHandle {
+  /** The CodeMirror EditorView instance. */
+  readonly view: EditorView
+  /** The DocumentPort adapter for this editor instance. */
+  readonly port: CodeMirrorDocumentPort
+  /** Destroy the editor and port. */
+  destroy(): void
+}
+
+export interface CreateSourceEditorOptions {
+  /** Initial document content. Defaults to an empty document. */
+  defaultValue?: string
+  /** Initial editability. Defaults to true. */
+  editable?: boolean
+  /**
+   * Called once when the editor is created with the CodeMirrorDocumentPort.
+   */
+  onReady?: (port: CodeMirrorDocumentPort) => void
+}
+
+/**
+ * Restrained monospace source theme matching Alizarin semantic CSS tokens
+ * (styles/theme.css).
+ */
+export const sourceTheme = EditorView.theme({
+  '&': {
+    height: '100%',
+    backgroundColor: 'var(--paper, #ffffff)',
+    color: 'var(--ink-2, #323235)',
+    fontFamily: 'var(--mono-font, ui-monospace, monospace)',
+    fontSize: '14px',
+    lineHeight: '1.7',
+  },
+  '.cm-scroller': {
+    fontFamily: 'inherit',
+    lineHeight: 'inherit',
+  },
+  '.cm-content': {
+    fontFamily: 'inherit',
+    caretColor: 'var(--accent, #e32636)',
+    padding: '16px 0',
+  },
+  '.cm-cursor, .cm-dropCursor': {
+    borderLeftColor: 'var(--accent, #e32636)',
+    borderLeftWidth: '2px',
+  },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
+    backgroundColor: 'var(--selection, rgba(227, 38, 54, 0.105)) !important',
+  },
+  '&.cm-focused': {
+    outline: 'none',
+  },
+  '.cm-line': {
+    padding: '0',
+  },
+})
+
+/**
+ * Build a CodeMirror 6 Source editor on the given root HTMLElement.
+ */
+export function createSourceEditor(
+  root: HTMLElement,
+  options: CreateSourceEditorOptions = {},
+): SourceEditorHandle {
+  const port = new CodeMirrorDocumentPort()
+  const initialEditable = options.editable ?? true
+
+  const extensionsFactory: ExtensionsFactory = (editable: boolean): Extension[] => [
+    markdown(),
+    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    history(),
+    keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+    EditorView.lineWrapping,
+    sourceTheme,
+    port.getEditableCompartment().of([
+      EditorView.editable.of(editable),
+      EditorState.readOnly.of(!editable),
+    ]),
+    port.userEditExtension(),
+    port.compositionExtension(),
+  ]
+
+  const state = EditorState.create({
+    doc: options.defaultValue ?? '',
+    extensions: extensionsFactory(initialEditable),
+  })
+
+  const view = new EditorView({
+    state,
+    parent: root,
+  })
+
+  port.attach(view, extensionsFactory)
+
+  if (!initialEditable) {
+    port.setEditable(false)
+  }
+
+  options.onReady?.(port)
+
+  return {
+    view,
+    port,
+    destroy() {
+      port.destroy()
+    },
+  }
+}

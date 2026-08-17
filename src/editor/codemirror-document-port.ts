@@ -1,0 +1,231 @@
+/**
+ * Source Mode DocumentPort adapter over CodeMirror 6.
+ *
+ * DOCUMENT_LIFECYCLE.md §2, ARCHITECTURE.md §6/§7, R7_SOURCE_MODE_FIND_REPLACE.md §5.
+ *
+ * CodeMirror 6 stays behind this class. Lifecycle/file/controller code depends
+ * only on the {@link DocumentPort} interface.
+ *
+ * Semantic invariants (RFC §5, §10):
+ * - `getMarkdown()`: reads live CodeMirror doc as string. Fails explicitly if
+ *   destroyed or unattached (`{ ok: false, message: 'editor unavailable' }`).
+ * - `replaceMarkdown(markdown)`: programmatic replacement. Suppresses
+ *   `onUserEdit()` with try/finally. Resets history so undo cannot cross
+ *   document identities.
+ * - `setEditable(editable)`: controls editability using a Compartment with
+ *   `EditorView.editable.of(editable)`. `setEditable(false)` really blocks input.
+ * - `focus()`: calls `view.focus()`.
+ * - `isComposing()`: returns `view.composing` (or false if unavailable).
+ * - `onCompositionEnd(listener)`: notifies when IME composition finishes.
+ * - `getMode()`: returns `'source'`.
+ * - `onUserEdit(listener)`: synchronous notification on real `docChanged` updates
+ *   (except during construction or programmatic `replaceMarkdown()`).
+ * - `destroy()`: drops subscribers, cleans up view, subsequent operations fail
+ *   explicitly.
+ */
+
+import type { Extension } from '@codemirror/state'
+import { Compartment, EditorState } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
+import type { DocumentPort, EditorReadResult, EditorResult, Unsubscribe } from './types'
+
+export type ExtensionsFactory = (editable: boolean) => Extension[]
+
+export class CodeMirrorDocumentPort implements DocumentPort {
+  private view: EditorView | null = null
+  private readonly editableCompartment = new Compartment()
+  private extensionsFactory: ExtensionsFactory | null = null
+
+  private readonly listeners = new Set<() => void>()
+  private readonly compositionEndListeners = new Set<() => void>()
+
+  /** True only while a programmatic `replaceMarkdown()` dispatch is in flight. */
+  private suppressing = false
+  /** Current editability, kept in sync with `setEditable()`. */
+  private editable = true
+  private destroyed = false
+
+  /** Live editability. */
+  isEditable(): boolean {
+    return this.editable
+  }
+
+  /**
+   * Bind the adapter to its CodeMirror EditorView and state factory.
+   * Called once during editor creation.
+   */
+  attach(view: EditorView, extensionsFactory: ExtensionsFactory): void {
+    this.view = view
+    this.extensionsFactory = extensionsFactory
+  }
+
+  /** The compartment used to toggle editable/readOnly dynamically. */
+  getEditableCompartment(): Compartment {
+    return this.editableCompartment
+  }
+
+  /**
+   * Extension that listens for document changes and dispatches `onUserEdit()`
+   * synchronously, while respecting suppression.
+   */
+  userEditExtension(): Extension {
+    return EditorView.updateListener.of((update) => {
+      if (this.destroyed) return
+      if (this.suppressing) return
+      if (!update.docChanged) return
+      this.fireUserEdit()
+    })
+  }
+
+  /**
+   * Extension that intercepts `compositionend` events to notify composition
+   * end listeners (for autosave recovery, RFC §14).
+   */
+  compositionExtension(): Extension {
+    return EditorView.domEventHandlers({
+      compositionend: () => {
+        if (this.destroyed) return false
+        this.fireCompositionEnd()
+        return false
+      },
+    })
+  }
+
+  private fireUserEdit(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener()
+      } catch {
+        /* a subscriber fault must not halt other subscribers */
+      }
+    }
+  }
+
+  private fireCompositionEnd(): void {
+    for (const listener of this.compositionEndListeners) {
+      try {
+        listener()
+      } catch {
+        /* a subscriber fault must not halt other subscribers */
+      }
+    }
+  }
+
+  getMarkdown(): EditorReadResult {
+    if (!this.view || this.destroyed) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    try {
+      return { ok: true, markdown: this.view.state.doc.toString() }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  replaceMarkdown(markdown: string): EditorResult {
+    if (!this.view || this.destroyed || !this.extensionsFactory) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    this.suppressing = true
+    try {
+      // Re-create the EditorState with a fresh history instance so undo
+      // history cannot revert into a pre-replacement document (RFC §5, §10).
+      const newState = EditorState.create({
+        doc: markdown,
+        extensions: this.extensionsFactory(this.editable),
+      })
+      this.view.setState(newState)
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    } finally {
+      this.suppressing = false
+    }
+  }
+
+  setEditable(editable: boolean): EditorResult {
+    if (this.destroyed) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    this.editable = editable
+    if (!this.view) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    try {
+      this.view.dispatch({
+        effects: this.editableCompartment.reconfigure([
+          EditorView.editable.of(editable),
+          EditorState.readOnly.of(!editable),
+        ]),
+      })
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  focus(): EditorResult {
+    if (!this.view || this.destroyed) {
+      return { ok: false, message: 'editor unavailable' }
+    }
+    try {
+      this.view.focus()
+      return { ok: true }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  isComposing(): boolean {
+    if (!this.view || this.destroyed) {
+      return false
+    }
+    try {
+      return Boolean(this.view.composing)
+    } catch {
+      return false
+    }
+  }
+
+  getMode(): 'wysiwyg' | 'source' {
+    return 'source'
+  }
+
+  onUserEdit(listener: () => void): Unsubscribe {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  onCompositionEnd(listener: () => void): Unsubscribe {
+    this.compositionEndListeners.add(listener)
+    return () => {
+      this.compositionEndListeners.delete(listener)
+    }
+  }
+
+  destroy(): void {
+    if (this.destroyed) return
+    this.destroyed = true
+    this.listeners.clear()
+    this.compositionEndListeners.clear()
+    if (this.view) {
+      this.view.destroy()
+      this.view = null
+    }
+    this.extensionsFactory = null
+  }
+}
