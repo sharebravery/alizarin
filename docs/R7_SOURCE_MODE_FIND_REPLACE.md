@@ -1,8 +1,8 @@
 # Alizarin — R7 Source Mode + Find/Replace RFC
 
-Status: **PROPOSED — design/architecture review only; do not implement until approved**
+Status: **APPROVED — binding implementation contract**
 
-This document proposes the R7 product and architecture contract before production code changes. It is intentionally reviewable by multiple reviewers. After discussion, accepted decisions become binding for implementation agents.
+This document freezes the R7 product and architecture decisions after design review. Implementation agents must follow it as written. New product, architecture, scope, dependency, or technical-route decisions return to design review rather than being decided during implementation.
 
 ## 1. Goal
 
@@ -23,10 +23,12 @@ R7 does not add:
 - a second Markdown store in React, Zustand, Rust, or a background service;
 - source-file watchers or new filesystem APIs;
 - preservation of undo history across mode switches;
+- a React CodeMirror wrapper;
+- a separate headless Markdown transform pipeline;
 - R8 settings/themes/export/OS integration;
 - broad refactors of lifecycle/file-safety code.
 
-## 3. Binding authorities that R7 must preserve
+## 3. Binding authorities
 
 The existing authority model remains unchanged:
 
@@ -36,17 +38,15 @@ The existing authority model remains unchanged:
 
 R7 must not create a fourth source of truth.
 
-The lifecycle layer continues to depend only on `DocumentPort`. It must not import CodeMirror, Milkdown, ProseMirror, or Source Mode concepts.
+The lifecycle layer continues to depend only on `DocumentPort`. It must not import CodeMirror, Milkdown, ProseMirror, Source Mode, or mode-switch state.
 
-## 4. Proposed editor architecture
+## 4. Stable editor host
 
-### 4.1 Stable window-level editor port
+### 4.1 `EditorDocumentHost`
 
-Introduce one editor-layer object per window, provisionally named `EditorDocumentHost`.
+Introduce one editor-layer `EditorDocumentHost` per window.
 
-`EditorDocumentHost` implements the existing `DocumentPort` contract and is the **stable port bound to `DocumentLifecycleController`**.
-
-It delegates to exactly one active engine adapter:
+`EditorDocumentHost` implements the existing `DocumentPort` contract and is the **stable port bound once to `DocumentLifecycleController`**.
 
 ```text
 DocumentLifecycleController
@@ -60,159 +60,227 @@ active engine only
 
 Rules:
 
-- the controller binds once to the stable host;
-- mode switches do not rebind lifecycle state or create a second lifecycle controller;
-- the host forwards `getMarkdown`, `replaceMarkdown`, `setEditable`, `focus`, `isComposing`, `onUserEdit`, `onCompositionEnd`, and `getMode` to the active engine;
-- the host may hold one **transient handoff snapshot** while changing engines, but it must not retain a persistent Markdown mirror;
-- only one engine is active and writable at a time;
-- an inactive engine may exist briefly during handoff only while readonly and must be destroyed after a successful swap.
+- lifecycle binds once to the host;
+- mode switches never rebind lifecycle state;
+- the host delegates `getMarkdown`, `replaceMarkdown`, `setEditable`, `focus`, `isComposing`, `getMode`, and other editor operations to exactly one active engine;
+- only one engine is authoritative and writable at a time;
+- a second engine may exist only as a transient readonly handoff candidate;
+- the host may hold one transient handoff snapshot but never a persistent Markdown mirror;
+- the host is a representation coordinator, not a document store, lifecycle authority, event bus, or new service.
 
-This is an editor-layer representation coordinator, not a document authority, store, service, or event bus.
+### 4.2 Listener forwarding
 
-### 4.2 CodeMirror adapter
+The controller subscribes to the **host**, not directly to whichever engine is active.
+
+Binding behavior:
+
+- the host owns stable external subscriber sets for `onUserEdit` and `onCompositionEnd`;
+- the host owns its internal subscriptions to the active engine;
+- an engine swap rewires only those internal subscriptions;
+- external lifecycle subscribers never unsubscribe/rebind during a mode switch;
+- no event may be emitted because of representation initialization or programmatic handoff;
+- no stale engine may invoke host subscribers after it has been detached/destroyed.
+
+## 5. CodeMirror Source adapter
 
 Add `CodeMirrorDocumentPort` behind the same `DocumentPort` contract.
 
 Required semantics:
 
 - `getMarkdown()` reads the live CodeMirror document;
-- real `docChanged` updates emit `onUserEdit()` synchronously;
-- programmatic `replaceMarkdown()` is suppressed from user-edit reporting;
-- `replaceMarkdown()` resets Source Mode undo history so an identity replacement cannot undo into the previous document;
-- `setEditable(false)` must actually block editing;
-- `focus()` uses CodeMirror's public view API;
-- `isComposing()` reports the real composition state available from the public editor/view API;
-- `compositionend` is forwarded through the same `DocumentPort` seam used by autosave;
-- destroy is deterministic and makes later port operations fail explicitly.
+- real `docChanged` changes emit `onUserEdit()` synchronously;
+- initial document construction must **not** emit `onUserEdit()`;
+- programmatic `replaceMarkdown()` must not emit `onUserEdit()`;
+- `replaceMarkdown()` resets Source Mode undo history so New/Open/Restore cannot undo into a previous document;
+- `setEditable(false)` actually blocks editing;
+- `focus()` uses CodeMirror public APIs;
+- `isComposing()` reports real composition state from public APIs;
+- composition end is forwarded through the existing `DocumentPort` seam used by autosave;
+- destroy is deterministic and later operations fail explicitly rather than becoming empty Markdown.
 
 No React/Zustand Markdown mirror is allowed.
 
-### 4.3 Proposed CodeMirror dependencies
+### 5.1 Dependencies
 
-Use CodeMirror 6 first-party packages only and import only packages used directly by Alizarin.
+Use direct CodeMirror 6 first-party packages only.
 
-Proposed minimum:
+Approved minimum direction:
 
-- `codemirror` — minimal/basic editor setup and public editor view setup;
-- `@codemirror/lang-markdown` — Markdown language support;
-- `@codemirror/search` — Source Mode search state/commands used behind Alizarin's own UI.
+- `codemirror` for editor setup/public APIs;
+- `@codemirror/lang-markdown` for Markdown language support;
+- `@codemirror/search` for Source search commands/state behind Alizarin UI.
 
-Add `@codemirror/state`, `@codemirror/view`, or other first-party packages only if production code directly imports APIs from them.
+Add `@codemirror/state`, `@codemirror/view`, or other first-party packages only when production code directly imports them.
 
-Do not add a React CodeMirror wrapper unless review proves it necessary. Prefer a small Alizarin-owned adapter around CodeMirror's public API.
+Do not add a React CodeMirror wrapper.
 
-## 5. Mode-switch handoff
+## 6. Mode-switch product behavior
 
-### 5.1 User behavior
-
-- WYSIWYG remains the default.
+- WYSIWYG is the default.
 - Source Mode is toggled from the existing Document menu.
-- Proposed shortcut: `Cmd+/` on macOS and `Ctrl+/` on Windows.
-- The menu item reflects the current mode; no permanent mode toolbar or split-view control is added.
-- Source Mode uses the same editor canvas and Alizarin spacing, with a restrained monospace source presentation.
-- WYSIWYG-only contextual UI (selection toolbar, table controls, etc.) is hidden in Source Mode.
+- Shortcut: `Cmd+/` on macOS and `Ctrl+/` on Windows.
+- The menu reflects the current mode.
+- No permanent mode toolbar and no split view.
+- Source Mode uses the same editor canvas with restrained monospace presentation.
+- WYSIWYG-only contextual UI is hidden in Source Mode.
+- A mode switch is explicit and non-destructive; no toast is shown merely because undo history resets.
 
-### 5.2 Handoff algorithm
+## 7. Mode-switch synchronization
 
-Proposed switch algorithm:
+### 7.1 No lifecycle ↔ host cross-query
 
-1. Reject the command while lifecycle is in `recovery-error`, a blocking lifecycle dialog is active, or another mode switch is already active.
-2. If IME composition is active, defer the switch until the active editor reports `compositionend`; do not force DOM blur or synthesize composition events.
-3. Make the current engine readonly.
-4. Read the exact current logical Markdown from the active engine.
-5. Create the destination engine with that Markdown while the source engine remains readonly and authoritative.
-6. For Source → WYSIWYG, run the safety check in §6 before committing the swap.
-7. Once the destination is ready, atomically change the host's active delegate and visible surface.
-8. Restore the host's requested editability and focus to the destination.
-9. Destroy the previous engine and discard the transient handoff snapshot.
+Do **not** add:
 
-A representation-only mode switch must **not** increment `editRevision`, mark a clean document dirty, save a file, checkpoint recovery, or change `FileSession`/path ownership.
+- `EditorDocumentHost` reads of `identityActive` / `canSwitchMode()`;
+- `DocumentLifecycleController` reads of `host.switching`;
+- a second mode queue or mode lock in lifecycle.
 
-Dirty state that already exists before the switch remains dirty.
+The dependency remains one-way: lifecycle only speaks `DocumentPort`.
 
-### 5.3 Concurrency rule
+### 7.2 External editability is the preemption boundary
 
-The mode switch is an editor-layer transition, not a file-identity transition.
+`EditorDocumentHost` tracks `externalEditable`, the editability requested through the public `DocumentPort.setEditable()` contract.
 
-During handoff:
+Rules:
 
-- the stable host remains a valid `DocumentPort` for an already-running save/autosave;
-- New/Open/Folder Open/Recovery Restore/Save As UI entries are temporarily disabled until the handoff commits or rolls back;
-- Close may destroy the window normally; teardown cancels the handoff;
-- no second save lane, identity lane, or mode queue is added outside the editor host.
+- a handoff may begin only when `externalEditable === true`;
+- making the old delegate readonly for handoff is an **internal delegate action** and does not mutate `externalEditable`;
+- lifecycle identity operations already call `host.setEditable(false)` before their write-lane drain/read/core work;
+- if external `setEditable(false)` arrives before the atomic handoff commit, it **preempts the handoff**;
+- preemption invalidates the handoff generation/token, leaves the old delegate authoritative, and guarantees the candidate can never commit;
+- a candidate that finishes asynchronous creation after cancellation is destroyed;
+- if `setEditable(false)` arrives after the atomic swap, it applies normally to the new delegate;
+- after lifecycle later restores `setEditable(true)`, no canceled switch resumes automatically; the user must trigger a new switch.
 
-## 6. Source → WYSIWYG safety
+UI disabling during handoff is presentation only and is never the safety mechanism.
 
-This is the most important open design point in R7.
+### 7.3 Generation token
 
-Source Mode can represent Markdown that the WYSIWYG parse/serialize pipeline may normalize or may not preserve. R7 must not silently lose source-only content when returning to WYSIWYG.
+Every handoff has one generation/cancellation token.
 
-### Proposed conservative rule
+Every awaited step must check that token before proceeding or committing.
 
-Before committing Source → WYSIWYG:
+The token is invalidated by:
 
-1. create the destination Milkdown editor readonly from the current Source Markdown;
-2. serialize that destination back to logical Markdown;
-3. run a narrow `isSafeModeHandoff(source, serialized)` comparison based on the already-characterized R5 fidelity rules;
-4. commit only when the handoff is known to preserve the document safely.
+- external `setEditable(false)` preemption;
+- host/window destruction;
+- a superseding handoff request where allowed by the host contract.
 
-If the safety check fails:
+A deferred IME switch is tied to the same cancellable generation and must never run after host destruction.
 
-- destroy the candidate WYSIWYG editor;
-- keep Source Mode active with its exact Markdown unchanged;
-- restore editability/focus;
-- show one compact, non-destructive message that the document cannot currently be shown safely in WYSIWYG;
-- do not alter dirty/editRevision/file identity.
+## 8. Handoff algorithm
 
-Do **not** solve this by retaining a hidden raw-Markdown master copy while WYSIWYG edits independently.
+1. Reject if the host is destroyed, `externalEditable` is false, lifecycle is already in visible `recovery-error`, a blocking lifecycle dialog owns the interaction, or another handoff is active.
+2. If IME composition is active, defer until `compositionend` under the same cancellable generation. Do not blur or synthesize composition events.
+3. Make the old active delegate readonly internally.
+4. Read exact logical Markdown from the old active delegate.
+   - If this read fails, abort with no delegate change.
+5. For Source → WYSIWYG, run the safety gate in §9 before commit.
+6. Create the destination engine readonly using the captured Markdown.
+7. After every await, re-check the generation token.
+8. Until atomic commit, `getMarkdown()` continues to delegate to the **old active engine**.
+9. Atomically change the host's active delegate and visible surface.
+10. After commit, `getMarkdown()` delegates to the **new active engine**.
+11. Apply the current `externalEditable` value to the new delegate and focus it when appropriate.
+12. Rewire host-internal engine event subscriptions.
+13. Destroy the old engine and discard transient handoff data.
 
-### Review question A
+A representation-only switch must **not**:
 
-Should v1 use a strict textual comparison after LF normalization, accepting false-negative mode switches, or implement a narrow allowlist of R5-known safe normalizations? Safety is more important than permissiveness.
+- increment `editRevision`;
+- mark a clean document dirty;
+- enqueue autosave merely because the representation changed;
+- checkpoint recovery merely because the representation changed;
+- change session/path/FileSession/path ownership.
 
-## 7. Undo/redo contract
+Existing dirty state remains dirty.
 
-### Proposed decision
+Close/window teardown may destroy the host normally; destruction invalidates the handoff generation first.
 
-A mode switch is an **editor-history boundary**.
+## 9. Source → WYSIWYG loss-safety gate
 
-- undo/redo works normally inside the current mode;
+Source Mode can represent Markdown that WYSIWYG may normalize. Returning to WYSIWYG must never silently destroy or alter Source-authored Markdown outside the explicitly accepted normalization boundary.
+
+### 9.1 Production pipeline only
+
+For v1, safety checking uses the **same centralized production Milkdown composition path** used by the actual WYSIWYG editor.
+
+Procedure:
+
+1. construct a readonly candidate Milkdown editor from current Source Markdown using the real production schema/plugins/transforms/stringify configuration;
+2. serialize that candidate through the production path;
+3. compare source and serialized output with `isSafeModeHandoff`;
+4. commit only if safe.
+
+Do not create a separately configured headless parser/serializer pipeline for R7 v1.
+
+A future optimization may extract a transform-only factory only if it is demonstrably derived from the exact same production configuration with no duplicated parser/schema/plugin/stringify configuration.
+
+### 9.2 Strict comparison
+
+`isSafeModeHandoff` permits only:
+
+1. defensive `CRLF → LF` normalization; and
+2. presence/absence of **exactly one final LF**.
+
+No other differences are accepted.
+
+Specifically, do not allowlist:
+
+- trailing whitespace trimming;
+- bullet marker canonicalization;
+- table padding;
+- task marker canonicalization;
+- escape cleanup;
+- hard-break syntax changes;
+- horizontal-rule canonicalization;
+- reference-link inlining;
+- any other R5-normalized syntax.
+
+The final-LF exception matches the existing R5 contract: Milkdown emits logical trailing LF while Rust `TextEnvelope` owns/restores the physical file's final-newline state.
+
+### 9.3 Unsafe result
+
+If comparison fails:
+
+- do not change the active delegate;
+- destroy the candidate;
+- keep Source Mode and exact Source Markdown unchanged;
+- restore requested editability/focus;
+- show one compact non-destructive message that WYSIWYG cannot currently represent the document safely;
+- do not alter dirty/editRevision/session/file identity.
+
+Never solve this by maintaining a hidden raw-Markdown master while WYSIWYG edits another copy.
+
+## 10. Undo/redo
+
+A mode switch is an **editor-history boundary** for v1.
+
+- undo/redo works normally within the current mode;
 - history does not cross WYSIWYG ↔ Source transitions;
-- identity replacement (New/Open/Restore) also continues to reset history as today;
-- preserving two independent engine histories by keeping both editors alive is prohibited because it encourages dual-document state.
+- New/Open/Restore identity replacements continue to reset history;
+- keeping both engines alive to preserve independent histories is prohibited.
 
-This is intentionally simpler and safer for v1.
+## 11. Outline in Source Mode
 
-### Review question B
+The sidebar must never show stale WYSIWYG headings while Source Mode is active.
 
-Is a history boundary acceptable for v1, or is cross-mode undo important enough to justify a more complex single-history representation? Any alternative must still preserve one document authority and IME safety.
+- R7A may explicitly show Outline as unavailable while Source Mode foundation is being built;
+- R7B must provide a CodeMirror-backed `OutlinePort` derived from the active CodeMirror Markdown syntax tree before the mode-switch slice is complete;
+- sidebar state must not store a Markdown copy.
 
-## 8. Outline behavior in Source Mode
+## 12. Find/Replace product behavior
 
-The Files/Outline sidebar must not show stale WYSIWYG outline data while Source Mode is active.
-
-### Proposed decision
-
-Keep the existing `OutlinePort` abstraction and provide a CodeMirror-backed outline implementation derived from the active CodeMirror Markdown syntax tree. `EditorDocumentHost` delegates outline queries/subscriptions to the active engine just as it delegates `DocumentPort`.
-
-No Markdown copy is stored in sidebar state.
-
-If the CodeMirror outline adapter is not ready in the first implementation slice, Source Mode must explicitly show an empty/unavailable Outline state rather than stale headings.
-
-## 9. Find/Replace product behavior
-
-### 9.1 UI
-
-Use one small Alizarin find bar inside the editor surface, aligned near the upper-right content area. It is hidden at rest.
+Use one compact Alizarin find bar inside the editor surface, hidden at rest.
 
 Commands:
 
 - `Cmd/Ctrl+F` → open Find and focus query;
 - Enter → next match;
 - Shift+Enter → previous match;
-- Escape → close and return focus to the active editor;
-- Replace command → open the same bar with replacement row expanded;
-- proposed Replace shortcut: `Option+Cmd+F` on macOS, `Ctrl+H` on Windows.
+- Escape → close and return focus through the active editor port;
+- Replace command → expand replacement row;
+- Replace shortcut: `Option+Cmd+F` on macOS, `Ctrl+H` on Windows.
 
 The bar provides:
 
@@ -223,141 +291,156 @@ The bar provides:
 - Replace All;
 - close.
 
-v1 search semantics:
+v1 semantics:
 
 - current document only;
 - literal text;
 - case-insensitive by default;
 - wrap at document boundaries;
-- no regex, whole-word, case-toggle, multi-file search, or result-count requirement.
+- no regex;
+- no whole-word option;
+- no case toggle;
+- no multi-file/project search;
+- no result-count requirement.
 
-Search UI state may live in React window-local presentation state because it contains query/replacement text only, never document Markdown.
+Query/replacement strings may live in window-local React presentation state because they are not document Markdown.
 
-### 9.2 One shared UI, engine-specific search adapters
+## 13. Search architecture
 
-Introduce an editor-facing `FindReplacePort` (name provisional):
+Introduce one editor-facing `FindReplacePort` behind the shared Alizarin UI.
 
 ```text
 FindReplaceBar
       ↓
 FindReplacePort
       ↓
-active engine implementation
-   ├─ ProseMirror search adapter
-   └─ CodeMirror search adapter
+active engine backend
+   ├─ ProseMirror search backend
+   └─ CodeMirror search backend
 ```
 
-The shell does not search serialized Markdown itself.
+The shell never searches serialized Markdown itself.
 
-### 9.3 WYSIWYG implementation
+### 13.1 WYSIWYG
 
-Use the maintained official `prosemirror-search` package for ProseMirror document search/highlights/replacements instead of implementing custom Markdown-string-to-ProseMirror position mapping.
+Use first-party `prosemirror-search` behind Alizarin's own UI.
 
-Add the search plugin through the centralized Milkdown editor construction path.
+The historical GitHub repository was archived because ProseMirror development moved to the maintainer's canonical Gitea; treat the package as first-party with moved hosting, not abandoned. Do not pre-build a custom fallback plugin.
 
-Alizarin owns the UI; do not use or expose another library's search panel.
+WYSIWYG search semantics are **rendered ProseMirror text**. Markdown syntax characters that are not visible text are not searched as source syntax.
 
-Replace operations must be normal ProseMirror transactions so the existing Milkdown `onUserEdit()` path marks dirty/editRevision and autosave exactly once through existing behavior.
+Replace/Replace All must be normal ProseMirror transactions so existing user-edit/dirty/autosave behavior remains authoritative.
 
-### 9.4 Source implementation
+Do not expose the package's own panel as product UI.
 
-Use `@codemirror/search` search state/commands behind the same Alizarin `FindReplacePort`.
+### 13.2 Source
 
-Do not expose CodeMirror's default search panel. Alizarin's find bar is the only product UI.
+Use `@codemirror/search` state/commands behind the same Alizarin `FindReplacePort`.
 
-Replace operations must be normal CodeMirror document changes and therefore flow through `onUserEdit()` into the existing lifecycle/autosave path.
+Source search semantics are the **literal Markdown source** visible in CodeMirror.
 
-### Review question C
+Replace/Replace All must be normal CodeMirror document changes and therefore flow through the existing `onUserEdit()` lifecycle path.
 
-Confirm whether default literal case-insensitive search without advanced toggles is sufficient for v1. Adding options later should not change the port architecture.
+Do not expose CodeMirror's default search panel.
 
-## 10. Focus and IME rules
+## 14. Focus and IME
 
-- Opening Find moves focus to the query input deliberately.
-- Closing Find returns focus through the active editor port, not DOM selectors/timers.
-- Mode switching during IME composition waits for composition end.
-- Source Mode must not add custom key handlers that pre-commit or duplicate composition text.
-- editor-specific keyboard handling stays inside the editor/search layer; app-global document commands remain in the shell.
-- `Cmd/Ctrl+F` belongs to Alizarin's current-document find surface in both modes.
+- opening Find deliberately moves focus to its query input;
+- closing Find returns focus through the active editor port, never DOM selectors/timers;
+- mode switching during IME waits for composition end;
+- deferred switching is cancellable;
+- Source Mode adds no handlers that pre-commit, duplicate, or truncate IME composition;
+- editor-specific key handling remains in editor/search layers;
+- app-global document commands remain in the shell;
+- `Cmd/Ctrl+F` always belongs to Alizarin's current-document find surface.
 
-## 11. Error handling
+## 15. Error behavior
 
 Mode-switch failures are non-destructive editor errors, not Rust file errors.
 
-- failed destination creation/readback → keep old mode/content, restore writable/focus;
-- unsafe Source → WYSIWYG round-trip → keep Source Mode exact content;
-- destroyed/unavailable active editor → fail closed; never treat it as empty Markdown;
-- no force conversion and no hidden source overwrite.
+- old-engine read failure → abort with old delegate untouched;
+- candidate creation/readback failure → keep old mode/content;
+- unsafe Source → WYSIWYG round-trip → keep exact Source content;
+- destroyed/unavailable active editor → fail closed; never interpret as empty Markdown;
+- canceled/preempted candidate → must never commit later;
+- no force conversion and no hidden overwrite.
 
-Do not route these through `LifecycleErrorDialog` unless a later review proves the failure is actually a lifecycle/file-safety error.
+Do not route these through `LifecycleErrorDialog` unless a later architecture review proves the error belongs to lifecycle/file safety.
 
-## 12. Proposed implementation slices
+## 16. Implementation slices
 
-### R7A — editor host contract + Source adapter foundation
+### R7A — stable host + Source foundation
 
-- add CodeMirror dependencies;
-- add stable `EditorDocumentHost` contract;
+- add approved CodeMirror dependencies;
+- add stable `EditorDocumentHost`;
+- add host listener forwarding and generation/preemption primitives;
 - add `CodeMirrorDocumentPort` and source surface;
-- add engine-local targeted tests;
-- no production mode toggle until host semantics are ready.
+- guarantee construction/programmatic changes do not emit user edits;
+- Source Outline may explicitly be unavailable in this slice;
+- no production mode toggle until host/source adapter contracts are ready.
 
 ### R7B — controlled mode handoff
 
 - wire Document menu toggle + shortcut;
-- implement readonly two-engine transient handoff;
-- composition deferral;
-- Source → WYSIWYG safety gate;
-- outline handoff;
-- targeted handoff/lifecycle-interaction tests.
+- implement the approved readonly-preemption handoff;
+- implement composition deferral/cancellation;
+- implement production-pipeline strict Source → WYSIWYG safety gate;
+- add CodeMirror-backed `OutlinePort`;
+- use only targeted handoff/lifecycle-interaction verification.
 
 ### R7C — shared Find/Replace
 
-- add Alizarin find bar;
+- add Alizarin `FindReplaceBar`;
 - add `FindReplacePort`;
-- add `prosemirror-search` WYSIWYG backend;
+- add `prosemirror-search` backend;
 - add CodeMirror search backend;
-- wire shortcuts and focus restoration;
-- targeted search/replace tests in both modes.
+- wire shortcuts/focus restoration;
+- use targeted search/replace verification in both modes.
 
-Do not create an R7 phase-level full acceptance gate. Continue development after code-review PASS using targeted verification. Full regression, cross-platform E2E, real IME/native interaction, and product-level acceptance are deferred until the whole v1 implementation is code-frozen.
+## 17. Subagent execution strategy
 
-## 13. Subagent execution strategy after this RFC is approved
+Use subagents to parallelize **independent code boundaries**, not to repeat the same tests or acceptance work.
 
-Use subagents only for independent code boundaries, not duplicate verification.
+Recommended structure:
 
-Recommended sequence:
+1. Main execution agent freezes common interfaces/file boundaries first.
+2. Then parallelize only non-overlapping work, for example:
+   - Source subagent → CodeMirror adapter/source surface + targeted adapter tests;
+   - WYSIWYG search subagent → ProseMirror search plugin/backend + targeted tests;
+   - Find UI subagent → isolated FindReplaceBar presentation/focus behavior.
+3. Main agent integrates shared host handoff and shell wiring after independent pieces land.
+4. Each subagent runs only its own targeted verification; do not rerun another subagent's suite.
 
-1. Main execution agent establishes the frozen host/interfaces and file boundaries.
-2. Then run independent subagents in parallel where their write sets do not overlap:
-   - **Source subagent:** CodeMirror adapter/source surface + targeted adapter tests;
-   - **WYSIWYG search subagent:** ProseMirror search plugin/adapter + targeted tests;
-   - **Find UI subagent:** pure `FindReplaceBar` presentation and shortcut/focus contract where isolated.
-3. Main execution agent integrates mode handoff and shared shell wiring after the independent pieces land.
-4. Each subagent runs only its own targeted verification. Do not rerun another subagent's suite.
+Subagents may not change product behavior, architecture, scope, dependencies, handoff rules, or authority boundaries. New decisions return to design review.
 
-Subagents may not change product behavior, architecture, scope, dependencies, or handoff rules. New decisions return to design review.
+## 18. Development verification policy
 
-## 14. Development verification policy
-
-During R7 implementation PRs:
+During R7 development PRs:
 
 - run only affected unit/integration tests;
-- run focused desktop E2E only when the changed behavior genuinely cannot be verified below desktop runtime;
+- run focused desktop E2E only when the specific changed behavior genuinely cannot be verified below desktop runtime;
 - run typecheck when TypeScript interfaces/production code change;
-- do not run full Vitest, full Cargo, full desktop E2E, or broad real-app acceptance merely because a PR exists;
-- no repeated acceptance by multiple subagents.
+- do not run full Vitest, full Cargo, full desktop E2E, broad adversarial campaigns, or real-app acceptance merely because a PR exists;
+- do not have multiple subagents repeat the same verification.
 
-After the full v1 product is code-frozen, run one unified final regression / adversarial / Windows + macOS real-product acceptance campaign.
+After the **entire v1 product implementation is code-frozen**, run one unified final regression / adversarial / Windows + macOS real-product acceptance campaign.
 
-## 15. Design-review questions
+## 19. Approval record
 
-The review should focus on these decisions rather than implementation style:
+Design review converged on the following final decisions:
 
-1. **Stable host:** Is a stable `EditorDocumentHost` delegating to one active engine the cleanest way to keep lifecycle unaware of Source Mode?
-2. **Lossless handoff:** Should Source → WYSIWYG use strict textual safety first, or an R5-known-normalization allowlist?
-3. **History:** Is reset-on-mode-switch the right v1 tradeoff?
-4. **Search:** Is official `prosemirror-search` + `@codemirror/search` behind one Alizarin port preferable to a custom search implementation?
-5. **Outline:** Should Source Mode ship with a CodeMirror-backed Outline immediately, or explicitly disable Outline until the adapter is added?
-6. **Dependencies:** Is direct CodeMirror 6 + official ProseMirror search the minimal stable dependency set, with no React CodeMirror wrapper?
+- stable `EditorDocumentHost`: approved;
+- one writable engine: approved;
+- lifecycle remains unaware of Source Mode: approved;
+- readonly-preemption through existing `DocumentPort.setEditable(false)`: approved;
+- generation-token cancellation for async handoff/deferred IME: approved;
+- strict Source → WYSIWYG safety comparison: approved;
+- real production Milkdown pipeline for safety checking: approved;
+- mode switch as history boundary: approved;
+- direct CodeMirror 6 APIs, no React wrapper: approved;
+- Source Outline unavailable only during R7A, implemented by R7B: approved;
+- one Alizarin Find/Replace UI with engine-specific first-party backends: approved;
+- WYSIWYG rendered-text search / Source literal-Markdown search: approved;
+- project-level final acceptance deferred until v1 code freeze: approved.
 
-No production implementation should begin until these questions are resolved and this RFC is updated to **APPROVED**.
+R7 implementation may proceed under this contract.
