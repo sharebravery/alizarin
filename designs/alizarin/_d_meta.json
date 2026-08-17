@@ -1,13 +1,34 @@
 {
   "project": "Alizarin",
-  "status": "r4-lifecycle-ux-approved",
+  "status": "r8-product-uiux-approved-gate-pass",
   "designSystems": [],
   "recommendedDirection": "Open, caret ready, write. The document remains the application; editor chrome appears only in context.",
   "supportedPlatforms": {
-    "v1": ["Windows 11", "macOS 14+"],
-    "deferred": ["Linux"]
+    "v1": [
+      "Windows 11",
+      "macOS 14+"
+    ],
+    "deferred": [
+      "Linux"
+    ]
   },
   "assets": [
+    {
+      "name": "R8 Workspace Prototype",
+      "path": "Alizarin R8 Prototype v6.html",
+      "type": "interactive-prototype",
+      "version": 6,
+      "status": "approved-product-uiux-gate-pass",
+      "note": "Approved R8 Default Workspace/desktop UX artifact. Includes draggable Sidebar resize and approved Settings/Open Recent behavior. Review controls and simulated system chrome are prototype-only. No R8 v1 Pinned or Trash/Delete UI."
+    },
+    {
+      "name": "R8 Product / UIUX Design Gate",
+      "path": "R8_UIUX_DESIGN.md",
+      "type": "product-uiux-design-spec",
+      "version": 3,
+      "status": "approved-product-uiux-gate-pass",
+      "note": "Product & UIUX Design Gate PASS; additive to approved R3.5–R7 contracts and does not choose APIs, storage, authority models or technical window architecture."
+    },
     {
       "name": "Editor Prototype",
       "path": "Alizarin Prototype v6.html",
@@ -70,14 +91,20 @@
       "name": "Functional Scope",
       "path": "functional-scope.md",
       "type": "product-design-scope",
-      "version": 5,
-      "status": "approved",
-      "note": "Subordinate to docs/PRD.md for product-scope decisions."
+      "version": 8,
+      "status": "approved-r8-design",
+      "note": "Approved pre-R8 design baseline is preserved; R8 additions are APPROVED — Product & UIUX Design Gate PASS and remain subordinate to docs/PRD.md."
     }
   ],
   "themeRuntime": {
-    "implemented": ["Pure"],
-    "plannedR8": ["Paper", "Dark", "Pompon"]
+    "implemented": [
+      "Pure"
+    ],
+    "plannedR8": [
+      "Paper",
+      "Dark",
+      "Pompon"
+    ]
   },
   "lifecycleUx": {
     "status": "approved",
@@ -93,5 +120,40 @@
       "localization readiness"
     ]
   },
-  "nextDesignGate": null
+  "r8Proposal": {
+    "status": "approved-product-uiux-gate-pass",
+    "defaultContext": "default-workspace",
+    "sidebar": {
+      "preferredWidth": 232,
+      "minWidth": 200,
+      "maxWidth": 360,
+      "resizable": true,
+      "responsiveClampPreservesPreferredWidth": true,
+      "cleanFirstLaunch": "collapsed"
+    },
+    "preferences": {
+      "scope": "application-wide",
+      "restartPersistence": true,
+      "liveSyncAcrossOpenWindows": [
+        "theme",
+        "editorTextSize",
+        "showWordCount"
+      ],
+      "sidebarCurrentState": "per-window",
+      "rememberSidebarStateSeedsFutureWindowsOnly": true
+    },
+    "recentFiles": {
+      "entryPoint": "File > Open Recent",
+      "routing": "same current-window Open lifecycle as Open File; FolderContext unchanged",
+      "maxItems": 10
+    },
+    "navigationPrinciple": "app-internal single-window-first; OS-originated opens independent by default",
+    "scenarioNames": [
+      "Workspace Window",
+      "External File Window",
+      "external FolderContext"
+    ],
+    "technicalWindowTypesRequired": false
+  },
+  "nextDesignGate": "R8 Architecture / Technical Design"
 }

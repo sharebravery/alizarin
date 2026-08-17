@@ -1,6 +1,6 @@
 # Alizarin — Implementation Plan
 
-Status: **R6 implementation active — R5 fidelity/conflict work complete; remaining Windows/WebView2 compatibility acceptance owner-deferred**
+Status: **R7 complete; R8 APPROVED — Product & UIUX Design Gate PASS; Architecture / Technical Design not started**
 
 ## 1. Progress
 
@@ -18,15 +18,18 @@ Status: **R6 implementation active — R5 fidelity/conflict work complete; remai
 - ✅ UI Foundation checkpoint — shadcn/ui primitives + visual convergence
 - ✅ R5C — External-change conflict hardening
 - ◐ R5 platform compatibility acceptance — Windows 11/WebView2 remainder explicitly deferred by owner; **not passed**
-- ▶ R6 — Folder/sidebar + multi-window routing
-- ○ R7 — Source Mode + find/replace
-- ○ R8 — Settings/themes/export/OS integration/packaging
+- ✅ R6 — Folder/sidebar + multi-window routing
+- ✅ R6.5 — quiet persistence / recovery lifecycle
+- ✅ R7 — Source Mode + find/replace
+- ✅ R8 Product & UIUX Design Gate — **PASS / APPROVED**
+- ○ R8 Architecture / Technical Design — next gate
+- ○ R8 binding RFC / implementation slices — after Architecture approval
 
 R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 historically passed the Windows + macOS platform gate. R4 is complete. R5A/R5B characterized the real production Markdown/file round-trip and resolved the two LOSSY items recorded by R5A. R5C completed the external-change conflict hardening checkpoint with no production save/lifecycle algorithm change required.
 
 Owner decision — 2026-08-16: the remaining R5 Windows 11/WebView2 Phase / Integration Gate is explicitly deferred and no longer blocks R6 implementation. This is a scheduling/risk decision, **not** evidence that the gate passed. The Windows/WebView2 obligation remains binding before v1 release and may be pulled forward earlier if R6/R7 exposes platform-sensitive behavior.
 
-The UI Foundation checkpoint and R5 fidelity/conflict work are complete. Current implementation starts with R6A under `docs/R6_FOLDER_SIDEBAR.md`. Do not reopen completed UI Foundation, product design, lifecycle architecture, editor architecture, or R5A/R5B/R5C work unless a new regression is reproduced.
+The UI Foundation checkpoint and R5 fidelity/conflict work are complete. R6/R6.5/R7 are now complete. R8 Product & UIUX Design Gate is PASS / APPROVED. Do not reopen completed UI Foundation, product design, lifecycle architecture, editor architecture, or R5A/R5B/R5C work unless a new regression is reproduced. Do not begin R8 implementation or make Architecture decisions from this plan until the Architecture / Technical Design gate is completed.
 
 ## 2. Execution contract
 
@@ -40,7 +43,7 @@ Before implementation read, in order:
 6. `DESIGN_HANDOFF.md`
 7. this file
 8. `E2E_TESTING.md` when desktop interaction/testing is in scope
-9. the binding phase specification for the current phase (`R6_FOLDER_SIDEBAR.md` for R6)
+9. the binding phase specification for the current phase (`R6_FOLDER_SIDEBAR.md` for R6); completed phase specifications remain historical binding references.
 
 Rules:
 
@@ -124,10 +127,7 @@ This gate does not reopen the v6 editor surface.
 
 ## 6. R4 — Document lifecycle + FileSession ✅
 
-R4 is complete, including the R4F command closeout: the titlebar overflow
-menu + keyboard shortcuts for New Document / Open File… / Save / Save As… /
-New Window, and the full titlebar status (Saving… / warning indicator /
-dirty dot / clean).
+R4 is complete, including the R4F command closeout: the titlebar overflow menu + keyboard shortcuts for New Document / Open File… / Save / Save As… / New Window, and the full titlebar status (Saving… / warning indicator / dirty dot / clean).
 
 Scope:
 
@@ -217,18 +217,27 @@ Completed scope:
 
 The remaining Windows 11/WebView2 R5 compatibility acceptance was explicitly deferred by the owner on 2026-08-16 to avoid blocking R6 implementation. It is **not marked PASS** and remains part of the v1 release/platform verification obligation.
 
-## 8. R6 — Folder/sidebar + multi-window routing ▶
+## 8. R6 / R6.5 — Folder/sidebar + quiet persistence ✅
 
-Binding implementation specification: `docs/R6_FOLDER_SIDEBAR.md`.
+Binding implementation specification: `docs/R6_FOLDER_SIDEBAR.md`. Historical binding specifications remain authoritative for completed implementation, including that R6 plan and the R6.5 quiet-persistence/recovery plans.
 
-Implementation slices:
+Completed product baseline includes:
+
+- FolderContext navigation;
+- Files / Outline Sidebar;
+- active document switching through the existing lifecycle;
+- multi-window canonical-file ownership behavior;
+- quiet persistence / recovery lifecycle;
+- ordinary Alizarin-created documents materializing into the default document home.
+
+Historical R6 implementation slices were:
 
 - **R6A** — Rust `FolderContext` + typed folder APIs;
 - **R6B** — Files sidebar + existing lifecycle routing;
 - **R6C** — ProseMirror-derived Outline;
 - **R6D** — R6 integration / acceptance.
 
-Core constraints:
+The completed R6 binding constraints remain in force:
 
 - one FolderContext per window;
 - FolderContext is navigation context, not writable-file ownership;
@@ -237,9 +246,13 @@ Core constraints:
 - Outline derives from active ProseMirror state, never a Markdown mirror;
 - no general file manager, watcher, polling, generic renderer filesystem bridge or workspace architecture.
 
-R6 is still document-navigation scope. Native menus, file associations, application lifecycle and broad OS polish remain R8.
+R6 remains document-navigation scope. Native menus, file associations, application lifecycle and broad OS polish remain R8.
 
-## 9. R7 — Source Mode + find/replace
+Do not rewrite historical R6 binding plans merely to describe R8 Product/UIUX terminology.
+
+## 9. R7 — Source Mode + find/replace ✅
+
+R7 is complete. Its binding constraints remain:
 
 - CodeMirror 6 behind the editor boundary;
 - controlled WYSIWYG ↔ Source handoff;
@@ -247,25 +260,188 @@ R6 is still document-navigation scope. Native menus, file associations, applicat
 - current-document find/replace;
 - Windows/macOS editor compatibility gate.
 
-## 10. R8 — Settings/themes/export/OS integration/packaging
+The completed product result is still one logical Markdown document across modes with platform-appropriate shortcuts and UI behavior.
 
-- introduce one preferences authority;
-- Paper / Dark / Pompon runtime themes in addition to existing Pure;
-- font size, optional word count, sidebar persistence;
-- HTML/PDF/print export;
-- native application/menu-bar integration using platform-appropriate presentation;
-- platform accelerator labels/conventions without changing shared command semantics;
-- `.md` / `.markdown` associations;
-- OS-open routing through the existing document lifecycle;
+## 10. R8 — Approved Product / UIUX baseline
+
+Status: **APPROVED — Product & UIUX Design Gate PASS. Architecture / Technical Design has not started; do not implement yet.**
+
+R8 route-level scope remains:
+
+- Settings / Preferences UX;
+- Pure / Paper / Dark / Pompon runtime themes;
+- Editor text size;
+- optional Word Count;
+- Sidebar-state persistence;
+- HTML / PDF / Print export;
+- native menus / OS integration;
+- `.md` / `.markdown` file associations;
+- OS-open routing;
 - single-instance behavior;
-- window size/position persistence where supported;
-- Reveal in Finder / Show in Explorer through stable platform/Tauri APIs;
-- multi-window guarded app quit;
-- packaging/release checks;
-- final Windows/macOS native-platform polish;
-- localization infrastructure/language settings may land here if separately scoped; exact supported language list is not frozen by R4.
+- packaging / release integration.
+
+This section freezes only Product/UIUX behavior. It deliberately does **not** choose API shape, Rust state, Tauri plugins, preferences authority, single-instance implementation, persistence format, or window/state architecture.
+
+### 10.1 Default Workspace / window context UX
+
+`Default Workspace` is the internal default Markdown document home.
+
+- normal launch → one Workspace Window, Untitled, Default Workspace context;
+- New Window → new Workspace Window, Untitled, Default Workspace context;
+- quiet-persistence-created ordinary Alizarin documents default to Workspace;
+- Sidebar Files browses Workspace in default context;
+- no visible Workspace heading, chooser, switcher, settings surface or user mode.
+
+`Workspace Window`, `External File Window`, and external FolderContext describe product scenarios of the same Editor Window surface. They do not imply separate technical window classes or duplicate lifecycle/document/command systems.
+
+### 10.2 Routing UX
+
+- Workspace Sidebar file click → current window switches document;
+- `Open File…` → current window uses the existing Open lifecycle and keeps current FolderContext;
+- `Open Folder…` → current window changes FolderContext and keeps current document;
+- `Open in New Window` → explicit secondary new-window action;
+- already-owned canonical file → focus owner;
+- Finder / Explorer / OS-originated `.md` / `.markdown` open → preserve existing work and open independently by default;
+- already-owned OS-open target → focus owner;
+- OS-open cold start → target-file window only, no extra empty Workspace Window;
+- external-file window may use target parent as implicit FolderContext.
+
+> **App-internal navigation is single-window-first; OS-originated document opens preserve existing work and open independently.**
+
+### 10.3 Open Recent
+
+`File → Open Recent`:
+
+- recently successfully opened/saved named Markdown files;
+- Workspace + external files;
+- no Untitled;
+- no folders;
+- canonical dedupe;
+- most recent first;
+- maximum 10;
+- retained across restart;
+- `Clear Recent` at submenu bottom;
+- selecting an item is app-internal navigation and uses the same current-window Open lifecycle as `Open File…`;
+- current FolderContext remains unchanged;
+- target already owned → focus owner;
+- Open failure leaves current document and FolderContext unchanged and uses the existing Open-failure UX;
+- no Recent-specific lifecycle;
+- no Sidebar Recent or recent folders.
+
+### 10.4 Settings / preferences UX
+
+Compact single-page dialog, available from native menu, titlebar overflow, Sidebar footer and `Cmd/Ctrl+,`.
+
+- Theme — Pure / Paper / Dark / Pompon;
+- Editor text size — `16px` default, `13–24px`, `1px` step, editor content + derived headings only;
+- Show word count — off by default;
+- Remember sidebar state — on by default.
+
+Theme, Editor text size, Show word count, and Remember sidebar state are application-wide preferences, live-apply, and persist across application restart. Theme, Editor text size, and Show word count immediately synchronize to all currently open windows.
+
+Sidebar current state remains per-window: visible/collapsed, preferred width, and Files/Outline active tab. Expanded Sidebar is resizable with preferred width `232px`, normal min `200px`, max `360px`; responsive shell may temporarily clamp rendered width without overwriting the remembered preferred width. Clean first launch remains collapsed.
+
+With Remember sidebar state ON, the most recently recorded per-window values seed future New Window windows and the next launch without forcing other already-open windows to change. With it OFF, the current window is not reset; future New Window windows and the next launch use `collapsed / 232px / Files`. Tree expansion, scroll position, selected row, external FolderContext, and external-folder history are not remembered.
+
+Settings live-apply; no Apply / Save / Reset. These are Product/UIUX behavior rules only; preference authority, storage format, Rust state, and synchronization implementation remain Architecture scope.
+
+### 10.5 Word count
+
+When enabled, word count appears in the titlebar right-side metadata area before overflow. Narrow windows hide it first. Conflict/error and saving status outrank it. No permanent status bar.
+
+### 10.6 Export / Print
+
+File menu uses separate commands:
+
+- Export as HTML…
+- Export as PDF…
+- Print…
+
+No unified Export configuration dialog. Use neutral presentation, do not inherit the active writing theme, and do not mutate Markdown source.
+
+### 10.7 Native menu IA
+
+macOS top level:
+
+- Alizarin
+- File
+- Edit
+- View
+- Window
+- Help
+
+Windows top level:
+
+- File
+- Edit
+- View
+- Window
+- Help
+
+File:
+
+- New Document
+- New Window
+- Open File…
+- Open Folder…
+- Open Recent
+- Save
+- Save As…
+- Export as HTML…
+- Export as PDF…
+- Print…
+- Close Window
+
+Edit retains normal editing + R7 Find / Replace. View contains Toggle Sidebar / Files / Outline / Source Mode. macOS Settings belongs in the app menu; Windows Settings belongs in File; Windows About belongs in Help.
+
+### 10.8 Context menus
+
+Markdown file:
+
+- Open
+- Open in New Window
+- Show in Finder / Show in File Explorer
+
+Folder:
+
+- Show in Finder / Show in File Explorer
+
+Editor body:
+
+- normal Cut / Copy / Paste / Select All semantics.
+
+No Pin, Trash/Delete, rename, move, duplicate, drag/drop or bulk file-management commands in R8 v1.
+
+### 10.9 R8 v1 non-goals
+
+- Pinned / Favorites;
+- in-app Trash / Recycle Bin / Delete;
+- multiple workspaces;
+- Workspace chooser / switcher;
+- separate user-facing Workspace / External modes or product systems;
+- Sidebar Recent;
+- recent folders;
+- external FolderContext persistence / external folder history;
+- tree expansion / Sidebar scroll-position persistence;
+- rename / move / duplicate / drag-drop / bulk file operations;
+- Sidebar search;
+- tags / collections / backlinks / database library;
+- tabs;
+- import / copy-to-workspace;
+- symlink management UI;
+- custom theme editor;
+- UI/chrome font-size settings;
+- Export customization / custom CSS / DOCX;
+- account/cloud;
+- auto-updater UI;
+- Linux v1;
+- language selector / full localization UI.
 
 Do not achieve visual parity by replacing native Windows controls with macOS-like controls or vice versa. Platform chrome may differ while Alizarin behavior remains equivalent.
+
+### 10.10 Gate rule
+
+R8 Product & UIUX Design Gate is PASS / APPROVED. Do not write or hand off implementation tasks from this section until the subsequent R8 Architecture / Technical Design gate freezes the technical model.
 
 ## 11. Test stack
 

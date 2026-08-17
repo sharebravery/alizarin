@@ -1,6 +1,6 @@
 # Alizarin — Design Handoff
 
-Status: **Prototype v6 / R3.5B editor design approved; R4 lifecycle UX gate approved**
+Status: **Prototype v6 / R3.5B editor design approved; R4 lifecycle UX gate approved. R8 APPROVED — Product & UIUX Design Gate PASS.**
 
 ## 1. Product feeling
 
@@ -12,6 +12,8 @@ The user should not need to understand blocks, workspaces, editor modes, tool pa
 
 Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace.
 
+R8 establishes `Default Workspace` as a real internal product concept without requiring a user-facing Workspace mode; this is additive to the approved product feeling above.
+
 ## 2. Binding design sources
 
 Use these sources in this order:
@@ -21,6 +23,11 @@ Use these sources in this order:
 3. `designs/alizarin/functional-scope.md` — design-facing scope, subordinate to `PRD.md`;
 4. `designs/alizarin/brand/Alizarin Brand v1.html` — brand system;
 5. `designs/alizarin/_d_meta.json` — design status.
+
+R8 Product / UIUX sources are **APPROVED — Product & UIUX Design Gate PASS**:
+
+- `designs/alizarin/R8_UIUX_DESIGN.md`;
+- `designs/alizarin/Alizarin R8 Prototype v6.html`.
 
 Prototype v5 and older prototypes are historical only. Prototype review docks, scene switches, mock traffic lights, sample content and review labels must not ship.
 
@@ -61,12 +68,15 @@ Reference values:
 
 These are responsive references, not fixed layout requirements.
 
+R8 uses an Editor text-size preference with default `16px`, range `13–24px`, step `1px`; it changes WYSIWYG/Source content and derived heading scale only, not application chrome.
+
 ## 6. Default window state
 
 First launch/new window:
 
 - Pure theme;
 - one writable Untitled document;
+- Default Workspace context;
 - editor focused and ready for typing as soon as practical;
 - sidebar collapsed;
 - no startup dialog/workspace chooser/editor-mode chooser;
@@ -75,6 +85,8 @@ First launch/new window:
 - no block handle;
 - no persistent `+`;
 - no baseline slash menu.
+
+`New Window` uses the same Untitled + Default Workspace baseline.
 
 ## 7. Editor-at-rest contract
 
@@ -95,7 +107,8 @@ Default titlebar contains only continuous application/navigation needs:
 - native platform window controls as appropriate;
 - sidebar toggle;
 - restrained current document identity;
-- compact application/overflow menu.
+- compact application/overflow menu;
+- optional low-priority word count in the right-side metadata area when enabled in R8.
 
 The titlebar and editor belong to **one continuous visual plane**. In the default writing state:
 
@@ -107,6 +120,8 @@ The titlebar and editor belong to **one continuous visual plane**. In the defaul
 Do not create an Office/IDE toolbar.
 
 Windows and macOS may use different native chrome geometry. Product behavior should be equivalent; OS chrome need not be pixel-identical.
+
+R8 word-count priority is below lifecycle state: conflict/error and saving information outrank word count, and narrow windows hide word count first.
 
 ## 9. Markdown content styling
 
@@ -200,7 +215,20 @@ Add only with later usability evidence and design approval.
 - active file uses restrained emphasis/accent;
 - hover remains neutral.
 
-Folder behavior itself lands in R6.
+R8 approved Default Workspace presentation:
+
+- `Files` browses the real Default Workspace file tree in the default context;
+- do not add a permanent `Workspace` heading above the tree;
+- do not add Pinned/Favorites or Recent sections;
+- middle navigation scrolls independently;
+- Settings remains a low-contrast persistent Sidebar footer entry;
+- expanded Sidebar divider is draggable; default / preferred width `232px`, normal min `200px`, max `360px`;
+- responsive shell may temporarily clamp rendered width without overwriting remembered preferred width;
+- clean first launch remains collapsed;
+- macOS traffic lights share compact top chrome with the Sidebar brand;
+- Windows must not reserve a macOS-style blank traffic-light spacer.
+
+Folder behavior itself was established in R6. R8 does not rewrite the historical R6 binding plan.
 
 ## 18. Accent rule
 
@@ -229,6 +257,8 @@ At rest the titlebar shows only the restrained document identity. Lifecycle stat
 - saving → localized transient `Saving…` text; do not animate the document surface;
 - conflict/error → one compact warning indicator beside the title while the actionable condition remains relevant;
 - recovery-error → persistent explicit recovery surface defined below.
+
+R8 optional word count is not lifecycle status. It is off by default and, when enabled, belongs in the titlebar right-side metadata area before overflow. Conflict/error and saving presentation outrank it; narrow windows hide it first.
 
 Success should normally disappear back into the quiet-writing state. Do not add success toasts for routine saves.
 
@@ -443,3 +473,167 @@ Rules:
 - exact supported language list is not an R4 decision.
 
 Actual locale resources/language settings belong to R8 or a later explicitly scoped localization phase. Do not add an i18n dependency in R4 merely for future-proofing.
+
+The approved R8 v1 Product/UIUX baseline does not include a language selector or full localization UI.
+
+## 25. R8 Product & UIUX Design Gate — PASS / APPROVED
+
+This section aligns the existing design handoff with Draft PR #54. It is **APPROVED — Product & UIUX Design Gate PASS** and does not choose Architecture.
+
+### 25.1 Default Workspace and context language
+
+`Default Workspace` is Alizarin's internal default Markdown document home.
+
+- normal app launch → Workspace Window, Untitled, Default Workspace context;
+- New Window → Workspace Window, Untitled, Default Workspace context;
+- ordinary quiet-persistence-created documents default to Workspace;
+- Sidebar `Files` browses the Workspace tree in default context;
+- UI does not show a required `Workspace` heading or Workspace chooser/switcher/settings/mode.
+
+`Workspace Window`, `External File Window`, and external FolderContext are product-scenario names for the same Editor Window surface in different contexts. Product/UIUX does not require separate technical window types or duplicate lifecycle/document/command systems.
+
+### 25.2 Routing UX
+
+- Workspace Sidebar file click → current window switches document;
+- File → Open File… → current window opens target through the existing Open lifecycle; current FolderContext stays unchanged;
+- File → Open Folder… → current window changes FolderContext; current document stays unchanged;
+- Open in New Window → explicit new Editor Window for target;
+- already-owned canonical target → focus owner;
+- Finder / Explorer / OS-originated Markdown open → preserve existing work and open independently by default;
+- already-owned OS-open target → focus owner;
+- OS-open cold start → target-file window only, no extra empty Workspace Window;
+- external-file window may use target parent as implicit FolderContext.
+
+> **App-internal navigation is single-window-first; OS-originated document opens preserve existing work and open independently.**
+
+### 25.3 Open Recent
+
+`File → Open Recent` contains recently successfully opened/saved named Markdown files:
+
+- Workspace and external files;
+- canonical dedupe;
+- most recent first;
+- maximum 10;
+- retained across restart;
+- no Untitled entries;
+- no folders;
+- `Clear Recent` at submenu bottom;
+- selecting a Recent file uses the same current-window Open lifecycle as `Open File…` and keeps FolderContext unchanged;
+- already-owned target → focus owner;
+- Open failure leaves current document / FolderContext unchanged and uses the existing Open-failure UX;
+- no separate Recent lifecycle;
+- no Sidebar Recent or recent folders.
+
+### 25.4 Settings
+
+Compact single-page dialog. Entry from:
+
+- native menu;
+- titlebar overflow;
+- Sidebar footer;
+- `Cmd+,` / `Ctrl+,`.
+
+Contents:
+
+- Theme — Pure / Paper / Dark / Pompon;
+- Editor text size — `16px` default, `13–24px`, `1px` step, editor content only;
+- Show word count — off by default;
+- Remember sidebar state — on by default.
+
+Theme, Editor text size, Show word count, and Remember sidebar state are application-wide preferences and persist across application restart. Theme, Editor text size, and Show word count live-sync to all currently open windows.
+
+Sidebar current state remains per-window: visible/collapsed, preferred width, and Files/Outline active tab. With Remember sidebar state ON, the latest recorded values seed future New Window windows and the next launch without forcing already-open windows to change. With it OFF, the current window is not reset; future windows / launches use `collapsed / 232px / Files`. Tree expansion, scroll position, selected row, external FolderContext, and external-folder history are not remembered.
+
+Settings live-apply. No Apply / Save / Reset. These are user-behavior rules only; technical preference authority/storage/synchronization remains Architecture scope.
+
+### 25.5 Export / Print
+
+File menu uses separate commands:
+
+- Export as HTML…;
+- Export as PDF…;
+- Print….
+
+No unified Export configuration dialog. Output uses neutral presentation, does not inherit the active writing theme, and does not mutate Markdown source.
+
+### 25.6 Native menu IA
+
+macOS:
+
+- Alizarin
+- File
+- Edit
+- View
+- Window
+- Help
+
+Windows:
+
+- File
+- Edit
+- View
+- Window
+- Help
+
+File:
+
+- New Document
+- New Window
+- Open File…
+- Open Folder…
+- Open Recent
+- Save
+- Save As…
+- Export as HTML…
+- Export as PDF…
+- Print…
+- Close Window
+
+Edit retains normal editing plus R7 Find / Replace. View contains Toggle Sidebar / Files / Outline / Source Mode. macOS Settings belongs in the app menu; Windows Settings belongs in File; Windows About belongs in Help.
+
+### 25.7 Context menus
+
+Markdown file:
+
+- Open
+- Open in New Window
+- Show in Finder / Show in File Explorer
+
+Folder:
+
+- Show in Finder / Show in File Explorer
+
+Editor body uses normal Cut / Copy / Paste / Select All semantics.
+
+R8 v1 does not add Pin/Favorites, in-app Trash/Delete, rename, move, duplicate, drag/drop or bulk file actions.
+
+### 25.8 R8 v1 non-goals
+
+- Pinned / Favorites;
+- in-app Trash / Recycle Bin / Delete;
+- multiple workspaces;
+- Workspace chooser / switcher;
+- separate user-facing Workspace / External modes or product systems;
+- Sidebar Recent;
+- recent folders;
+- external FolderContext persistence / external folder history;
+- tree expansion / Sidebar scroll-position persistence;
+- rename / move / duplicate / drag-drop / bulk file operations;
+- Sidebar search;
+- tags / collections / backlinks / database library;
+- tabs;
+- import / copy-to-workspace;
+- symlink management UI;
+- custom theme editor;
+- UI/chrome font-size settings;
+- Export customization / custom CSS / DOCX;
+- account/cloud;
+- auto-updater UI;
+- Linux v1;
+- language selector / full localization UI.
+
+The R8 prototype must retain review scenes for Quiet Workspace, Workspace Sidebar, External File opened independently, Settings, macOS/Windows chrome, and right-click menus. It must not contain Pinned or Trash confirmation scenes.
+
+### 25.9 Gate status
+
+R8 is **APPROVED — Product & UIUX Design Gate PASS**. Architecture / Technical Design is the next gate.
