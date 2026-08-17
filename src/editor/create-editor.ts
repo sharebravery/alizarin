@@ -77,10 +77,6 @@ export function createEditor(
   const initialEditable = options.editable ?? true
   const autoFocus = options.autoFocus ?? true
 
-  if (!initialEditable) {
-    port.setEditable(false)
-  }
-
   const editor = Editor.make()
     .config((ctx) => {
       ctx.set(rootCtx, root)
@@ -154,6 +150,10 @@ export function createEditor(
   editor.use(() => () => () => outlinePort.destroy())
   port.attach(editor)
   outlinePort.attach(editor)
+
+  if (!initialEditable) {
+    port.setEditable(false)
+  }
 
   return { editor }
 }

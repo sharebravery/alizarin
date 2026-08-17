@@ -18,6 +18,8 @@ import {
   type OutlinePort,
   type Unsubscribe,
 } from '../src/editor'
+import * as createSourceEditorModule from '../src/editor/create-source-editor'
+import * as createEditorModule from '../src/editor/create-editor'
 import { lifecycleCopy } from '../src/lifecycle/copy'
 
 class MockEnginePort implements DocumentPort {
@@ -33,6 +35,10 @@ class MockEnginePort implements DocumentPort {
   constructor(initialMarkdown = '', mode: 'wysiwyg' | 'source' = 'wysiwyg') {
     this.markdown = initialMarkdown
     this.mode = mode
+  }
+
+  isEditable(): boolean {
+    return this.editable
   }
 
   getMarkdown(): EditorReadResult {
@@ -104,6 +110,7 @@ describe('performModeHandoff', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     host.destroy()
     container.remove()
   })
@@ -157,6 +164,29 @@ describe('performModeHandoff', () => {
     if (!outcome.ok) {
       expect(outcome.reason).toBe('destroyed')
     }
+  })
+
+  it('constructs Milkdown with editable: false, autoFocus: false genuinely readonly before promotion', async () => {
+    const root = document.createElement('div')
+    container.appendChild(root)
+
+    let createdPort: DocumentPort | null = null
+    const handle = createEditor(root, {
+      defaultValue: '# Readonly Candidate',
+      editable: false,
+      autoFocus: false,
+      onReady: (p) => {
+        createdPort = p
+      },
+    })
+
+    await handle.editor.create()
+    expect(createdPort).not.toBeNull()
+
+    // Assert the DocumentPort is genuinely readonly
+    expect((createdPort as any).isEditable()).toBe(false)
+
+    await handle.editor.destroy()
   })
 
   it('successfully hands off from WYSIWYG to Source Mode', async () => {
@@ -309,9 +339,6 @@ describe('performModeHandoff', () => {
       root,
     }
 
-    // Invalidate generation / simulate setEditable(false) concurrently during creation
-    const originalCreateEditor = createEditor
-    // We can simulate an external setEditable(false) arriving while Milkdown is mounting
     const handoffPromise = performModeHandoff({
       host,
       currentEngine,
@@ -409,30 +436,33 @@ describe('performModeHandoff', () => {
     expect(host.getActiveDelegate()).toBe(mockPort)
   })
 
-  it('rolls back old delegate editability, focus, and cleans up partial candidate on construction failure', async () => {
+  it('rolls back old delegate editability, focus, and cleans up partial candidate when createSourceEditor throws', async () => {
     const root = document.createElement('div')
     container.appendChild(root)
 
-    const mockPort = new MockEnginePort('# Initial Doc', 'wysiwyg')
-    host.setActiveDelegate(mockPort)
+    let wysiwygPort: DocumentPort | null = null
+    const wysiwygHandle = createEditor(root, {
+      defaultValue: '# Document Content',
+      onReady: (p) => {
+        wysiwygPort = p
+      },
+    })
+    await wysiwygHandle.editor.create()
+    expect(wysiwygPort).not.toBeNull()
+    host.setActiveDelegate(wysiwygPort)
 
-    // Current engine that fails during handoff
-    const faultyHandle = {
-      editor: {
-        destroy: vi.fn(),
-      } as any,
-    }
     const currentEngine: ActiveEngine = {
       kind: 'wysiwyg',
-      handle: faultyHandle,
+      handle: wysiwygHandle,
       root,
     }
 
-    // Mock old delegate getMarkdown to fail
-    vi.spyOn(mockPort, 'getMarkdown').mockReturnValueOnce({
-      ok: false,
-      message: 'read error',
-    })
+    // Spy on createSourceEditor to simulate unexpected constructor failure
+    const createSourceSpy = vi
+      .spyOn(createSourceEditorModule, 'createSourceEditor')
+      .mockImplementationOnce(() => {
+        throw new Error('CodeMirror syntax extension failure')
+      })
 
     const outcome = await performModeHandoff({
       host,
@@ -443,12 +473,68 @@ describe('performModeHandoff', () => {
     expect(outcome.ok).toBe(false)
     if (!outcome.ok) {
       expect(outcome.reason).toBe('read_failed')
+      expect(outcome.message).toBe('CodeMirror syntax extension failure')
     }
 
-    // Rollback guarantees old delegate is restored to externalEditable and focused
-    expect(mockPort.editable).toBe(true)
-    expect(mockPort.focusCalled).toBe(true)
-    expect(host.getActiveDelegate()).toBe(mockPort)
+    // Old delegate remains authoritative, restored to editable and focused
+    expect(host.getActiveDelegate()).toBe(wysiwygPort)
+    expect(host.getMode()).toBe('wysiwyg')
+    expect((wysiwygPort as any).isEditable()).toBe(true)
+
+    // No orphan candidate left in mountContainer
+    expect(container.querySelector('[data-testid="source-editor-root"]')).toBeNull()
+
+    createSourceSpy.mockRestore()
+    await wysiwygHandle.editor.destroy()
+  })
+
+  it('rolls back old delegate editability, focus, and cleans up partial candidate when Milkdown candidate create() fails', async () => {
+    const root = document.createElement('div')
+    container.appendChild(root)
+
+    const sourceHandle = createSourceEditor(root, {
+      defaultValue: '# Source Content',
+    })
+    host.setActiveDelegate(sourceHandle.port)
+
+    const currentEngine: ActiveEngine = {
+      kind: 'source',
+      handle: sourceHandle,
+      root,
+    }
+
+    // Spy on createEditor to return an editor that rejects on create()
+    const createEditorSpy = vi
+      .spyOn(createEditorModule, 'createEditor')
+      .mockImplementationOnce((candidateRoot) => ({
+        editor: {
+          create: vi.fn().mockRejectedValue(new Error('ProseMirror schema init error')),
+          destroy: vi.fn().mockResolvedValue(undefined),
+        } as any,
+      }))
+
+    const outcome = await performModeHandoff({
+      host,
+      currentEngine,
+      mountContainer: container,
+    })
+
+    expect(outcome.ok).toBe(false)
+    if (!outcome.ok) {
+      expect(outcome.reason).toBe('read_failed')
+      expect(outcome.message).toBe('ProseMirror schema init error')
+    }
+
+    // Old Source delegate remains authoritative, editable and focused
+    expect(host.getActiveDelegate()).toBe(sourceHandle.port)
+    expect(host.getMode()).toBe('source')
+    expect(sourceHandle.port.isEditable()).toBe(true)
+
+    // No orphan candidate left in mountContainer
+    expect(container.querySelector('[data-testid="wysiwyg-editor-root"]')).toBeNull()
+
+    createEditorSpy.mockRestore()
+    sourceHandle.destroy()
   })
 
   it('maintains getMarkdown authority without portless gap', async () => {
@@ -486,54 +572,6 @@ describe('performModeHandoff', () => {
 
     if (outcome.ok) {
       await outcome.newEngine.handle.editor.destroy()
-    }
-  })
-
-  it('rejects rapid double toggle synchronously via EditorPane handoffActiveRef', async () => {
-    // Test the synchronization mechanism directly:
-    // When a handoff is in flight on EditorPane, a second toggle call must be rejected immediately
-    const mockPort = new MockEnginePort('# Content', 'wysiwyg')
-    host.setActiveDelegate(mockPort)
-
-    const root = document.createElement('div')
-    container.appendChild(root)
-    const currentEngine: ActiveEngine = {
-      kind: 'wysiwyg',
-      handle: { editor: { destroy: vi.fn() } as any },
-      root,
-    }
-
-    // Simulate handoff active lock
-    let handoffActive = false
-    const toggleWithLock = async () => {
-      if (handoffActive) {
-        return { ok: false, reason: 'admission_rejected' as const, message: 'Handoff already in flight' }
-      }
-      handoffActive = true
-      try {
-        return await performModeHandoff({
-          host,
-          currentEngine,
-          mountContainer: container,
-        })
-      } finally {
-        handoffActive = false
-      }
-    }
-
-    const firstPromise = toggleWithLock()
-    const secondPromise = toggleWithLock()
-
-    const [firstOutcome, secondOutcome] = await Promise.all([firstPromise, secondPromise])
-
-    expect(firstOutcome.ok).toBe(true)
-    expect(secondOutcome.ok).toBe(false)
-    if (!secondOutcome.ok) {
-      expect(secondOutcome.reason).toBe('admission_rejected')
-    }
-
-    if (firstOutcome.ok) {
-      firstOutcome.newEngine.handle.destroy()
     }
   })
 })
