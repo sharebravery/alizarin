@@ -79,6 +79,12 @@ vi.mock('@/platform', () => ({
       abortSaveAs: vi.fn(),
       materializeUntitled: vi.fn(),
     },
+    recovery: {
+      checkpoint: vi.fn(),
+      clear: vi.fn(),
+      listCandidates: vi.fn(),
+      read: vi.fn(),
+    },
     folders: {
       openFolder: vi.fn(),
       listFolderChildren: vi.fn(),
@@ -184,6 +190,15 @@ beforeEach(() => {
   mockedListFolderChildren.mockResolvedValue({ kind: 'children', children: [] })
   mockedMaterializeUntitled.mockReset()
   mockedMaterializeUntitled.mockResolvedValue({ kind: 'superseded' })
+  vi.mocked(platform.recovery.listCandidates).mockReset()
+  vi.mocked(platform.recovery.listCandidates).mockResolvedValue([])
+  vi.mocked(platform.recovery.checkpoint).mockReset()
+  vi.mocked(platform.recovery.checkpoint).mockResolvedValue({
+    kind: 'checkpointed',
+    recoveryId: 'rec-1',
+  })
+  vi.mocked(platform.recovery.clear).mockReset()
+  vi.mocked(platform.recovery.clear).mockResolvedValue({ kind: 'cleared' })
 })
 
 afterEach(() => {
@@ -213,6 +228,9 @@ describe('R4F document command keyboard shortcuts', () => {
   it('Cmd/Ctrl+S saves the active document with its session and markdown', async () => {
     renderApp()
     await openActiveFile()
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
 
     await pressShortcut('s', { metaKey: true })
 
@@ -510,17 +528,25 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
 })
 
 describe('R4F blocking dialogs disable document shortcuts', () => {
-  it('does not execute document shortcuts while the Dirty Guard dialog is open', async () => {
+  it('does not execute document shortcuts while the protection failure dialog is open', async () => {
     renderApp()
+    await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
     })
+    vi.mocked(platform.recovery.checkpoint).mockRejectedValue({
+      kind: 'write-failed',
+      message: 'journal failed',
+    })
+    mockedSaveDocument.mockResolvedValue({
+      kind: 'conflict',
+    })
     await pressShortcut('n', { metaKey: true })
 
-    const cancelButton = document.querySelector(
-      '[data-testid="dirty-guard-cancel"]',
+    const keepEditingButton = document.querySelector(
+      '[data-testid="lifecycle-error-keep-editing"]',
     ) as HTMLButtonElement
-    expect(cancelButton).not.toBeNull()
+    expect(keepEditingButton).not.toBeNull()
     expect(mockedClearActive).not.toHaveBeenCalled()
 
     await pressShortcut('o', { metaKey: true })
@@ -528,31 +554,24 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     await pressShortcut('S', { metaKey: true, shiftKey: true })
     await pressShortcut('N', { metaKey: true, shiftKey: true })
 
-    expect(mockedOpenDocument).not.toHaveBeenCalled()
+    // openActiveFile already called Open once; blocked shortcut must not grow it.
+    expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
     expect(mockedSaveAsDocument).not.toHaveBeenCalled()
     expect(mockedNewWindow).not.toHaveBeenCalled()
     expect(mockedClearActive).not.toHaveBeenCalled()
 
-    // Canceling the guard restores the shortcuts.
+    // Dismissing the dialog restores shortcuts.
     act(() => {
-      cancelButton.click()
+      keepEditingButton.click()
     })
     await act(async () => {
       await flushTicks()
     })
     expect(document.querySelector('[role="dialog"]')).toBeNull()
 
-    // Shortcuts are restored: New Window runs directly (no guard involved).
+    // Shortcuts are restored: New Window runs directly.
     await pressShortcut('N', { metaKey: true, shiftKey: true })
     expect(mockedNewWindow).toHaveBeenCalledTimes(1)
-
-    // Open on the still-dirty document re-enters the Dirty Guard instead of
-    // being swallowed or queued behind the canceled operation.
-    await pressShortcut('o', { metaKey: true })
-    expect(
-      document.querySelector('[data-testid="dirty-guard-cancel"]'),
-    ).not.toBeNull()
-    expect(mockedOpenDocument).not.toHaveBeenCalled()
   })
 
   it('does not execute document shortcuts while the LifecycleErrorDialog is open', async () => {
