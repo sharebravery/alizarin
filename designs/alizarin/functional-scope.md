@@ -1,27 +1,36 @@
 # Alizarin Design Functional Scope
 
-Status: **R8 Product / UI/UX baseline PROPOSED — awaiting review. `docs/PRD.md` remains the product baseline; Architecture / Technical Design has not started.**
+Status: **current approved design baseline plus R8 Product / UI/UX additions PROPOSED — awaiting review. `docs/PRD.md` is authoritative for product scope; Architecture / Technical Design has not started.**
 
 R3.5–R7 production work is complete. `Alizarin Prototype v6.html` remains the approved editor interaction reference. `Alizarin R8 Prototype v6.html` is the proposed R8 Workspace / desktop UX review artifact.
 
-## Core product behavior represented
+## Existing approved / binding design baseline
 
-- quiet WYSIWYG Markdown writing with Source Mode as a secondary representation;
+Core behavior already established before R8:
+
+- WYSIWYG / Live Preview Markdown editing;
 - ordinary `.md` / `.markdown` files;
-- existing quiet New / Open / Save / Save As / autosave / recovery lifecycle;
-- `Default Workspace` as Alizarin's internal default Markdown document home;
-- normal launch / New Window into Default Workspace context with Untitled ready to write;
-- real Workspace file tree in Sidebar `Files`, without a permanent `Workspace` heading;
-- Files / Outline navigation;
-- app-internal navigation that is single-window-first;
-- OS-originated Markdown opens that preserve existing work and open independently by default;
-- external single-file and FolderContext scenarios without inventing separate user-facing modes;
-- `File → Open Recent` for up to 10 recent named Markdown files, without Sidebar Recent;
-- compact desktop context menus limited to open/open-new-window/reveal and normal editor editing commands;
-- native menu / OS integration Product/UIUX direction;
-- optional word count without permanent status bar;
-- Pure / Paper / Dark / Pompon R8 theme direction;
-- compact single-page Settings dialog with native-menu, titlebar-overflow, Sidebar-footer, and shortcut entry points.
+- New / Open / Save / Save As with dirty/conflict-safe local lifecycle;
+- Open Folder with lightweight Files / Outline sidebar;
+- Source Mode as a secondary capability;
+- Chinese IME-safe editing as a release requirement;
+- selection-triggered formatting toolbar only for meaningful selection;
+- contextual link editing;
+- direct task-list checkbox interaction;
+- contextual table controls only while a table is active;
+- sidebar collapsed by default;
+- transient save/dirty feedback, not a permanent status bar;
+- Pure production theme plus shared theme-token architecture;
+- Paper / Dark / Pompon runtime themes later in R8;
+- settings from menu/shortcut, never required before writing.
+
+Supported v1 design targets remain:
+
+- Windows 11;
+- macOS 14+;
+- Linux deferred.
+
+Native window chrome may differ by platform. Writing behavior, lifecycle semantics and contextual editor interaction must remain equivalent.
 
 ## Quiet-writing interaction contract
 
@@ -31,9 +40,31 @@ At rest:
 page + text + caret
 ```
 
-Workspace-first does **not** add a dashboard, welcome screen, library homepage, permanent toolbar, always-visible file navigator, or user-facing Workspace mode.
+Baseline excludes:
 
-## Default Workspace / external context boundary
+- permanent formatting toolbar;
+- default block drag handles;
+- persistent block `+`;
+- baseline slash menu;
+- current-block boxes/hover chrome around ordinary paragraphs;
+- persistent table/link controls outside active context;
+- startup workspace chooser/editor-mode chooser.
+
+Alizarin is closer to Typora than to Notion, an IDE, a CMS, or a block workspace.
+
+## Brand / shell baseline
+
+- primary mark: simplified pompon chrysanthemum;
+- shared floral geometry reused across themes;
+- theme-specific color/opacity allowed;
+- sidebar floral mark decorative and low contrast;
+- floral decoration never enters the writing column;
+- minimal titlebar and document-dominant layout;
+- titlebar and editor form one continuous visual plane with no full-width horizontal divider/shadow between them.
+
+## Proposed R8 Product / UIUX additions
+
+### Default Workspace / external context boundary
 
 `Default Workspace`:
 
@@ -56,15 +87,17 @@ Routing UX:
 - OS-open cold start → target-file window only, no extra empty Workspace Window;
 - external-file window may use target parent as implicit FolderContext.
 
-Product principle:
-
 > **App-internal navigation is single-window-first; OS-originated document opens preserve existing work and open independently.**
 
-## Sidebar / desktop shell
+### Sidebar / desktop shell
 
 - full-height left split pane;
 - Files / Outline remain the primary views;
 - no permanent `Workspace` heading above the Default Workspace tree;
+- expanded divider is draggable;
+- preferred width `232px`, normal min `200px`, max `360px`;
+- responsive shell may temporarily clamp rendered width without overwriting remembered preferred width;
+- clean first launch remains collapsed;
 - middle navigation area scrolls independently;
 - Settings is a stable low-contrast footer action;
 - macOS traffic lights share compact top chrome with the Sidebar brand layout;
@@ -72,7 +105,7 @@ Product principle:
 - titlebar/editor remain visually quiet and continuous;
 - no Pinned/Favorites or Recent section in R8 v1.
 
-## Open Recent — R8
+### Open Recent — R8
 
 `File → Open Recent` contains recently successfully opened/saved named Markdown files:
 
@@ -84,9 +117,14 @@ Product principle:
 - maximum 10;
 - retained across restart;
 - `Clear Recent` at submenu bottom;
+- selecting an item uses the same current-window Open lifecycle as `Open File…`;
+- current FolderContext remains unchanged;
+- target already owned → focus owner;
+- Open failure leaves current document and FolderContext unchanged and uses the existing Open-failure UX;
+- no Recent-specific lifecycle;
 - no recent folders and no Sidebar Recent section.
 
-## Planned settings — R8
+### Settings / preferences — R8
 
 Compact single-page dialog, live apply, no Apply / Save / Reset:
 
@@ -95,17 +133,21 @@ Compact single-page dialog, live apply, no Apply / Save / Reset:
 - Show word count — off by default;
 - Remember sidebar state — on by default.
 
+Theme, Editor text size, Show word count, and Remember sidebar state are application-wide preferences and persist across restart. Theme, Editor text size, and Show word count immediately synchronize to all currently open windows.
+
 Editor text size changes only WYSIWYG/Source content and derived heading scale, not application chrome.
 
-Remember sidebar state stores only:
+Sidebar current state remains per-window:
 
 - visible/collapsed;
-- Sidebar width;
+- preferred width;
 - Files/Outline active tab.
 
-It does not store tree expansion, scroll position, selected row, external FolderContext or external-folder history.
+Remember sidebar state ON makes the most recently recorded values defaults for future New Window windows and the next launch without forcing other already-open windows to change. OFF does not reset the current window; future windows / launches use `collapsed / 232px / Files`.
 
-## Word count — R8
+It does not remember tree expansion, scroll position, selected row, external FolderContext or external-folder history.
+
+### Word count — R8
 
 - off by default;
 - when enabled, appears in the titlebar right-side metadata area immediately before overflow;
@@ -113,7 +155,7 @@ It does not store tree expansion, scroll position, selected row, external Folder
 - lifecycle saving/conflict/error presentation outranks word count;
 - no permanent status bar.
 
-## Export / Print — R8
+### Export / Print — R8
 
 File menu commands are independent:
 
@@ -123,60 +165,34 @@ File menu commands are independent:
 
 Use neutral derived presentation, do not inherit the active writing theme, and never mutate Markdown source. No unified Export configuration dialog.
 
-## Native menu IA — R8
+### Native menu IA — R8
 
-macOS top level:
+macOS top level: Alizarin / File / Edit / View / Window / Help. Windows top level: File / Edit / View / Window / Help.
 
-- Alizarin
-- File
-- Edit
-- View
-- Window
-- Help
+File contains New Document, New Window, Open File…, Open Folder…, Open Recent, Save, Save As…, Export as HTML…, Export as PDF…, Print…, Close Window. Edit retains normal editing plus R7 Find / Replace. View contains Toggle Sidebar / Files / Outline / Source Mode. macOS Settings belongs in the app menu; Windows Settings belongs in File; Windows About belongs in Help.
 
-Windows top level:
+### Context-menu scope — R8
 
-- File
-- Edit
-- View
-- Window
-- Help
-
-File:
-
-- New Document
-- New Window
-- Open File…
-- Open Folder…
-- Open Recent
-- Save
-- Save As…
-- Export as HTML…
-- Export as PDF…
-- Print…
-- Close Window
-
-Edit retains normal editing plus R7 Find / Replace. View contains Toggle Sidebar / Files / Outline / Source Mode. macOS Settings belongs in the app menu; Windows Settings belongs in File; Windows About belongs in Help.
-
-## Context-menu scope — R8
-
-Markdown file:
-
-- Open;
-- Open in New Window;
-- Show in Finder / Show in File Explorer.
-
-Folder:
-
-- Show in Finder / Show in File Explorer.
-
-Editor:
-
-- normal Cut / Copy / Paste / Select All semantics.
+Markdown file: Open / Open in New Window / Show in Finder or File Explorer. Folder: Show in Finder or File Explorer. Editor: normal Cut / Copy / Paste / Select All semantics.
 
 No Pin, Trash/Delete, rename, move, duplicate or other file-management actions.
 
-## Explicit R8 v1 non-scope
+## Existing explicit non-scope — preserved
+
+Do not design or imply implementation without future approval:
+
+- full workspace/project management;
+- general file-manager rename/move/drag-drop workflows;
+- command palette as baseline;
+- focus/typewriter mode;
+- frontmatter editor UI;
+- Mermaid/Math/lint/broken-link systems;
+- plugin/extension marketplace;
+- AI/chat/collaboration/cloud/account features;
+- database/canvas/backlink/graph concepts;
+- Linux release support in v1.
+
+## Additional explicit R8 v1 non-scope
 
 - Pinned / Favorites;
 - in-app Trash / Recycle Bin / Delete;
@@ -208,7 +224,9 @@ Do not list `Workspace Window`, `External File Window`, or external FolderContex
 ## Current gates
 
 - R3.5 editor design / production editor: ✅ approved and implemented;
-- R4 lifecycle UX / implementation: ✅ complete;
+- Pre-R4 platform foundation: ✅ complete;
+- R4 lifecycle UX: ✅ approved;
+- R4 lifecycle implementation: ✅ complete;
 - R5 Markdown fidelity / lifecycle hardening: ✅ complete;
 - R6 folder/sidebar + quiet persistence: ✅ complete;
 - R7 Source Mode / Find / Replace: ✅ complete;
