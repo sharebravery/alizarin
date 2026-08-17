@@ -1,6 +1,6 @@
 # Alizarin — Implementation Plan
 
-Status: **R7 complete; R8 Product / UIUX baseline PROPOSED — awaiting review; Architecture / Technical Design not started**
+Status: **R7 complete; R8 APPROVED — Product & UIUX Design Gate PASS; Architecture / Technical Design not started**
 
 ## 1. Progress
 
@@ -21,15 +21,15 @@ Status: **R7 complete; R8 Product / UIUX baseline PROPOSED — awaiting review; 
 - ✅ R6 — Folder/sidebar + multi-window routing
 - ✅ R6.5 — quiet persistence / recovery lifecycle
 - ✅ R7 — Source Mode + find/replace
-- ◐ R8 Product / UIUX Design Gate — **PROPOSED, awaiting review**
-- ○ R8 Architecture / Technical Design — after Product/UIUX approval
+- ✅ R8 Product & UIUX Design Gate — **PASS / APPROVED**
+- ○ R8 Architecture / Technical Design — next gate
 - ○ R8 binding RFC / implementation slices — after Architecture approval
 
 R3.5B is complete and accepted in the real macOS Tauri application, including manual pointer/IME acceptance. P0 historically passed the Windows + macOS platform gate. R4 is complete. R5A/R5B characterized the real production Markdown/file round-trip and resolved the two LOSSY items recorded by R5A. R5C completed the external-change conflict hardening checkpoint with no production save/lifecycle algorithm change required.
 
 Owner decision — 2026-08-16: the remaining R5 Windows 11/WebView2 Phase / Integration Gate is explicitly deferred and no longer blocks R6 implementation. This is a scheduling/risk decision, **not** evidence that the gate passed. The Windows/WebView2 obligation remains binding before v1 release and may be pulled forward earlier if R6/R7 exposes platform-sensitive behavior.
 
-The UI Foundation checkpoint and R5 fidelity/conflict work are complete. R6/R6.5/R7 are now complete. Draft PR #54 is the current R8 Product / UIUX review gate. Do not reopen completed UI Foundation, product design, lifecycle architecture, editor architecture, or R5A/R5B/R5C work unless a new regression is reproduced. Do not begin R8 implementation or make Architecture decisions from this plan until that Product/UIUX gate is explicitly approved.
+The UI Foundation checkpoint and R5 fidelity/conflict work are complete. R6/R6.5/R7 are now complete. R8 Product & UIUX Design Gate is PASS / APPROVED. Do not reopen completed UI Foundation, product design, lifecycle architecture, editor architecture, or R5A/R5B/R5C work unless a new regression is reproduced. Do not begin R8 implementation or make Architecture decisions from this plan until the Architecture / Technical Design gate is completed.
 
 ## 2. Execution contract
 
@@ -262,9 +262,9 @@ R7 is complete. Its binding constraints remain:
 
 The completed product result is still one logical Markdown document across modes with platform-appropriate shortcuts and UI behavior.
 
-## 10. R8 — Product / UIUX scope proposal
+## 10. R8 — Approved Product / UIUX baseline
 
-Status: **PROPOSED — awaiting Product/UIUX review. Do not implement yet.**
+Status: **APPROVED — Product & UIUX Design Gate PASS. Architecture / Technical Design has not started; do not implement yet.**
 
 R8 route-level scope remains:
 
@@ -441,7 +441,7 @@ Do not achieve visual parity by replacing native Windows controls with macOS-lik
 
 ### 10.10 Gate rule
 
-Draft PR #54 remains Product/UIUX review. Do not write or hand off implementation tasks from this section until Product/UIUX is explicitly approved and a subsequent R8 Architecture / Technical Design gate freezes the technical model.
+R8 Product & UIUX Design Gate is PASS / APPROVED. Do not write or hand off implementation tasks from this section until the subsequent R8 Architecture / Technical Design gate freezes the technical model.
 
 ## 11. Test stack
 
