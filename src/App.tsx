@@ -375,12 +375,6 @@ function App() {
     handleNewWindow,
   ])
 
-  useEffect(() => {
-    return () => {
-      editorHostRef.current?.destroy()
-    }
-  }, [])
-
   const bindDocumentPort = useCallback((port: DocumentPort) => {
     editorHostRef.current?.setActiveDelegate(port)
   }, [])
