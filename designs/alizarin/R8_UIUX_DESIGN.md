@@ -146,6 +146,11 @@ Rules:
 - `Outline` derives from the active document;
 - the middle navigation region scrolls independently;
 - `Settings` remains a low-contrast persistent footer action and does not scroll away;
+- when expanded, the Sidebar divider is directly draggable to resize the Sidebar;
+- default / preferred Sidebar width is `232px`;
+- normal resize range is `200px` minimum to `360px` maximum;
+- when window space is insufficient, the responsive shell may temporarily clamp the rendered Sidebar below its preferred width; this temporary clamp does not overwrite the remembered preferred width;
+- clean first launch remains collapsed;
 - no `Pinned`, Favorites, or Recent section is added in R8 v1;
 - no permanent status bar is added.
 
@@ -195,6 +200,11 @@ Rules:
 - maximum 10 entries;
 - retained across app restarts;
 - submenu ends with `Clear Recent`;
+- selecting an item is app-internal navigation and uses the same current-window Open lifecycle as `Open File…`;
+- current FolderContext remains unchanged;
+- if the target is already owned by another Alizarin window, focus that owner;
+- if Open fails, the current document and FolderContext remain unchanged and the existing Open-failure UX is used;
+- do not create a separate Recent-specific lifecycle;
 - no `Recent` section in the Sidebar;
 - no recent-folders list in R8 v1.
 
@@ -218,11 +228,17 @@ The dialog contains only:
 
 Behavior:
 
+- Theme, Editor text size, Show word count, and Remember sidebar state are application-wide preferences;
+- all four persist across application restart;
 - changes live-apply;
+- Theme, Editor text size, and Show word count immediately synchronize to all currently open windows;
+- Remember sidebar state controls defaults for future windows / launches and does not force-change the current Sidebar state of other already-open windows;
 - closing the dialog keeps the applied settings;
 - no Apply button;
 - no Save button;
 - no Reset button.
+
+This section freezes user-visible preference behavior only. It does not choose preference authority, storage format, Rust state, or synchronization implementation.
 
 ### Editor text size
 
@@ -243,11 +259,21 @@ It does **not** independently resize Sidebar, menus, Settings, titlebar, or othe
 
 Default: **ON**.
 
-It remembers only:
+The Sidebar's current state remains per-window:
 
 - visible / collapsed state;
-- Sidebar width;
+- preferred width;
 - active `Files` / `Outline` tab.
+
+When **Remember sidebar state = ON**:
+
+- the most recently recorded per-window values become the defaults for future `New Window` windows and the next application launch;
+- this does not force-change other already-open windows.
+
+When **Remember sidebar state = OFF**:
+
+- the current window is not immediately reset;
+- future `New Window` windows and the next application launch use the baseline defaults: collapsed, `232px`, `Files`.
 
 It does **not** remember:
 
