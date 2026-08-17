@@ -2,288 +2,393 @@
 
 Status: **PROPOSED — awaiting Architecture / Technical Design review**
 
-This RFC translates the approved R8 Product / UIUX baseline into a minimal technical model. It also records the small Product/UIUX amendment agreed after PR #54: the Default Workspace location is user-selectable and takes effect on the next full app launch, and the Files sidebar gains basic filesystem organization actions.
+This RFC translates the approved R8 Product / UIUX baseline into one minimal technical model. R8 keeps the existing document/file-safety architecture and adds application preferences, Default Workspace routing, lightweight Files management, recent files, native integration, export/print, and startup coordination.
 
-R8 keeps the existing document/file-safety architecture. It adds application preferences, recent files, native application integration, lightweight file-management commands, export/print, and startup/window coordination without creating a second document lifecycle or workspace system.
+The central R8 simplification is:
 
-## 1. Architecture goals
+> All editor windows use the same state, editor stack and lifecycle. The only difference is how their initial `FolderContext` is chosen when the window is born.
 
-R8 should preserve the existing model:
+There is no second Workspace document model and no persistent external-window type.
 
-- one active logical document per editor window;
-- ProseMirror/CodeMirror remain content authorities;
-- Rust remains canonical file identity, ownership, and privileged filesystem authority;
-- `DocumentLifecycleController` remains the renderer lifecycle authority;
-- `FolderContext` remains per-window navigation context;
-- `path_owners` remains the only canonical-file → editing-window ownership map;
-- renderer code reaches privileged behavior only through typed `src/platform/` seams.
+## 1. Existing authorities remain binding
 
-The R8 additions should fit around those authorities rather than replace them.
+R8 preserves the current authority split:
 
-## 2. Default Workspace
+1. active editor engine — current Markdown/selection/history/composition;
+2. renderer `DocumentLifecycleController` — session/display projection, dirty/edit revision, transition presentation;
+3. Rust — canonical file identity, `FileSession`, ownership, baseline/envelope, pending identity operations and privileged filesystem work.
 
-### 2.1 Representation
-
-Default Workspace is a product concept, not a new state model.
-
-A normal Workspace-context editor window continues to use the existing `WindowState` shape:
+Existing structures remain the basis:
 
 ```text
+Documents
+├── windows: label -> WindowState
+├── path_owners: canonical file -> owner window label
+└── pending_ops
+
 WindowState
 ├── epoch
 ├── active: Option<FileSession>
 └── folder: Option<FolderContext>
 ```
 
-The Default Workspace is represented by a normal `FolderContext` whose canonical root is the current configured Workspace directory.
+`path_owners` remains the only canonical-file → editing-window ownership map.
 
-No separate `WorkspaceState`, `WorkspaceWindow`, or document authority is required.
+No full Markdown is added to Rust, Zustand, preferences or recent-file state.
 
-### 2.2 Shared resolver
+Renderer → Rust privileged calls continue to go through typed `src/platform/` seams.
 
-R8 introduces one Rust workspace-path authority used by:
+## 2. Unified window model
 
-- normal app launch;
-- `New Window`;
-- quiet-persistence materialization;
-- Workspace Files sidebar bootstrap.
+### 2.1 No `WindowKind`
 
-The current default remains the existing platform Documents directory plus `Alizarin`.
+R8 does not add `WorkspaceWindow`, `ExternalFileWindow`, `WindowKind`, separate controllers, or separate lifecycle implementations.
 
-The existing quiet-persistence path resolution in `materialize.rs` should be refactored to call this shared resolver instead of maintaining a second implementation.
+The reserved Tauri label `main` is only the application anchor used for Default Workspace routing and presentation. Dynamic windows continue to use `editor-*` labels.
 
-### 2.3 Configurable Workspace location
+After bootstrap, every visible editor window behaves through the same:
 
-Settings adds `Workspace Folder` with a native folder picker.
+- `WindowState`;
+- `DocumentLifecycleController`;
+- `FileSession`;
+- Files/Outline sidebar implementation;
+- editor stack;
+- save/open/dirty/conflict lifecycle;
+- filesystem-management commands.
 
-Behavior is intentionally simple:
+A window is not reclassified when its active document later changes path through Save As, rename, move, or sidebar navigation.
+
+### 2.2 The only birth-time difference
+
+Normal application launch:
+
+```text
+main
+├── active = writable Untitled / normal main lifecycle state
+└── folder = Default Workspace FolderContext
+```
+
+A new secondary window created for a concrete Markdown file:
+
+```text
+editor-N
+├── active = target FileSession after normal Open commit
+└── folder = target file's canonical parent FolderContext
+```
+
+The secondary window is created hidden, receives its parent `FolderContext`, runs the existing Open prepare/replace/commit lifecycle, and is shown only when ready. If target preparation fails, the hidden secondary window is destroyed rather than exposing a blank secondary window.
+
+Visible `editor-*` windows therefore originate from a concrete Markdown file; Alizarin does not expose a generic blank `New Window` command.
+
+### 2.3 Sidebar identity
+
+Both `main` and `editor-*` use the same Files/Outline sidebar.
+
+- `main` Files root is the effective Default Workspace root.
+- `editor-*` Files root is the parent directory captured when that window was created.
+
+This is Typora-style directory context: opening a file externally gives that document window a sidebar for the file's containing directory.
+
+Window role is not communicated through a second theme/background color. `main` may use one restrained Workspace/Home root marker in the sidebar/titlebar; secondary windows use the ordinary folder identity. Theme remains Pure/Paper/Dark/Pompon in both.
+
+## 3. Default Workspace runtime
+
+### 3.1 Effective root
+
+R8 factors the existing `Documents/Alizarin` resolver out of quiet materialization into one Rust Workspace resolver.
+
+At process startup Rust resolves one canonical **effective Workspace root**. It is used by:
+
+- `main` bootstrap;
+- quiet materialization;
+- normal Open routing;
+- OS/file-association routing;
+- recreation of `main` after it has been closed.
+
+This root is application routing state only; it is not document content/session authority.
+
+A minimal application-wide shape is sufficient:
+
+```text
+WorkspaceRuntime
+└── effective_root: CanonicalPath
+```
+
+### 3.2 Configurable Workspace Folder
+
+Settings includes `Workspace Folder → Change…` using a native folder picker.
 
 ```text
 choose existing directory
 → validate/canonicalize
-→ persist as next-launch Workspace directory
-→ current windows remain unchanged
-→ next full app launch uses the new directory
+→ persist as next-launch Workspace preference
+→ current effective_root and all current windows remain unchanged
+→ next full launch resolves the new effective_root
 ```
 
-Changing the setting does not migrate or copy files. The previous directory remains ordinary user-owned filesystem content.
+There is no migration, copy, merge, scan or conversion step.
 
-The renderer receives display-safe Workspace location information for Settings presentation; the canonical path stays in Rust/store authority.
+If the configured directory is unavailable on the next launch, Alizarin falls back to the default system Documents + `Alizarin` directory and shows one concise recoverable notice.
 
-If the configured Workspace path cannot be used on a later launch, startup falls back to the default `Documents/Alizarin` Workspace and exposes one concise recoverable notice.
+The persisted next-launch path and the current process `effective_root` are deliberately separate so changing Settings cannot silently reroute an already-running app.
 
-## 3. Application state and lock domains
+## 4. One open-routing seam
 
-The existing `Documents` and `PathLanes` architecture remains binding.
+R8 separates **window selection** from the existing **document Open lifecycle**.
 
-R8 adds separate application-wide state domains rather than extending `Documents`:
+A small Rust routing seam chooses the destination window; after that, the target is opened by the existing prepare/replace/commit lifecycle. It never becomes a second file reader or session authority.
+
+### 4.1 Ownership always wins
+
+For every route that targets a canonical file:
 
 ```text
-AppState
-├── next_editor_index
-├── documents: Mutex<Documents>
-├── path_lanes: PathLanes
-├── preferences: RwLock<PreferencesState>
-├── recent_files: Mutex<RecentFiles>
-└── external_open: Mutex<ExternalOpenCoordinator>
+target already in path_owners
+→ focus existing owner
+→ do not create a second editing authority
 ```
 
-The exact Rust lock primitive may be finalized during implementation, but these domains remain independent. No preference/store I/O occurs while holding `Documents`; no `Documents` lock crosses await or filesystem work.
+This check has higher priority than Workspace membership.
 
-`PreferencesState`, `RecentFiles`, and external-open queues are not document/session authorities and never store Markdown.
+### 4.2 Sidebar navigation
 
-## 4. Preferences
+A normal Files-row click is local navigation:
 
-### 4.1 Authority
+```text
+current window FolderContext + Rust-issued entry id
+→ existing current-window Open lifecycle
+→ FolderContext unchanged
+```
 
-Rust owns application-wide persisted preferences. Renderer windows hold only projections needed for presentation.
+This rule is identical in `main` and `editor-*`.
 
-Persisted R8 preferences:
+Therefore a secondary window can browse and switch among Markdown files in the directory shown by its sidebar without creating additional windows.
+
+### 4.3 Explicit `Open in New Window`
+
+For a Files-row `Open in New Window`:
+
+```text
+resolve canonical target
+→ owner exists? focus owner
+→ otherwise create hidden editor-N
+→ initial FolderContext = target canonical parent
+→ run existing Open lifecycle
+→ show ready window
+```
+
+If the file is already the active/owned file in another window, R8 does not transfer ownership merely to satisfy `Open in New Window`.
+
+### 4.4 App-level Open File / Open Recent / OS-open
+
+For a normal app-level target:
+
+```text
+resolve canonical target
+→ owner exists? focus owner
+→ target belongs to effective Workspace?
+   yes → ensure/focus main and open there
+   no  → create editor-N with target parent FolderContext and open there
+```
+
+Workspace membership is computed from canonical identities under the canonical effective root; renderer path strings do not decide it.
+
+This means a Finder/Explorer double-click of a file inside the Default Workspace routes to `main`. A double-click of an unowned file outside the Workspace creates a secondary document window whose Files sidebar shows that file's directory.
+
+`Open Recent` uses the same routing seam after resolving its opaque recent id.
+
+### 4.5 New Document
+
+`New Document` always targets `main`:
+
+```text
+main exists → focus main → existing dirty guard/new-document lifecycle
+main absent → recreate main with effective Workspace FolderContext → new document lifecycle
+```
+
+There is no secondary Untitled-window lifecycle.
+
+### 4.6 Generic New Window / Open Folder
+
+R8 removes the generic user-facing `New Window` command.
+
+The simplified R8 directory model also does not require a generic `Open Folder` command: FolderContext is established at window birth from either the Default Workspace root or a concrete file's parent directory. Arbitrary directories are entered by opening a Markdown file in them.
+
+This keeps `FolderContext` stable as navigation context rather than turning it into a second project/workspace state machine.
+
+## 5. Startup and OS integration
+
+### 5.1 Normal launch
+
+```text
+resolve preferences + effective Workspace
+→ create main hidden
+→ establish Workspace FolderContext
+→ restore supported main geometry
+→ renderer/editor ready
+→ show
+→ focus editor
+```
+
+No splash or loading animation is introduced.
+
+### 5.2 Cold OS-open
+
+Cold file-association launch does not first show an Untitled Workspace window.
+
+- target inside effective Workspace → bootstrap `main` directly around that target;
+- target outside effective Workspace → bootstrap only an `editor-*` window around that target;
+- target already becoming owned through a concurrent route → converge on that owner.
+
+### 5.3 Running-app OS-open
+
+Use official single-instance/file-open integration and feed requests into one small pending `ExternalOpenCoordinator`.
+
+It stores only pending routing requests needed to bridge Tauri app events to renderer readiness. It does not own documents.
+
+Sources remain:
+
+- Windows cold-start arguments;
+- Windows already-running single-instance callback arguments;
+- macOS `RunEvent::Opened` file URLs.
+
+Only local `.md` / `.markdown` targets enter Markdown routing.
+
+## 6. Preferences and sidebar state
+
+Rust owns application-wide persisted preferences using official `tauri-plugin-store`.
 
 ```text
 PreferencesV1
 ├── theme: Pure | Paper | Dark | Pompon
-├── editor_text_size: integer 13..24
+├── editor_text_size: 13..24
 ├── show_word_count: bool
 ├── remember_sidebar_state: bool
 ├── sidebar_seed
-│   ├── open: bool
-│   ├── preferred_width: integer 200..360
+│   ├── open
+│   ├── preferred_width: 200..360
 │   └── view: Files | Outline
-└── workspace_folder: configured folder identity/location
+└── workspace_folder: next-launch configured directory
 ```
 
-Default values follow the approved Product/UIUX baseline.
+Renderer windows receive typed projections only.
 
-### 4.2 Persistence
+Theme, text size and word count live-sync to all open windows through a narrow `preferences-changed` event.
 
-Use official `tauri-plugin-store` from Rust.
+Current sidebar state remains per-window Zustand state. Because all windows use the same sidebar shell, the same remembered seed can initialize future windows; R8 does not need separate Workspace/external sidebar preference models.
 
-Rust validates persisted values on load. Invalid individual values fall back to their defaults rather than becoming renderer state.
+Resize behavior remains:
 
-The renderer does not receive a raw Store API.
+- default 232px;
+- min 200px;
+- max 360px;
+- responsive effective clamp never overwrites preferred width;
+- persist preferred width on pointer-up rather than every pointer move.
 
-Typed platform surface:
+## 7. Lightweight Files management
 
-```text
-get_preferences()
-update_preferences(patch)
-preferences-changed event
-choose_workspace_folder()
-```
+The Files sidebar is a lightweight filesystem organizer for the current window's `FolderContext`, regardless of whether the window is `main` or `editor-*`.
 
-Theme, editor text size, and word count changes live-sync to all open editor windows. Workspace-folder changes are persisted immediately but applied only on the next full launch.
-
-### 4.3 Sidebar state
-
-Current sidebar UI state remains per-window renderer state in Zustand:
-
-- open/collapsed;
-- Files/Outline view;
-- preferred width.
-
-`Remember sidebar state` only controls whether the latest current-window values update the persisted future-window seed.
-
-Sidebar resizing uses a direct divider interaction. During drag, only renderer state changes. The remembered preferred width is persisted when the resize interaction completes, not on every pointer move.
-
-Responsive layout may render a narrower effective width without changing the preferred width.
-
-## 5. Lightweight Files sidebar management
-
-R8 upgrades Files from a read-only navigator to lightweight Markdown-folder management while keeping Rust authoritative over real paths.
-
-Supported commands:
+Supported R8 actions:
 
 - New Markdown File;
 - New Folder;
-- Rename file/folder;
-- Move file/folder to system Trash / Recycle Bin;
-- Show in Finder / Show in File Explorer.
+- Rename;
+- drag-to-move within the current FolderContext;
+- Move to system Trash / Recycle Bin;
+- Show in Finder / File Explorer;
+- Open;
+- Open in New Window.
 
-Renderer tree entries continue to use Rust-issued relative entry IDs under the current `FolderContext`. Filesystem mutation commands take those IDs or a Rust-selected parent target rather than arbitrary absolute paths.
+Renderer tree entries remain Rust-issued relative IDs. Rust re-resolves source and destination against the current FolderContext at operation time.
 
-### 5.1 Create
+### 7.1 Shared move core
 
-Creation is scoped to the current FolderContext and validated in Rust.
-
-`New Markdown File` creates a real `.md` file with no-clobber semantics and refreshes the affected tree branch. Opening the created file uses the existing Open lifecycle.
-
-`New Folder` creates a directory under the selected/current FolderContext location and refreshes the affected branch.
-
-### 5.2 Rename
-
-Rename is a Rust filesystem identity operation.
-
-For an unopened item:
+Rename and drag-to-move should converge on one Rust path-mutation core:
 
 ```text
-validate entry
-→ perform rename
-→ refresh tree
+source entry id + destination parent/root + requested basename
+→ re-resolve/canonicalize under FolderContext
+→ serialize relevant source/destination identities
+→ validate no overwrite / no self-descendant move
+→ filesystem rename/move
+→ update affected active single-file ownership identity when applicable
+→ typed result
+→ refresh affected tree branches
 ```
 
-For an actively owned Markdown file, rename must update the owning `FileSession.canonical_path` and `path_owners` atomically with respect to Alizarin's document identity model. The owning window keeps the same logical document/session lineage.
+The renderer never submits an authoritative absolute path.
 
-Renaming a folder that contains active Alizarin documents must preserve ownership identities for those active descendants or reject the operation until the implementation can update them safely as one coherent operation. This behavior is part of the architecture review and test matrix.
+For v1, if a folder rename/move/trash would affect one or more active descendant `FileSession`s, reject the folder operation instead of implementing a multi-document identity transaction. A directly active single Markdown file may be renamed/moved after the operation safely updates its `FileSession.canonical_path` and `path_owners` under the existing file-safety lock order.
 
-### 5.3 Trash
+Filesystem success followed by an unexpected in-memory identity revalidation failure is fail-closed and must surface as an explicit consistency error; implementation must not invent an unverified filesystem rollback.
 
-Use the platform system Trash / Recycle Bin rather than permanent deletion.
+### 7.2 Trash
 
-An unopened item can be moved to Trash after Rust validation.
+Use native system Trash / Recycle Bin semantics, not permanent deletion.
 
-If the target is the current or another owned document, the product flow first coordinates with that owning window's existing dirty guard. After approval, ownership/session state is cleared consistently and the filesystem item is moved to Trash.
+An owned active file first goes through the existing dirty/close approval flow. Folder trash containing active descendant sessions is rejected in v1.
 
-The renderer never performs raw delete operations directly.
+### 7.3 Create
 
-## 6. Recent files
+`New Markdown File` uses no-clobber semantics and then opens through the existing Open lifecycle if the UI requests it.
 
-Recent files are application-wide Rust state persisted with app-private metadata.
+`New Folder` creates beneath the selected/current FolderContext location and refreshes the affected branch.
 
-Persistent item:
+## 8. Recent files
+
+Recent files are separate Rust-owned persistent metadata, not part of `Documents`.
 
 ```text
 RecentFile
-├── id: opaque stable id
+├── id: opaque renderer-facing id
 ├── canonical_path: Rust-only
 └── display_name
 ```
 
 Rules:
 
-- maximum 10;
-- MRU ordering;
-- canonical identity deduplication;
-- successful named Markdown opens/saves/materialization update the list;
-- `Clear Recent` clears only history metadata.
+- max 10 MRU;
+- canonical dedupe;
+- successful named Open/Save/Save As/quiet materialization update the list;
+- Untitled/folders excluded;
+- Clear Recent clears only history metadata.
 
-Renderer-facing list contains only opaque id + display name.
+`open_recent(id)` resolves the target in Rust, then calls the same open-routing seam in §4. Failed/missing targets leave current document/window context untouched.
 
-`open_recent(id)` resolves the canonical path in Rust and delegates to the existing Open preparation/core. Missing targets return the normal Open failure surface and may be removed from Recent after the failed resolution.
+## 9. Application state and lock domains
 
-## 7. Window bootstrap and geometry
-
-R8 introduces one editor-window bootstrap sequence for both `main` and dynamic `editor-*` windows.
+R8 keeps application domains separate:
 
 ```text
-create hidden editor window
-→ load validated preference projection
-→ restore supported window geometry
-→ establish initial FolderContext
-→ attach optional pending OS-open request
-→ renderer/editor ready
-→ show window
-→ editor receives supported focus
+AppState
+├── next_editor_index
+├── documents: Mutex<Documents>
+├── path_lanes: PathLanes
+├── workspace_runtime: WorkspaceRuntime
+├── preferences: PreferencesState
+├── recent_files: RecentFiles
+└── external_open: ExternalOpenCoordinator
 ```
 
-There is no startup splash screen or loading animation. The hidden bootstrap exists to avoid theme, geometry, Untitled, or OS-open visual flashes.
+Exact lock wrappers may follow existing conventions, but authority boundaries are fixed.
 
-Use official `tauri-plugin-window-state` for window geometry. Persist only position, size, and maximized state. R8 does not restore a prior document session or prior window count.
+Rules:
 
-## 8. Single instance and OS-open routing
+- never hold `Documents` while waiting on dialogs, filesystem I/O or preference-store I/O;
+- existing File Safety lock ordering remains binding;
+- preferences/recent/workspace runtime never store Markdown;
+- `WorkspaceRuntime` is routing configuration only;
+- file mutation reuses `PathLanes` rather than adding an unrelated global filesystem mutex.
 
-Use official `tauri-plugin-single-instance`.
+## 10. Native menus and semantic commands
 
-OS file requests converge into one small Rust `ExternalOpenCoordinator` and then into the existing Open authority.
+Use Tauri native Menu APIs.
 
-Sources:
-
-- Windows cold start: process arguments;
-- Windows while already running: single-instance callback arguments;
-- macOS file-open events: Tauri `RunEvent::Opened`.
-
-Only `.md` / `.markdown` targets enter document-open routing.
-
-Routing:
-
-```text
-canonical target already owned
-→ focus owner
-
-cold-start target not owned
-→ use main editor window
-→ parent directory becomes implicit FolderContext
-→ no extra empty Workspace window
-
-running app target not owned
-→ create independent standard editor window
-→ parent directory becomes implicit FolderContext
-```
-
-A pending external-open request stores only the information needed to bridge Rust application startup/window creation to the existing Open prepare/commit lifecycle. It does not create a second file read, session model, or renderer lifecycle.
-
-Destroyed windows and stale pending requests are discarded safely; a target already claimed by another window at commit time resolves through the normal existing-owner rule.
-
-## 9. Native menus and commands
-
-Use Tauri core native Menu APIs from Rust.
-
-Shared semantic product commands include:
+R8 menu commands include:
 
 - New Document;
-- New Window;
 - Open File;
-- Open Folder;
 - Open Recent;
 - Save / Save As;
 - Export HTML;
@@ -294,191 +399,192 @@ Shared semantic product commands include:
 - Toggle Sidebar / Files / Outline / Source Mode;
 - Quit.
 
-Standard platform edit commands may use native predefined menu items where appropriate.
+The generic `New Window` and `Open Folder` items are removed from the R8 command model.
 
-Product menu events are routed as narrow semantic events to the relevant focused editor window. Titlebar actions, keyboard shortcuts, and native menu actions ultimately call the same existing renderer handlers/controllers.
+`Open in New Window` remains a Files-row/context action.
 
-## 10. App-wide Quit
+Product commands are narrow semantic events routed to the relevant renderer handler/controller; menu/titlebar/shortcut paths do not duplicate Save/Open implementations.
 
-R8 needs coordinated multi-window quit without duplicating the document dirty-guard algorithm.
+## 11. App-wide Quit
 
-A small app-level quit coordinator runs an approval phase first:
-
-```text
-Quit requested
-→ each editor window asks its existing DocumentLifecycleController for close approval
-→ Save/Discard/Cancel semantics remain the existing dirty guard
-→ no window is destroyed during approval phase
-→ any Cancel aborts whole app quit
-→ all approve → application exits
-```
-
-Window destruction remains authoritative cleanup for Rust `WindowState` and path ownership.
-
-## 11. Reveal in file manager
-
-Use official `tauri-plugin-opener` from Rust for Finder / Explorer reveal.
-
-Renderer commands stay task-oriented:
+A small app-level Quit coordinator performs approval before destruction:
 
 ```text
-reveal_active_document()
-reveal_folder_entry(entry_id)
+Quit
+→ ask every visible editor window's existing DocumentLifecycleController for close approval
+→ Save/Discard/Cancel use existing dirty semantics
+→ destroy none during approval phase
+→ any Cancel aborts whole Quit
+→ all approve → app exits
 ```
 
-Rust resolves the real canonical path from `FileSession` or `FolderContext + entry_id` and invokes the native reveal operation.
+Previously approved Discard choices are not destructive until the final app exit, so a later Cancel cannot silently lose another window's dirty document.
 
-## 12. Word count
+## 12. Reveal, word count, export and print
 
-Word count is renderer/editor-derived presentation state, not Rust document state.
+### Reveal
 
-Implement one pure metrics seam over the current logical Markdown text. WYSIWYG and Source Mode query the same logical document content through the existing editor/document boundary and therefore produce the same result.
+Use official `tauri-plugin-opener` from Rust. Rust derives real paths from `FileSession` or `FolderContext + entry id`.
 
-No second Markdown store is introduced.
+### Word count
 
-## 13. Export and print
+Renderer-only presentation derived from the current logical Markdown seam. WYSIWYG and Source query the same logical document. No Rust document state is added.
 
-### 13.1 HTML
-
-HTML export is derived output:
+### HTML export
 
 ```text
 current logical Markdown
-→ existing Markdown schema/parser
-→ ephemeral neutral export document
-→ sanitized/controlled HTML
-→ Rust native Save dialog
+→ existing Markdown parser/schema
+→ ephemeral neutral export representation
+→ derived HTML
+→ native Save
 → atomic .html write
 ```
 
-Export never updates `FileSession`, dirty state, source Markdown, or document identity.
+Derived output never mutates source identity/dirty state.
 
-### 13.2 Print and PDF
+### Print / PDF
 
-Use a neutral print presentation and the standard webview print path.
+Use the neutral print surface and standard system print path. R8 `Export as PDF…` uses system print-to-PDF rather than introducing a second browser/PDF engine.
 
-`Print…` opens the operating-system print UI.
+## 13. Window geometry
 
-For R8 v1, `Export as PDF…` uses the system print-to-PDF capability from the same neutral print surface. This keeps PDF behavior on the supported public webview/OS path and avoids adding a second browser/PDF rendering engine.
+Use official `tauri-plugin-window-state` for supported geometry restoration without document/session restoration.
 
-## 14. File associations and packaging
+Persist only position, size and maximized state. Do not persist visibility/fullscreen/document identity/window count.
 
-Use Tauri bundle file associations for:
+Normal launch recreates only the Workspace anchor. Secondary editor windows are created only in response to concrete file-open actions, never because an old dynamic label existed in stored geometry.
+
+## 14. File associations and dependencies
+
+Bundle file associations:
 
 - `.md`;
 - `.markdown`.
 
-The packaged app advertises support for these document types without taking generic `.txt` ownership.
-
-File association routing feeds the OS-open coordinator described above.
-
-## 15. Approved R8 production dependencies
-
-R8 may add these official Rust-side Tauri plugins:
+Approved official Rust-side Tauri plugins:
 
 - `tauri-plugin-store`;
 - `tauri-plugin-single-instance`;
 - `tauri-plugin-opener`;
 - `tauri-plugin-window-state`.
 
-Basic file create/rename operations use Rust standard filesystem APIs within the existing narrow command/core architecture. System Trash / Recycle Bin integration may use one focused, maintained Rust crate if no suitable official Tauri API exists; the dependency must remain Rust-side and task-specific.
+Basic create/rename/move uses Rust filesystem APIs within the existing command/core boundary. System Trash may use one focused maintained Rust crate if no suitable official Tauri API exists.
 
-No new renderer runtime dependency is required by this RFC.
+No new renderer runtime dependency is required by this RFC. Internal sidebar drag may start with standard browser drag/pointer behavior; any DnD library requires evidence from real WKWebView/WebView2 behavior before addition.
 
-## 16. Failure and concurrency rules
+## 15. Failure and concurrency rules
 
-Architecture acceptance must explicitly cover:
+Architecture acceptance must cover at least:
 
-- corrupt/missing preference store;
-- configured Workspace missing or inaccessible at next launch;
-- concurrent preference updates from multiple windows;
-- stale sidebar resize persistence;
-- Recent target missing/renamed externally;
-- Recent open racing another window claiming the same path;
-- OS-open arriving before renderer readiness;
-- OS-open arriving while a target is being opened elsewhere;
-- target window destroyed during pending external-open work;
-- create/rename/trash racing external filesystem changes;
-- active-file rename preserving owner identity;
-- folder rename containing active descendant documents;
-- trash of active dirty document;
-- app Quit with multiple dirty windows and a later Cancel;
-- export save failure leaving source state untouched;
-- window geometry invalid after monitor/layout changes.
+- corrupt/missing preferences;
+- configured next-launch Workspace unavailable;
+- current effective Workspace remaining stable after Settings change until restart;
+- concurrent preference updates;
+- Recent target missing/renamed;
+- ownership race before Open commit;
+- workspace-member OS-open routing to `main`;
+- external OS-open routing to `editor-*`;
+- cold external OS-open showing no blank Workspace window;
+- `main` absent and later recreated for New Document/workspace target;
+- secondary window Open preparation failure destroys the hidden window;
+- sidebar navigation staying in the current secondary window;
+- Rename/drag sharing safe source/destination serialization;
+- active-file rename/move identity update;
+- folder mutation with active descendants rejected;
+- filesystem move succeeds but identity revalidation unexpectedly fails;
+- trash of dirty active file;
+- app-wide Quit with multiple dirty windows and a later Cancel;
+- export failure leaving source state untouched;
+- invalid persisted geometry after monitor changes.
 
-Existing file-safety lock ordering and fail-closed behavior remain binding.
-
-## 17. Acceptance and test matrix
+## 16. Test matrix
 
 ### Rust unit/integration
 
-- workspace resolver/default/fallback;
-- preference validation and store serialization;
+- workspace resolver and immutable per-process effective root;
+- Workspace membership routing;
+- normal/Open Recent/OS-open routing decision table;
+- owner-first routing;
+- hidden secondary bootstrap failure cleanup;
+- preference validation/persistence;
 - Recent MRU/canonical dedupe;
-- file create/folder create/rename/trash identity behavior;
-- active-owner rename updates;
-- external-open routing and stale-request cleanup;
-- app-wide quit coordinator state machine;
-- export write failure isolation.
+- create/rename/move/trash mutation core;
+- active-file ownership update;
+- active-descendant folder mutation rejection;
+- external-open pending request cleanup;
+- app-wide Quit coordinator;
+- export write-failure isolation.
 
-### Renderer Vitest
+### Renderer tests
 
-- preference projection and cross-window event handling;
-- sidebar width/view/current-state behavior;
-- Workspace setting restart-required presentation;
-- word count consistency across editor modes;
-- native-menu semantic event routing to existing handlers;
-- Files sidebar create/rename/trash presentation and refresh behavior.
+- preference projection/live sync;
+- same Files/Outline shell in `main` and `editor-*`;
+- Workspace root marker only on `main`;
+- per-window sidebar state and remembered seed;
+- sidebar click reuses current-window lifecycle;
+- drag target presentation and refresh;
+- word-count mode equivalence;
+- native semantic command → existing handler mapping;
+- neutral export rendering.
 
 ### Desktop E2E
 
-- Sidebar resize and remembered seed;
-- Settings live theme/text/word-count sync;
-- create Markdown file / folder / rename;
-- Open Recent lifecycle reuse;
-- native menu actions;
-- reveal in Finder/Explorer;
+- normal launch → main + Workspace FolderContext;
+- Open File Workspace target → main;
+- Open File external target → secondary + parent FolderContext;
+- secondary sidebar switches sibling file in same window;
+- Open in New Window creates secondary for a concrete file;
+- no generic blank New Window;
+- New Document from secondary routes to main;
+- create/rename/drag/trash filesystem actions;
+- Open Recent routing;
+- native menus;
+- reveal;
 - HTML export;
-- Print/PDF system flow entry;
-- multi-window dirty Quit approval/cancel.
+- Print/PDF system-flow entry;
+- multi-window dirty Quit.
 
 ### Packaged real-app acceptance — macOS and Windows
 
-- clean launch with no visual bootstrap flash;
-- configured Workspace applies after restart;
-- file associations install correctly;
-- double-click Markdown cold start;
-- double-click Markdown while app is running;
-- already-owned OS-open focuses owner;
-- system Trash / Recycle Bin behavior;
-- native menus and shortcuts;
+- no startup theme/Untitled routing flash;
+- configured Workspace applies only after restart;
+- file association installation;
+- Workspace file OS double-click → main;
+- external file OS double-click → secondary with parent directory sidebar;
+- owner target → focus existing owner;
+- cold external double-click → no extra Workspace window;
+- real pointer drag/drop in WKWebView/WebView2;
+- Trash / Recycle Bin;
+- native menu shortcuts;
 - Finder / Explorer reveal;
-- window geometry restore across normal relaunch;
-- PDF/Print OS flow.
+- geometry restoration without session/window restoration;
+- Print/PDF dialogs and output.
 
-## 18. Implementation slices after Architecture PASS
+## 17. Implementation slices after Architecture PASS
 
-Recommended sequence:
-
-1. **R8A — Preferences + Workspace bootstrap**
+1. **R8A — Preferences + Workspace runtime + unified bootstrap**
    - store authority;
-   - configurable next-launch Workspace;
-   - shared resolver;
+   - effective/next-launch Workspace separation;
+   - main/secondary FolderContext birth rules;
    - hidden bootstrap;
    - sidebar persistence/resize;
-   - runtime themes/text size/word count.
+   - themes/text size/word count.
 
-2. **R8B — Lightweight Files management + Recent + Reveal**
+2. **R8B — Files management + Recent + Reveal**
    - create Markdown/folder;
-   - rename;
-   - system Trash/Recycle Bin;
-   - Recent files;
+   - shared rename/move core;
+   - drag-to-move;
+   - system Trash;
+   - Recent;
    - Finder/Explorer reveal.
 
-3. **R8C — Native menus + single instance + OS-open**
-   - native menu IA;
-   - file associations;
-   - external-open coordinator;
+3. **R8C — Unified Open routing + native menus + OS integration**
+   - owner-first router;
+   - Workspace membership routing;
+   - Open in New Window;
+   - file associations/single instance/OS-open;
+   - native menu command routing;
    - app-wide Quit.
 
 4. **R8D — Export / Print**
@@ -486,8 +592,8 @@ Recommended sequence:
    - neutral Print/PDF system flow.
 
 5. **R8E — Packaging / Integration / Acceptance Gate**
-   - window-state persistence;
+   - window-state integration;
    - packaged macOS/Windows verification;
-   - full cross-PR user-flow integration and adversarial acceptance.
+   - full cross-PR user-flow and adversarial acceptance.
 
-No implementation slice begins until this Architecture / Technical Design Gate is explicitly approved.
+No production implementation slice begins until the Architecture / Technical Design Gate is explicitly approved.
