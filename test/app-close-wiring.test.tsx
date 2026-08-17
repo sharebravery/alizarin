@@ -17,7 +17,6 @@ import type { CloseRequestedHandler } from '@/platform'
 vi.mock('@/platform', () => ({
   platform: {
     windows: {
-      newWindow: vi.fn(),
       onCloseRequested: vi.fn(),
       destroyCurrent: vi.fn(),
     },

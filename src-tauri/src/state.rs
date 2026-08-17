@@ -13,9 +13,9 @@
 // held while waiting for a lane or doing I/O, and no guard crosses an await.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LockResult, Mutex, MutexGuard};
+use std::sync::{Arc, LockResult, Mutex, MutexGuard};
 
-use tauri::async_runtime::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::documents::Documents;
 use crate::files::PathLanes;
@@ -36,6 +36,8 @@ pub struct AppState {
     preferences: PreferencesState,
     /// Async coordinator lock for serialized `main` window bootstrap / recreation.
     main_bootstrap_lock: AsyncMutex<()>,
+    /// Readiness notifier for `main` window bootstrap.
+    main_ready_notify: Arc<Notify>,
 }
 
 impl AppState {
@@ -47,6 +49,7 @@ impl AppState {
             workspace_runtime: WorkspaceRuntime::default_for_test(),
             preferences: PreferencesState::new(PreferencesV1::default()),
             main_bootstrap_lock: AsyncMutex::new(()),
+            main_ready_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -61,6 +64,7 @@ impl AppState {
             workspace_runtime,
             preferences,
             main_bootstrap_lock: AsyncMutex::new(()),
+            main_ready_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -133,6 +137,16 @@ impl AppState {
     /// Async coordinator lock for serialized `main` window bootstrap / recreation.
     pub fn main_bootstrap_lock(&self) -> &AsyncMutex<()> {
         &self.main_bootstrap_lock
+    }
+
+    /// Notify that the `main` window renderer is ready.
+    pub fn notify_main_ready(&self) {
+        self.main_ready_notify.notify_waiters();
+    }
+
+    /// Read the `main_ready_notify` handle.
+    pub fn main_ready_notify(&self) -> &Arc<Notify> {
+        &self.main_ready_notify
     }
 }
 
@@ -212,7 +226,7 @@ mod tests {
     #[test]
     fn app_state_has_exactly_the_binding_field_topology() {
         // Exact destructuring pins the binding shape (R8_ARCHITECTURE.md §9):
-        // exactly next_editor_index / documents / path_lanes / workspace_runtime / preferences
+        // exactly next_editor_index / documents / path_lanes / workspace_runtime / preferences / main_bootstrap_lock / main_ready_notify
         // and nothing else - in particular no `Mutex<AppState>`.
         let AppState {
             next_editor_index,
@@ -221,6 +235,7 @@ mod tests {
             workspace_runtime,
             preferences,
             main_bootstrap_lock: _,
+            main_ready_notify: _,
         } = AppState::new();
 
         assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);

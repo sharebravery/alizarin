@@ -38,7 +38,6 @@ vi.mock('../src/platform', () => ({
       materializeUntitled: vi.fn(),
     },
     windows: {
-      newWindow: vi.fn().mockResolvedValue(undefined),
       onCloseRequested: vi.fn().mockResolvedValue(() => {}),
       closeCurrentWindow: vi.fn().mockResolvedValue(undefined),
     },
@@ -46,7 +45,6 @@ vi.mock('../src/platform', () => ({
       listCandidates: vi.fn().mockResolvedValue([]),
     },
     folders: {
-      openFolder: vi.fn(),
       listFolderChildren: vi.fn(),
       snapshot: vi.fn(),
       prepareOpenFolderEntry: vi.fn(),

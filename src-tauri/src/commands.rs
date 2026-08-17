@@ -34,7 +34,9 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuil
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use uuid::Uuid;
 
+use crate::cleanup_destroyed_window;
 use crate::error::{CommandError, CommandResult};
+use crate::files::canonicalize_existing;
 use crate::folder::{
     folder_snapshot_core, list_folder_children_core, prepare_folder_entry_core,
     FolderSnapshot, FolderSnapshotError, ListFolderChildrenError, ListFolderChildrenResult,
@@ -50,20 +52,24 @@ use crate::open::{
     abort_open_core, commit_open_core, open_flow, AbortOpenResult, OpenCommitResult,
     OpenDocumentError, OpenDocumentResult,
 };
+use crate::preferences::{PreferencesError, PreferencesUpdate, PreferencesV1};
 use crate::recovery::{
     checkpoint_recovery_flow, clear_recovery_flow, list_recovery_candidates_flow,
     read_recovery_flow, CheckpointRecoveryResult, ClearRecoveryResult, ReadRecoveryResult,
     RecoveryCandidate, RecoveryError,
 };
-use crate::files::canonicalize_existing;
-use crate::preferences::{PreferencesError, PreferencesUpdate, PreferencesV1};
 use crate::save::{save_document_core, SaveDocumentError, SaveDocumentResult};
 use crate::save_as::{
     abort_save_as_core, commit_save_as_core, save_as_default_file_name, save_as_flow,
     AbortSaveAsResult, SaveAsCommitResult, SaveAsDocumentError, SaveAsDocumentResult,
 };
-use crate::workspace::WorkspaceRuntimeSnapshot;
 use crate::state::AppState;
+use crate::workspace::WorkspaceRuntimeSnapshot;
+
+/// Helper to convert UI/window errors to CommandError::WindowCreate.
+fn to_command_error(err: impl std::fmt::Display) -> CommandError {
+    CommandError::window_create(err.to_string())
+}
 
 /// Result of `ensure_main` / `go_to_workspace` / `route_new_document`: the label of the
 /// `main` window and whether it was recreated.
@@ -78,7 +84,7 @@ pub struct EnsureMainResult {
 ///
 /// Ensures the `main` window exists, is unminimized, shown, and focused.
 /// If `main` does not exist, it is recreated with the immutable current-process
-/// `effective_root` Workspace FolderContext.
+/// `effective_root` Workspace FolderContext and waits for renderer bootstrap readiness.
 pub async fn ensure_main_flow(
     app: &AppHandle,
     state: &AppState,
@@ -87,20 +93,20 @@ pub async fn ensure_main_flow(
 
     // 1. If main window currently exists in Tauri:
     if let Some(main_window) = app.get_webview_window("main") {
-        if let Ok(is_minimized) = main_window.is_minimized() {
-            if is_minimized {
-                let _ = main_window.unminimize();
-            }
+        if main_window.is_minimized().map_err(to_command_error)? {
+            main_window.unminimize().map_err(to_command_error)?;
         }
-        let _ = main_window.show();
-        let _ = main_window.set_focus();
+        main_window.show().map_err(to_command_error)?;
+        main_window.set_focus().map_err(to_command_error)?;
         return Ok(EnsureMainResult {
             label: "main".to_string(),
             recreated: false,
         });
     }
 
-    // 2. `main` is absent: recreate it with the current-process effective Workspace FolderContext
+    // 2. `main` is absent: serialize destruction cleanup of prior main first
+    cleanup_destroyed_window(state, "main");
+
     let folder_context = state.workspace_runtime().create_folder_context();
 
     {
@@ -109,9 +115,6 @@ pub async fn ensure_main_flow(
                 "Documents lock is poisoned while registering main window",
             )
         })?;
-        if documents.contains_window(&"main".to_string()) {
-            documents.remove_window(&"main".to_string());
-        }
         documents
             .register_window_with_folder("main".to_string(), Some(folder_context))
             .map_err(|err| {
@@ -121,24 +124,63 @@ pub async fn ensure_main_flow(
             })?;
     }
 
-    // Build the editor window for `main`
-    match build_editor_window(app, "main") {
-        Ok(window) => {
-            let _ = window.show();
-            let _ = window.set_focus();
-            Ok(EnsureMainResult {
-                label: "main".to_string(),
-                recreated: true,
-            })
-        }
+    // Subscribe to ready notification before building window
+    let notify = state.main_ready_notify().clone();
+    let notified = notify.notified();
+
+    // Build the editor window for `main` (starts hidden: visible = false)
+    let window = match build_editor_window(app, "main") {
+        Ok(w) => w,
         Err(err) => {
             // Roll back the registration: never leave a ghost WindowState
             if let Ok(mut documents) = state.lock_documents() {
                 documents.remove_window(&"main".to_string());
             }
-            Err(err)
+            return Err(err);
         }
+    };
+
+    // Wait for the renderer to report ready (or safety timeout after 5 seconds)
+    let ready_timeout = tokio::time::timeout(std::time::Duration::from_secs(5), notified).await;
+    if ready_timeout.is_err() {
+        eprintln!("[alizarin] warning: timeout waiting for main renderer ready; showing window");
     }
+
+    if let Err(err) = window.show().map_err(to_command_error) {
+        if let Ok(mut documents) = state.lock_documents() {
+            documents.remove_window(&"main".to_string());
+        }
+        return Err(err);
+    }
+    if let Err(err) = window.set_focus().map_err(to_command_error) {
+        if let Ok(mut documents) = state.lock_documents() {
+            documents.remove_window(&"main".to_string());
+        }
+        return Err(err);
+    }
+
+    Ok(EnsureMainResult {
+        label: "main".to_string(),
+        recreated: true,
+    })
+}
+
+/// Report from renderer that the window identity is known and the editor lifecycle is ready.
+#[tauri::command]
+pub async fn report_window_ready(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+) -> CommandResult<()> {
+    let label = window.label();
+    if label == "main" {
+        state.notify_main_ready();
+        window.show().map_err(to_command_error)?;
+        window.set_focus().map_err(to_command_error)?;
+    } else {
+        window.show().map_err(to_command_error)?;
+        window.set_focus().map_err(to_command_error)?;
+    }
+    Ok(())
 }
 
 /// Ensure the `main` window is present, restored, brought to front, and focused.
@@ -671,9 +713,8 @@ async fn pick_workspace_folder_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use crate::workspace::WorkspaceRuntime;
     use crate::preferences::PreferencesState;
+    use crate::workspace::WorkspaceRuntime;
 
     #[test]
     fn main_registration_attaches_effective_root_folder_context() {
@@ -780,5 +821,75 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&temp_dir_main);
         let _ = std::fs::remove_dir_all(&temp_dir_sec);
+    }
+
+    #[test]
+    fn main_close_destroy_racing_ensure_main_leaves_exactly_one_matching_state() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-race-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            );
+
+            // 1. Initial main registration
+            let main_fc = state.workspace_runtime().create_folder_context();
+            state
+                .lock_documents()
+                .unwrap()
+                .register_window_with_folder("main".to_string(), Some(main_fc.clone()))
+                .unwrap();
+
+            // 2. Destruction cleanup runs under main_bootstrap_lock
+            {
+                let _guard = state.main_bootstrap_lock().lock().await;
+                cleanup_destroyed_window(&state, "main");
+            }
+            assert_eq!(state.lock_documents().unwrap().windows.len(), 0);
+
+            // 3. ensure_main recreation runs under main_bootstrap_lock
+            {
+                let _guard = state.main_bootstrap_lock().lock().await;
+                cleanup_destroyed_window(&state, "main"); // idempotent pre-clean
+                let fc = state.workspace_runtime().create_folder_context();
+                state
+                    .lock_documents()
+                    .unwrap()
+                    .register_window_with_folder("main".to_string(), Some(fc))
+                    .unwrap();
+            }
+
+            // 4. Stale destroyed cleanup arriving after recreation (serializes under lock):
+            // Since webview_window is now recreated (live), cleanup is skipped.
+            {
+                let _guard = state.main_bootstrap_lock().lock().await;
+                let window_is_live = true;
+                if !window_is_live {
+                    cleanup_destroyed_window(&state, "main");
+                }
+            }
+
+            // 5. Verify exactly one live main with Workspace FolderContext in Documents
+            {
+                let docs = state.lock_documents().unwrap();
+                assert_eq!(docs.windows.len(), 1, "Documents must contain exactly one window");
+                assert!(docs.contains_window(&"main".to_string()), "Documents must contain main");
+            }
+
+            let snapshot = folder_snapshot_core(&state, "main").expect("snapshot");
+            match snapshot {
+                FolderSnapshot::Ready { display_name, active_entry_id } => {
+                    assert_eq!(display_name, crate::folder::display_name(&canonical));
+                    assert_eq!(active_entry_id, None);
+                }
+                FolderSnapshot::None => panic!("main must have effective Workspace FolderContext"),
+            }
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
     }
 }

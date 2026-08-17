@@ -40,17 +40,16 @@ export type { SmokeResult } from './smoke'
 export { smoke }
 
 export type {
-  NewWindowResult,
   EnsureMainResult,
   WindowIdentity,
   CloseRequestedHandler,
   WindowUnlisten,
 } from './windows'
 export {
-  newWindow,
   ensureMain,
   goToWorkspace,
   routeNewDocument,
+  reportWindowReady,
   onNewDocumentRequested,
   identity,
   onCloseRequested,
@@ -108,8 +107,6 @@ export {
 export type {
   FolderChild,
   FolderChildKind,
-  OpenFolderResult,
-  OpenFolderError,
   ListFolderChildrenResult,
   ListFolderChildrenError,
   FolderSnapshot,
@@ -117,7 +114,7 @@ export type {
   PrepareFolderEntryResult,
   PrepareFolderEntryError,
 } from './folder'
-export { openFolder, listFolderChildren, snapshot, prepareOpenFolderEntry } from './folder'
+export { listFolderChildren, snapshot, prepareOpenFolderEntry } from './folder'
 
 export type {
   Theme,
@@ -145,10 +142,10 @@ export { toCommandError } from './errors'
 export const platform = {
   smoke,
   windows: {
-    newWindow: windows.newWindow,
     ensureMain: windows.ensureMain,
     goToWorkspace: windows.goToWorkspace,
     routeNewDocument: windows.routeNewDocument,
+    reportWindowReady: windows.reportWindowReady,
     onNewDocumentRequested: windows.onNewDocumentRequested,
     identity: windows.identity,
     onCloseRequested: windows.onCloseRequested,
@@ -173,7 +170,6 @@ export const platform = {
     read: recoveryModule.read,
   },
   folders: {
-    openFolder: folderModule.openFolder,
     listFolderChildren: folderModule.listFolderChildren,
     snapshot: folderModule.snapshot,
     prepareOpenFolderEntry: folderModule.prepareOpenFolderEntry,

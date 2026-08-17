@@ -21,11 +21,11 @@ vi.mock('@tauri-apps/api/event', () => ({
 import {
   platform,
   smoke,
-  newWindow,
   identity,
   ensureMain,
   goToWorkspace,
   routeNewDocument,
+  reportWindowReady,
   onNewDocumentRequested,
   onCloseRequested,
   destroyCurrent,
@@ -42,7 +42,6 @@ import {
   clearRecovery,
   listRecoveryCandidates,
   readRecovery,
-  openFolder,
   listFolderChildren,
   snapshot,
   prepareOpenFolderEntry,
@@ -97,11 +96,13 @@ describe('platform.windows boundary (R1/R8)', () => {
     expect(typeof platform.windows.ensureMain).toBe('function')
     expect(typeof platform.windows.goToWorkspace).toBe('function')
     expect(typeof platform.windows.routeNewDocument).toBe('function')
+    expect(typeof platform.windows.reportWindowReady).toBe('function')
     expect(typeof platform.windows.onNewDocumentRequested).toBe('function')
     expect(platform.windows.identity).toBe(identity)
     expect(platform.windows.ensureMain).toBe(ensureMain)
     expect(platform.windows.goToWorkspace).toBe(goToWorkspace)
     expect(platform.windows.routeNewDocument).toBe(routeNewDocument)
+    expect(platform.windows.reportWindowReady).toBe(reportWindowReady)
     expect(platform.windows.onNewDocumentRequested).toBe(onNewDocumentRequested)
   })
 
@@ -126,12 +127,21 @@ describe('platform.windows boundary (R1/R8)', () => {
     expect(result).toEqual({ label: 'main', recreated: true })
   })
 
-  it('onNewDocumentRequested listens to new-document-requested event', async () => {
+  it('reportWindowReady invokes report_window_ready command', async () => {
+    mockedInvoke.mockResolvedValueOnce(undefined)
+    await platform.windows.reportWindowReady()
+    expect(mockedInvoke).toHaveBeenCalledWith('report_window_ready')
+  })
+
+  it('onNewDocumentRequested listens to new-document-requested event via getCurrentWindow', async () => {
     const unlisten = vi.fn()
-    mockedListen.mockResolvedValueOnce(unlisten)
+    const windowListen = vi.fn().mockResolvedValue(unlisten)
+    mockedGetCurrentWindow.mockReturnValue({
+      listen: windowListen,
+    } as unknown as ReturnType<typeof getCurrentWindow>)
     const handler = vi.fn()
     const cleanup = await platform.windows.onNewDocumentRequested(handler)
-    expect(mockedListen).toHaveBeenCalledWith('new-document-requested', expect.any(Function))
+    expect(windowListen).toHaveBeenCalledWith('new-document-requested', expect.any(Function))
     expect(cleanup).toBe(unlisten)
   })
 
@@ -955,55 +965,13 @@ describe('platform.folders boundary (R6A)', () => {
     mockedInvoke.mockImplementation(() => Promise.resolve({ kind: 'canceled' }))
   })
 
-  it('exposes typed openFolder/listFolderChildren/snapshot/prepareOpenFolderEntry entries', () => {
-    expect(typeof platform.folders.openFolder).toBe('function')
+  it('exposes typed listFolderChildren/snapshot/prepareOpenFolderEntry entries', () => {
     expect(typeof platform.folders.listFolderChildren).toBe('function')
     expect(typeof platform.folders.snapshot).toBe('function')
     expect(typeof platform.folders.prepareOpenFolderEntry).toBe('function')
-    expect(platform.folders.openFolder).toBe(openFolder)
     expect(platform.folders.listFolderChildren).toBe(listFolderChildren)
     expect(platform.folders.snapshot).toBe(snapshot)
     expect(platform.folders.prepareOpenFolderEntry).toBe(prepareOpenFolderEntry)
-  })
-
-  it('openFolder invokes open_folder with no renderer path or args', async () => {
-    mockedInvoke.mockResolvedValueOnce({
-      kind: 'opened',
-      displayName: 'docs',
-      children: [
-        { id: 'sub', name: 'sub', kind: 'folder' },
-        { id: 'a.md', name: 'a.md', kind: 'file' },
-      ],
-    })
-    const result = await platform.folders.openFolder()
-    expect(mockedInvoke).toHaveBeenCalledWith('open_folder')
-    expect(result).toEqual({
-      kind: 'opened',
-      displayName: 'docs',
-      children: [
-        { id: 'sub', name: 'sub', kind: 'folder' },
-        { id: 'a.md', name: 'a.md', kind: 'file' },
-      ],
-    })
-  })
-
-  it('openFolder resolves canceled and rejects read-failed / recovery-error', async () => {
-    mockedInvoke.mockResolvedValueOnce({ kind: 'canceled' })
-    await expect(platform.folders.openFolder()).resolves.toEqual({
-      kind: 'canceled',
-    })
-
-    mockedInvoke.mockRejectedValueOnce({ kind: 'read-failed', message: 'boom' })
-    await expect(platform.folders.openFolder()).rejects.toEqual({
-      kind: 'read-failed',
-      message: 'boom',
-    })
-
-    mockedInvoke.mockRejectedValueOnce({ kind: 'recovery-error', message: 'boom' })
-    await expect(platform.folders.openFolder()).rejects.toEqual({
-      kind: 'recovery-error',
-      message: 'boom',
-    })
   })
 
   it('listFolderChildren omits parentEntryId for the root listing', async () => {
@@ -1193,10 +1161,9 @@ describe('platform.folders boundary (R6A)', () => {
   })
 
   it('exposes no path parameter on any folder wrapper', () => {
-    // The renderer can never supply a path: the native picker is Rust-side,
+    // The renderer can never supply a path:
     // listing takes only a relative parent id and prepare takes only a
     // relative entry id (R6_FOLDER_SIDEBAR.md §4).
-    expect(openFolder.length).toBe(0)
     expect(listFolderChildren.length).toBe(1)
     expect(prepareOpenFolderEntry.length).toBe(1)
   })

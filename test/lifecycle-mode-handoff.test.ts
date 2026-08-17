@@ -44,7 +44,6 @@ vi.mock('../src/platform', () => ({
       listCandidates: vi.fn().mockResolvedValue([]),
     },
     windows: {
-      newWindow: vi.fn(),
       onCloseRequested: vi.fn().mockResolvedValue(() => {}),
       closeCurrentWindow: vi.fn(),
     },

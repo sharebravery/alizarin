@@ -65,7 +65,6 @@ Object.defineProperty(window, 'matchMedia', {
 vi.mock('@/platform', () => ({
   platform: {
     windows: {
-      newWindow: vi.fn(),
       onCloseRequested: vi.fn(),
       destroyCurrent: vi.fn(),
       focusByLabel: vi.fn(),
@@ -82,7 +81,6 @@ vi.mock('@/platform', () => ({
       materializeUntitled: vi.fn(),
     },
     folders: {
-      openFolder: vi.fn(),
       listFolderChildren: vi.fn(),
       snapshot: vi.fn(),
       prepareOpenFolderEntry: vi.fn(),

@@ -86,21 +86,39 @@ function App() {
     controllerRef.current = new DocumentLifecycleController()
     controllerRef.current.bindDocumentPort(editorHostRef.current)
   }
-  const [windowLabel, setWindowLabel] = useState<string>('main')
+  const [windowLabel, setWindowLabel] = useState<string | null>(null)
   const isMain = windowLabel === 'main'
+  const isReady = windowLabel !== null
+  const isReadyRef = useRef(isReady)
+  isReadyRef.current = isReady
 
   useEffect(() => {
+    let cancelled = false
     if (typeof platform.windows?.identity === 'function') {
       void platform.windows
         .identity()
         .then((id) => {
+          if (cancelled) return
           if (id?.label) {
             setWindowLabel(id.label)
           }
+          if (typeof platform.windows?.reportWindowReady === 'function') {
+            void platform.windows.reportWindowReady().catch(() => {})
+          }
         })
         .catch(() => {
-          // Fallback for tests/non-tauri environments
+          if (!cancelled) {
+            setWindowLabel('main')
+            if (typeof platform.windows?.reportWindowReady === 'function') {
+              void platform.windows.reportWindowReady().catch(() => {})
+            }
+          }
         })
+    } else {
+      setWindowLabel('main')
+    }
+    return () => {
+      cancelled = true
     }
   }, [])
   // R6C: the editor-owned OutlinePort is shell presentation state only - it is
@@ -241,15 +259,16 @@ function App() {
   }, [])
 
   const handleNewDocument = useCallback(() => {
+    if (!isReady) return
     if (isMain) {
       void controllerRef.current?.newDocument()
     } else {
       void platform.windows.routeNewDocument()
     }
-  }, [isMain])
+  }, [isMain, isReady])
 
   useEffect(() => {
-    if (!isMain || typeof platform.windows?.onNewDocumentRequested !== 'function') return
+    if (!isMain || !isReady || typeof platform.windows?.onNewDocumentRequested !== 'function') return
     let cancelled = false
     let unlisten: (() => void) | null = null
     void platform.windows
@@ -268,7 +287,7 @@ function App() {
       cancelled = true
       unlisten?.()
     }
-  }, [isMain])
+  }, [isMain, isReady])
 
   const handleGoToWorkspace = useCallback(() => {
     void platform.windows.goToWorkspace()
@@ -397,8 +416,8 @@ function App() {
     function handleKeyDown(event: KeyboardEvent) {
       // A blocking lifecycle dialog owns the interaction: document
       // shortcuts are ignored, never queued behind the active identity
-      // operation.
-      if (blockingDialogOpenRef.current) {
+      // operation. Also ignore until window identity is ready.
+      if (!isReadyRef.current || blockingDialogOpenRef.current) {
         return
       }
       const isMac = document.documentElement.dataset.platform === 'darwin'

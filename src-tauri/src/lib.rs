@@ -64,7 +64,8 @@ use commands::{
     clear_recovery, commit_open, commit_save_as, ensure_main, folder_snapshot, get_preferences,
     get_workspace_runtime, go_to_workspace, identity, list_folder_children,
     list_recovery_candidates, materialize_untitled, open_document, prepare_open_folder_entry,
-    read_recovery, route_new_document, save_as_document, save_document, update_preferences,
+    read_recovery, report_window_ready, route_new_document, save_as_document, save_document,
+    update_preferences,
 };
 #[cfg(feature = "e2e")]
 use commands::{open_file_for_e2e, open_folder_for_e2e, poison_documents};
@@ -107,7 +108,19 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 let label = window.label().to_owned();
-                cleanup_destroyed_window(&window.app_handle().state::<AppState>(), &label);
+                let app_handle = window.app_handle().clone();
+                if label == "main" {
+                    tauri::async_runtime::spawn(async move {
+                        let state = app_handle.state::<AppState>();
+                        let _guard = state.main_bootstrap_lock().lock().await;
+                        // Stale destruction from old main must not remove the newly recreated main
+                        if app_handle.get_webview_window("main").is_none() {
+                            cleanup_destroyed_window(&state, "main");
+                        }
+                    });
+                } else {
+                    cleanup_destroyed_window(&window.app_handle().state::<AppState>(), &label);
+                }
             }
         })
         .setup(|app| {
@@ -145,6 +158,7 @@ pub fn run() {
             ensure_main,
             go_to_workspace,
             route_new_document,
+            report_window_ready,
             identity,
             save_document,
             materialize_untitled,
@@ -179,6 +193,7 @@ pub fn run() {
             ensure_main,
             go_to_workspace,
             route_new_document,
+            report_window_ready,
             identity,
             save_document,
             materialize_untitled,
@@ -221,7 +236,7 @@ pub fn run() {
 /// untouched. Unknown labels are a no-op. Lock poisoning is surfaced, never
 /// swallowed: the cleanup cannot run, so the leftover ghost `WindowState` is
 /// reported and left for the fail-closed caller to observe.
-fn cleanup_destroyed_window(state: &AppState, label: &str) {
+pub(crate) fn cleanup_destroyed_window(state: &AppState, label: &str) {
     match state.lock_documents() {
         Ok(mut documents) => {
             documents.remove_window(&label.to_owned());

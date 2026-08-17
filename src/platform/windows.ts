@@ -17,11 +17,6 @@ import { getCurrentWindow, Window } from '@tauri-apps/api/window'
  * - `destroyCurrent()` force-destroys the current window.
  */
 
-/** Rust-assigned label of a freshly created editor window (legacy/test). */
-export interface NewWindowResult {
-  label: string
-}
-
 /** Result of `ensure_main` / `go_to_workspace` / `route_new_document`. */
 export interface EnsureMainResult {
   label: string
@@ -62,25 +57,20 @@ export function routeNewDocument(): Promise<EnsureMainResult> {
 }
 
 /**
- * Subscribe to New Document requests directed to this window.
+ * Report that the caller window has resolved its identity and its editor
+ * lifecycle is ready. Rust then shows and focuses the window.
  */
-export async function onNewDocumentRequested(handler: () => void): Promise<WindowUnlisten> {
-  try {
-    return await getCurrentWindow().listen('new-document-requested', () => {
-      handler()
-    })
-  } catch {
-    return listen('new-document-requested', () => {
-      handler()
-    })
-  }
+export function reportWindowReady(): Promise<void> {
+  return invoke<void>('report_window_ready')
 }
 
 /**
- * Create a new editor window (legacy helper for existing tests).
+ * Subscribe to New Document requests directed specifically to this window.
  */
-export function newWindow(): Promise<NewWindowResult> {
-  return invoke<NewWindowResult>('new_window')
+export async function onNewDocumentRequested(handler: () => void): Promise<WindowUnlisten> {
+  return getCurrentWindow().listen('new-document-requested', () => {
+    handler()
+  })
 }
 
 /**

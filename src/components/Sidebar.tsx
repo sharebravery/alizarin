@@ -113,9 +113,7 @@ export function Sidebar({
         <div className="h-[var(--titlebar-height)] shrink-0" data-tauri-drag-region />
         <div className="relative z-[1] mb-[9px] mt-[7px] flex h-[29px] items-center gap-2 px-[13px] text-foreground">
           <BrandMark />
-          <span className="font-brand text-[15px] leading-none tracking-tight">
-            Alizarin
-          </span>
+          <span className="text-[10px] font-[640] tracking-[0.015em]">Alizarin</span>
         </div>
 
         <Tabs
