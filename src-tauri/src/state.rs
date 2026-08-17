@@ -17,6 +17,8 @@ use std::sync::{LockResult, Mutex, MutexGuard};
 
 use crate::documents::Documents;
 use crate::files::PathLanes;
+use crate::preferences::{PreferencesState, PreferencesV1};
+use crate::workspace::WorkspaceRuntime;
 
 /// Application-wide managed state.
 pub struct AppState {
@@ -26,6 +28,10 @@ pub struct AppState {
     documents: Mutex<Documents>,
     /// Same-canonical-path serialization.
     path_lanes: PathLanes,
+    /// Immutable current-process workspace routing state.
+    workspace_runtime: WorkspaceRuntime,
+    /// Application preferences domain.
+    preferences: PreferencesState,
 }
 
 impl AppState {
@@ -34,6 +40,21 @@ impl AppState {
             next_editor_index: AtomicU64::new(1),
             documents: Mutex::new(Documents::new()),
             path_lanes: PathLanes::new(),
+            workspace_runtime: WorkspaceRuntime::default_for_test(),
+            preferences: PreferencesState::new(PreferencesV1::default()),
+        }
+    }
+
+    pub fn with_runtime_and_preferences(
+        workspace_runtime: WorkspaceRuntime,
+        preferences: PreferencesState,
+    ) -> Self {
+        Self {
+            next_editor_index: AtomicU64::new(1),
+            documents: Mutex::new(Documents::new()),
+            path_lanes: PathLanes::new(),
+            workspace_runtime,
+            preferences,
         }
     }
 
@@ -91,6 +112,16 @@ impl AppState {
     /// held across awaits; the Documents lock may not.
     pub fn path_lanes(&self) -> &PathLanes {
         &self.path_lanes
+    }
+
+    /// Application preferences domain.
+    pub fn preferences(&self) -> &PreferencesState {
+        &self.preferences
+    }
+
+    /// Immutable workspace runtime domain.
+    pub fn workspace_runtime(&self) -> &WorkspaceRuntime {
+        &self.workspace_runtime
     }
 }
 
@@ -169,13 +200,15 @@ mod tests {
 
     #[test]
     fn app_state_has_exactly_the_binding_field_topology() {
-        // Exact destructuring pins the binding shape (ARCHITECTURE.md §6):
-        // exactly next_editor_index / documents / path_lanes and nothing
-        // else - in particular no `Mutex<AppState>` and no R6/R8 state.
+        // Exact destructuring pins the binding shape (R8_ARCHITECTURE.md §9):
+        // exactly next_editor_index / documents / path_lanes / workspace_runtime / preferences
+        // and nothing else - in particular no `Mutex<AppState>`.
         let AppState {
             next_editor_index,
             documents,
             path_lanes,
+            workspace_runtime,
+            preferences,
         } = AppState::new();
 
         assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);
@@ -184,6 +217,8 @@ mod tests {
         assert!(docs.path_owners.is_empty());
         assert!(docs.pending_ops.is_empty());
         assert_eq!(path_lanes.tracked_lane_count(), 0);
+        assert!(workspace_runtime.effective_root().is_dir());
+        assert_eq!(preferences.get(), PreferencesV1::default());
     }
 
     #[test]
@@ -257,5 +292,25 @@ mod tests {
         let _documents_guard = state.lock_documents().expect("fresh Documents lock");
         release_lane_tx.send(()).unwrap();
         lane_thread.join().unwrap();
+    }
+
+    #[test]
+    fn preferences_and_documents_are_independent_lock_domains() {
+        let state = Arc::new(AppState::new());
+
+        // Holding Documents lock does not prevent accessing PreferencesState
+        let _documents_guard = state.lock_documents().expect("fresh Documents lock");
+        let (prefs_read_tx, prefs_read_rx) = mpsc::channel();
+        let state_for_prefs = Arc::clone(&state);
+        let prefs_thread = thread::spawn(move || {
+            let prefs = state_for_prefs.preferences().get();
+            prefs_read_tx.send(prefs).unwrap();
+        });
+        let prefs = prefs_read_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("preferences must be readable while Documents is locked");
+        assert_eq!(prefs, PreferencesV1::default());
+        drop(_documents_guard);
+        prefs_thread.join().unwrap();
     }
 }

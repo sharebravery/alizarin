@@ -165,6 +165,7 @@ async function openActiveFile() {
 }
 
 beforeEach(() => {
+  document.documentElement.dataset.platform = 'darwin'
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)

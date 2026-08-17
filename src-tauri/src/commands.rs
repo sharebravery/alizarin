@@ -55,11 +55,14 @@ use crate::recovery::{
     read_recovery_flow, CheckpointRecoveryResult, ClearRecoveryResult, ReadRecoveryResult,
     RecoveryCandidate, RecoveryError,
 };
+use crate::files::canonicalize_existing;
+use crate::preferences::{PreferencesError, PreferencesUpdate, PreferencesV1};
 use crate::save::{save_document_core, SaveDocumentError, SaveDocumentResult};
 use crate::save_as::{
     abort_save_as_core, commit_save_as_core, save_as_default_file_name, save_as_flow,
     AbortSaveAsResult, SaveAsCommitResult, SaveAsDocumentError, SaveAsDocumentResult,
 };
+use crate::workspace::WorkspaceRuntimeSnapshot;
 use crate::state::AppState;
 
 /// Result of `new_window`: the label Rust assigned to the freshly created
@@ -556,4 +559,89 @@ fn build_editor_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, Co
         .map_err(|err| {
             CommandError::window_create(format!("failed to build editor window {label}: {err}"))
         })
+}
+
+/// Typed outcome of `choose_workspace_folder`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum ChooseWorkspaceFolderResult {
+    Selected {
+        path: String,
+        preferences: PreferencesV1,
+    },
+    Canceled,
+}
+
+/// Retrieve current application preferences. Pure in-memory read.
+#[tauri::command]
+pub fn get_preferences(state: State<'_, AppState>) -> PreferencesV1 {
+    state.preferences().get()
+}
+
+/// Update application preferences, persist asynchronously to store, and emit `preferences-changed`.
+#[tauri::command]
+pub async fn update_preferences(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    update: PreferencesUpdate,
+) -> Result<PreferencesV1, PreferencesError> {
+    state.preferences().update(&app, update).await
+}
+
+/// Retrieve immutable current-process workspace runtime snapshot. Pure in-memory read.
+#[tauri::command]
+pub fn get_workspace_runtime(state: State<'_, AppState>) -> WorkspaceRuntimeSnapshot {
+    state.workspace_runtime().snapshot()
+}
+
+/// Open native folder picker to select next-launch Default Workspace.
+///
+/// Current process `effective_root` remains strictly unchanged until restart.
+#[tauri::command]
+pub async fn choose_workspace_folder(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ChooseWorkspaceFolderResult, PreferencesError> {
+    let picked = pick_workspace_folder_target(&window, &app).await?;
+    match picked {
+        Some(path) => {
+            let canonical_path = canonicalize_existing(&path)
+                .map_err(|err| PreferencesError::invalid_path(format!("cannot canonicalize selected workspace directory: {err}")))?;
+            if !canonical_path.is_dir() {
+                return Err(PreferencesError::invalid_path("selected path is not a directory"));
+            }
+
+            let updated_prefs = state
+                .preferences()
+                .set_workspace_folder(&app, Some(canonical_path.clone()))
+                .await?;
+
+            Ok(ChooseWorkspaceFolderResult::Selected {
+                path: canonical_path.to_string_lossy().to_string(),
+                preferences: updated_prefs,
+            })
+        }
+        None => Ok(ChooseWorkspaceFolderResult::Canceled),
+    }
+}
+
+/// Resolve native folder picker for choose_workspace_folder.
+async fn pick_workspace_folder_target(
+    window: &WebviewWindow,
+    app: &AppHandle,
+) -> Result<Option<PathBuf>, PreferencesError> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title("Choose Workspace Folder")
+        .blocking_pick_folder();
+    match picked {
+        Some(FilePath::Path(path)) => Ok(Some(path)),
+        Some(FilePath::Url(url)) => Err(PreferencesError::invalid_path(format!(
+            "native folder picker returned a non-file result: {url}"
+        ))),
+        None => Ok(None),
+    }
 }

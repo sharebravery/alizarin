@@ -14,6 +14,10 @@ vi.mock('@tauri-apps/api/window', () => ({
   Window: { getByLabel: vi.fn() },
 }))
 
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(),
+}))
+
 import {
   platform,
   smoke,
@@ -38,14 +42,21 @@ import {
   listFolderChildren,
   snapshot,
   prepareOpenFolderEntry,
+  getPreferences,
+  updatePreferences,
+  getWorkspaceRuntime,
+  chooseWorkspaceFolder,
+  onPreferencesChanged,
   focusByLabel,
   toCommandError,
 } from '../src/platform'
 import { getCurrentWindow, Window } from '@tauri-apps/api/window'
+import { listen } from '@tauri-apps/api/event'
 
 const mockedInvoke = vi.mocked(invoke)
 const mockedGetCurrentWindow = vi.mocked(getCurrentWindow)
 const mockedGetByLabel = vi.mocked(Window.getByLabel)
+const mockedListen = vi.mocked(listen)
 
 // Default happy-path for the R0 smoke command. Per-call overrides
 // (mockResolvedValueOnce) drive the window-command assertions below.
@@ -1155,5 +1166,122 @@ describe('platform.folders boundary (R6A)', () => {
     expect(openFolder.length).toBe(0)
     expect(listFolderChildren.length).toBe(1)
     expect(prepareOpenFolderEntry.length).toBe(1)
+  })
+})
+
+describe('platform.preferences boundary (R8A1)', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset()
+    mockedListen.mockReset()
+  })
+
+  it('exposes typed preferences wrappers on platform.preferences', () => {
+    expect(typeof platform.preferences.getPreferences).toBe('function')
+    expect(typeof platform.preferences.updatePreferences).toBe('function')
+    expect(typeof platform.preferences.getWorkspaceRuntime).toBe('function')
+    expect(typeof platform.preferences.chooseWorkspaceFolder).toBe('function')
+    expect(typeof platform.preferences.onPreferencesChanged).toBe('function')
+
+    expect(platform.preferences.getPreferences).toBe(getPreferences)
+    expect(platform.preferences.updatePreferences).toBe(updatePreferences)
+    expect(platform.preferences.getWorkspaceRuntime).toBe(getWorkspaceRuntime)
+    expect(platform.preferences.chooseWorkspaceFolder).toBe(chooseWorkspaceFolder)
+    expect(platform.preferences.onPreferencesChanged).toBe(onPreferencesChanged)
+  })
+
+  it('getPreferences invokes get_preferences command', async () => {
+    const mockPrefs = {
+      theme: 'pure' as const,
+      editorTextSize: 16,
+      showWordCount: false,
+      rememberSidebarState: true,
+      sidebarSeed: { open: false, preferredWidth: 232, view: 'files' as const },
+      workspaceFolder: null,
+    }
+    mockedInvoke.mockResolvedValueOnce(mockPrefs)
+
+    const result = await platform.preferences.getPreferences()
+    expect(mockedInvoke).toHaveBeenCalledWith('get_preferences')
+    expect(result).toEqual(mockPrefs)
+  })
+
+  it('updatePreferences invokes update_preferences with partial update', async () => {
+    const update = {
+      theme: 'pompon' as const,
+      editorTextSize: 18,
+    }
+    const updatedPrefs = {
+      theme: 'pompon' as const,
+      editorTextSize: 18,
+      showWordCount: false,
+      rememberSidebarState: true,
+      sidebarSeed: { open: false, preferredWidth: 232, view: 'files' as const },
+      workspaceFolder: null,
+    }
+    mockedInvoke.mockResolvedValueOnce(updatedPrefs)
+
+    const result = await platform.preferences.updatePreferences(update)
+    expect(mockedInvoke).toHaveBeenCalledWith('update_preferences', { update })
+    expect(result).toEqual(updatedPrefs)
+  })
+
+  it('getWorkspaceRuntime invokes get_workspace_runtime command', async () => {
+    const snapshot = {
+      effectiveRoot: '/path/to/Documents/Alizarin',
+      fallbackNotice: null,
+    }
+    mockedInvoke.mockResolvedValueOnce(snapshot)
+
+    const result = await platform.preferences.getWorkspaceRuntime()
+    expect(mockedInvoke).toHaveBeenCalledWith('get_workspace_runtime')
+    expect(result).toEqual(snapshot)
+  })
+
+  it('chooseWorkspaceFolder invokes choose_workspace_folder command', async () => {
+    const chooseResult = {
+      kind: 'selected' as const,
+      path: '/custom/workspace',
+      preferences: {
+        theme: 'pure' as const,
+        editorTextSize: 16,
+        showWordCount: false,
+        rememberSidebarState: true,
+        sidebarSeed: { open: false, preferredWidth: 232, view: 'files' as const },
+        workspaceFolder: '/custom/workspace',
+      },
+    }
+    mockedInvoke.mockResolvedValueOnce(chooseResult)
+
+    const result = await platform.preferences.chooseWorkspaceFolder()
+    expect(mockedInvoke).toHaveBeenCalledWith('choose_workspace_folder')
+    expect(result).toEqual(chooseResult)
+  })
+
+  it('onPreferencesChanged subscribes to preferences-changed event', async () => {
+    const mockUnlisten = vi.fn()
+    let capturedHandler: (event: { payload: unknown }) => void = () => {}
+    mockedListen.mockImplementationOnce(async (_event, handler) => {
+      capturedHandler = handler as (event: { payload: unknown }) => void
+      return mockUnlisten
+    })
+
+    const callback = vi.fn()
+    const unlisten = await platform.preferences.onPreferencesChanged(callback)
+
+    expect(mockedListen).toHaveBeenCalledWith('preferences-changed', expect.any(Function))
+
+    const mockPayload = {
+      theme: 'paper' as const,
+      editorTextSize: 17,
+      showWordCount: true,
+      rememberSidebarState: true,
+      sidebarSeed: { open: true, preferredWidth: 240, view: 'outline' as const },
+      workspaceFolder: null,
+    }
+    capturedHandler({ payload: mockPayload })
+    expect(callback).toHaveBeenCalledWith(mockPayload)
+
+    unlisten()
+    expect(mockUnlisten).toHaveBeenCalledTimes(1)
   })
 })
