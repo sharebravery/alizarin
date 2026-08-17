@@ -64,8 +64,9 @@ Rules:
 - visible UI phases require real-app visual self-check;
 - automation does not substitute for manual native IME/pointer acceptance where WebDriver is not faithful;
 - user-facing lifecycle copy is derived from semantic outcomes, never from raw Rust/OS error strings;
-- keep app-owned lifecycle copy behind the existing renderer-owned message boundary;
-- platform integration follows the binding Architecture once R8 technical design is approved;
+- keep app-owned lifecycle copy behind the existing renderer-owned message boundary; localization infrastructure remains R8 or separately approved scope;
+- platform integration follows `ARCHITECTURE.md §10.1`: shared product semantics, native OS presentation/integration behind `src/platform/` or Rust;
+- do not scatter `isMac` / `isWindows` branches through feature/editor code;
 - native OS entry points must reuse the same lifecycle/file-safety algorithms rather than create platform-specific document flows.
 
 For the current visual baseline, `DESIGN_HANDOFF.md §8` and `designs/alizarin/tokens.md` are binding: the titlebar and editor are one continuous visual plane and must not be separated by a full-width bottom border/divider/shadow.
@@ -142,6 +143,23 @@ Scope:
 - fail-closed recovery;
 - minimal lifecycle UI exactly as frozen in `DESIGN_HANDOFF.md`.
 
+R4 state is minimal:
+
+```rust
+struct AppState {
+    next_editor_index: AtomicU64,
+    documents: Mutex<Documents>,
+    path_lanes: PathLanes,
+}
+
+struct WindowState {
+    epoch: u64,
+    active: Option<FileSession>,
+}
+```
+
+`FolderContext` is R6. `PreferencesState` is R8.
+
 Binding algorithms remain in `DOCUMENT_LIFECYCLE.md` and `FILE_SAFETY.md`.
 
 R4 must not add:
@@ -212,17 +230,37 @@ Completed product baseline includes:
 - quiet persistence / recovery lifecycle;
 - ordinary Alizarin-created documents materializing into the default document home.
 
+Historical R6 implementation slices were:
+
+- **R6A** — Rust `FolderContext` + typed folder APIs;
+- **R6B** — Files sidebar + existing lifecycle routing;
+- **R6C** — ProseMirror-derived Outline;
+- **R6D** — R6 integration / acceptance.
+
+The completed R6 binding constraints remain in force:
+
+- one FolderContext per window;
+- FolderContext is navigation context, not writable-file ownership;
+- Markdown file navigation reuses the existing Open lifecycle;
+- symlink/containment safety stays Rust-authoritative;
+- Outline derives from active ProseMirror state, never a Markdown mirror;
+- no general file manager, watcher, polling, generic renderer filesystem bridge or workspace architecture.
+
+R6 remains document-navigation scope. Native menus, file associations, application lifecycle and broad OS polish remain R8.
+
 Do not rewrite historical R6 binding plans merely to describe R8 Product/UIUX terminology.
 
 ## 9. R7 — Source Mode + find/replace ✅
 
-R7 is complete:
+R7 is complete. Its binding constraints remain:
 
 - CodeMirror 6 behind the editor boundary;
 - controlled WYSIWYG ↔ Source handoff;
-- same logical document across modes;
+- same Rust FileSession/path ownership across mode switches;
 - current-document find/replace;
-- platform-appropriate shortcuts and UI behavior.
+- Windows/macOS editor compatibility gate.
+
+The completed product result is still one logical Markdown document across modes with platform-appropriate shortcuts and UI behavior.
 
 ## 10. R8 — Product / UIUX scope proposal
 
@@ -283,9 +321,14 @@ This section freezes only Product/UIUX behavior. It deliberately does **not** ch
 - maximum 10;
 - retained across restart;
 - `Clear Recent` at submenu bottom;
+- selecting an item is app-internal navigation and uses the same current-window Open lifecycle as `Open File…`;
+- current FolderContext remains unchanged;
+- target already owned → focus owner;
+- Open failure leaves current document and FolderContext unchanged and uses the existing Open-failure UX;
+- no Recent-specific lifecycle;
 - no Sidebar Recent or recent folders.
 
-### 10.4 Settings UX
+### 10.4 Settings / preferences UX
 
 Compact single-page dialog, available from native menu, titlebar overflow, Sidebar footer and `Cmd/Ctrl+,`.
 
@@ -294,9 +337,13 @@ Compact single-page dialog, available from native menu, titlebar overflow, Sideb
 - Show word count — off by default;
 - Remember sidebar state — on by default.
 
-Remember sidebar state stores only visible/collapsed, Sidebar width and Files/Outline active tab. It does not store tree expansion, scroll position, selected row, external FolderContext or external-folder history.
+Theme, Editor text size, Show word count, and Remember sidebar state are application-wide preferences, live-apply, and persist across application restart. Theme, Editor text size, and Show word count immediately synchronize to all currently open windows.
 
-Settings live-apply; no Apply / Save / Reset.
+Sidebar current state remains per-window: visible/collapsed, preferred width, and Files/Outline active tab. Expanded Sidebar is resizable with preferred width `232px`, normal min `200px`, max `360px`; responsive shell may temporarily clamp rendered width without overwriting the remembered preferred width. Clean first launch remains collapsed.
+
+With Remember sidebar state ON, the most recently recorded per-window values seed future New Window windows and the next launch without forcing other already-open windows to change. With it OFF, the current window is not reset; future New Window windows and the next launch use `collapsed / 232px / Files`. Tree expansion, scroll position, selected row, external FolderContext, and external-folder history are not remembered.
+
+Settings live-apply; no Apply / Save / Reset. These are Product/UIUX behavior rules only; preference authority, storage format, Rust state, and synchronization implementation remain Architecture scope.
 
 ### 10.5 Word count
 
