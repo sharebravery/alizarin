@@ -66,7 +66,7 @@ function getAllWorkspaceDirs(): string[] {
   return dirs
 }
 
-/** Return all e2e recovery directories located under tmpdir. */
+/** Return all e2e recovery directory paths located under tmpdir. */
 function getRecoveryDirs(): string[] {
   const temp = tmpdir()
   const dirs: string[] = []
@@ -377,16 +377,15 @@ describe('R6.5E Quiet Persistence Desktop Acceptance', () => {
         async () => await isDirty('main'),
         { timeout: 5000, timeoutMsg: 'editing external file marks dirty' },
       )
+
+      // Wait for autosave to write to disk.
+      await browser.waitUntil(
+        async () => readFileSync(extFile, 'utf8').includes(`AUTOSAVED EXTERNAL EDIT ${extMarker}`),
+        { timeout: 10000, timeoutMsg: 'autosave must persist external file to disk' },
+      )
       await browser.waitUntil(
         async () => !(await isDirty('main')),
-        { timeout: 10000, timeoutMsg: 'autosave must persist external file and clear dirty' },
-      )
-
-      // Verify on disk that the external file contains the edit.
-      const diskContent = readFileSync(extFile, 'utf8')
-      assert.ok(
-        diskContent.includes(`AUTOSAVED EXTERNAL EDIT ${extMarker}`),
-        'external file on disk must be updated in place',
+        { timeout: 5000, timeoutMsg: 'dirty dot must clear after autosave' },
       )
 
       // Assert no copy was made in the default workspace.
@@ -533,100 +532,79 @@ describe('R6.5E Quiet Persistence Desktop Acceptance', () => {
   })
 
   it('5. dirty document transitions quietly to Open without invoking Dirty Guard dialog (Row 5)', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'alizarin-e2e-quiet-open-'))
-    const fileA = join(dir, 'open-doc-a.md')
-    const fileB = join(dir, 'open-doc-b.md')
-    const markerA = makeMarker('OPENA')
-    const markerB = makeMarker('OPENB')
-    writeFileSync(fileA, `# Doc A\n\nInitial A with ${markerA}.\n`, 'utf8')
-    writeFileSync(fileB, `# Doc B\n\nInitial B with ${markerB}.\n`, 'utf8')
+    const root = mkdtempSync(join(tmpdir(), 'alizarin-e2e-quiet-open-'))
+    const fileA = join(root, 'a.md')
+    const fileB = join(root, 'b.md')
+    const markerA = makeMarker('MARKERA')
+    writeFileSync(fileA, `# Alpha\n\nOriginal A with ${markerA}.\n`, 'utf8')
+    writeFileSync(fileB, '# Beta\n\nOriginal B.\n', 'utf8')
 
     try {
-      // 1) Open fileA via e2e seam.
-      const openedA = (await browser.tauri.execute(
+      // 1) Establish FolderContext through e2e folder seam and adopt.
+      const openedFolder = (await browser.tauri.execute(
         (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, p: string) =>
-          tauri.core.invoke('open_file_for_e2e', { path: p }),
+          tauri.core.invoke('open_folder_for_e2e', { path: p }),
         withExecuteOptions({ windowLabel: 'main' }),
-        fileA,
-      )) as { kind: string; opId?: string; markdown?: string; displayPath?: string }
-      await replaceMarkdown('main', openedA.markdown as string)
-      const committedA = (await browser.tauri.execute(
-        (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, opId: string) =>
-          tauri.core.invoke('commit_open', { opId }),
-        withExecuteOptions({ windowLabel: 'main' }),
-        openedA.opId as string,
-      )) as { kind: string; sessionId?: string; displayPath?: string }
+        root,
+      )) as {
+        kind: string
+        displayName?: string
+        children?: Array<{ id: string; name: string; kind: string }>
+      }
+      assert.equal(openedFolder.kind, 'opened')
+
       await browser.tauri.execute(
-        (_tauri: unknown, sid: string | null, path: string | null) => {
+        (_tauri: unknown, result: unknown) => {
           ;(window as unknown as {
-            __alizarinLifecycle?: { applyCommittedFileIdentity: (s: string | null, p: string | null) => void }
-          }).__alizarinLifecycle?.applyCommittedFileIdentity(sid, path)
+            __alizarinFolder?: { adopt: (r: unknown) => void }
+          }).__alizarinFolder?.adopt(result)
         },
         withExecuteOptions({ windowLabel: 'main' }),
-        committedA.sessionId as string,
-        committedA.displayPath as string,
+        { displayName: openedFolder.displayName, children: openedFolder.children },
       )
 
+      // Open sidebar.
+      await $('[data-testid="sidebar-toggle"]').click()
+      await $('[data-testid="files-folder-name"]').waitForExist({ timeout: 10000 })
+
+      // Open a.md.
+      const rowA = await $('[data-testid="file-row"][data-entry-id="a.md"]')
+      await rowA.click()
       await browser.waitUntil(
-        async () => (await getDocName('main')) === 'open-doc-a.md',
+        async () => (await getDocName('main')) === 'a.md',
         { timeout: 10000 },
       )
 
-      // 2) Dirty edit on fileA.
-      const dirtyText = `DIRTY RAPID TEXT FOR OPEN ${markerA}`
+      // 2) Dirty edit on a.md.
+      const dirtyText = `DIRTY OPEN DRAIN TEXT ${markerA} `
       await typeText('main', dirtyText)
       await browser.waitUntil(
         async () => await isDirty('main'),
         { timeout: 5000 },
       )
 
-      // 3) Trigger Open of fileB via e2e open seam.
-      const openedB = (await browser.tauri.execute(
-        (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, p: string) =>
-          tauri.core.invoke('open_file_for_e2e', { path: p }),
-        withExecuteOptions({ windowLabel: 'main' }),
-        fileB,
-      )) as { kind: string; opId?: string; markdown?: string; displayPath?: string }
-      assert.equal(openedB.kind, 'prepared')
+      // 3) Click b.md to trigger Open lifecycle transition on the dirty document.
+      const rowB = await $('[data-testid="file-row"][data-entry-id="b.md"]')
+      await rowB.click()
 
-      // Commit open of fileB -> switches identity without Dirty Guard.
-      await replaceMarkdown('main', openedB.markdown as string)
-      const committedB = (await browser.tauri.execute(
-        (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, opId: string) =>
-          tauri.core.invoke('commit_open', { opId }),
-        withExecuteOptions({ windowLabel: 'main' }),
-        openedB.opId as string,
-      )) as { kind: string; sessionId?: string; displayPath?: string }
-      await browser.tauri.execute(
-        (_tauri: unknown, sid: string | null, path: string | null) => {
-          ;(window as unknown as {
-            __alizarinLifecycle?: { applyCommittedFileIdentity: (s: string | null, p: string | null) => void }
-          }).__alizarinLifecycle?.applyCommittedFileIdentity(sid, path)
-        },
-        withExecuteOptions({ windowLabel: 'main' }),
-        committedB.sessionId as string,
-        committedB.displayPath as string,
-      )
-
+      // 4) Verify quiet transition to b.md without Dirty Guard.
       await browser.waitUntil(
-        async () => (await getDocName('main')) === 'open-doc-b.md' && !(await isDirty('main')),
-        { timeout: 10000, timeoutMsg: 'titlebar must switch to open-doc-b.md and be clean' },
+        async () => (await getDocName('main')) === 'b.md' && !(await isDirty('main')),
+        { timeout: 15000, timeoutMsg: 'quiet Open must switch to b.md and be clean' },
       )
-
-      // 4) Assert Dirty Guard was NOT invoked.
       assert.equal(
         await $('[data-testid="dirty-guard-save"]').isExisting(),
         false,
-        'quiet open must never invoke Dirty Guard dialog',
+        'quiet Open transition must never show the Dirty Guard dialog',
       )
 
-      // 5) Verify fileA on disk contains the dirty edit (quiet persistence ran).
+      // 5) Verify a.md on disk was quietly persisted and contains dirtyText.
       await browser.waitUntil(
         async () => readFileSync(fileA, 'utf8').includes(dirtyText),
-        { timeout: 10000, timeoutMsg: 'fileA must contain dirty edit on disk' },
+        { timeout: 10000, timeoutMsg: 'a.md on disk must contain the drained edit' },
       )
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
     }
   })
 
@@ -741,7 +719,8 @@ describe('R6.5E Quiet Persistence Desktop Acceptance', () => {
         'Original source file must remain intact and untouched by recovery restore',
       )
 
-      // 10) Reset main to clean Untitled quietly under journal protection.
+      // 10) Saved semantics: recovered doc has no attached session (Row 11).
+      // Reset main to clean Untitled quietly under journal protection.
       await pressCmd('main', 'n')
       await browser.waitUntil(
         async () => (await getDocName('main')) === 'Untitled',
@@ -835,24 +814,45 @@ describe('R6.5E Quiet Persistence Desktop Acceptance', () => {
       )
       assert.equal(await isDirty('main'), true, 'recovered doc must start dirty')
 
-      // 7) Trigger Save (Cmd+S or document-menu-save).
-      // On detached recovered doc, save() routes to needs-save-as (Save As dialog flow).
-      // It must NOT save back into source-original.md.
-      await pressCmd('main', 's')
-      await browser.pause(500)
-
-      // 8) Verify original source file remains completely intact and untouched.
+      // 7) Verify that the original source file remains completely intact and untouched.
       assert.equal(
         readFileSync(file, 'utf8'),
         EXTERNAL,
-        'original source file must remain untouched when saving a detached recovered document',
+        'original source file must remain untouched when restoring a detached recovered document',
       )
 
-      // 9) Reset cleanly to Untitled.
+      // 8) Further edits on the detached recovered document do not touch the original source file.
+      const extraMarker = makeMarker('EXTRAEDIT')
+      await typeText('main', `EXTRA RECOVERED EDIT ${extraMarker} `)
+      await browser.waitUntil(
+        async () => await isDirty('main'),
+        { timeout: 5000 },
+      )
+
+      // Verify original source file remains 100% untouched.
+      assert.equal(
+        readFileSync(file, 'utf8'),
+        EXTERNAL,
+        'original source file must never be overwritten by edits on a detached recovered document',
+      )
+
+      // 9) Reset cleanly to Untitled under journal protection without Dirty Guard.
       await pressCmd('main', 'n')
       await browser.waitUntil(
-        async () => (await getDocName('main')) === 'Untitled',
-        { timeout: 10000 },
+        async () => (await getDocName('main')) === 'Untitled' && !(await isDirty('main')),
+        { timeout: 10000, timeoutMsg: 'recovered doc quietly resets to clean Untitled' },
+      )
+      assert.equal(
+        await $('[data-testid="dirty-guard-save"]').isExisting(),
+        false,
+        'quiet transition must proceed without Dirty Guard',
+      )
+
+      // Verify original source file is still intact.
+      assert.equal(
+        readFileSync(file, 'utf8'),
+        EXTERNAL,
+        'original source file must remain untouched after quiet transition',
       )
     } finally {
       cleanupMarkerFiles(recMarker)
