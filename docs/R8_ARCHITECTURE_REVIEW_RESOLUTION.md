@@ -63,6 +63,8 @@ re-resolve candidate source/destination
 → typed result + tree refresh
 ```
 
+All acquired namespace lanes remain locked continuously from the first post-acquisition revalidation through the filesystem mutation and the final post-move identity revalidation/update. They are released only at the final release step above. The source file lane, when required, is nested inside those still-held namespace lanes.
+
 A concurrent Open/Save As that wins a post-filesystem race is handled by the mandatory post-move revalidation. The mutation never creates a second writable authority.
 
 ### 1.3 Same-path and case-only rename
@@ -161,7 +163,7 @@ Quit is an all-or-nothing two-phase barrier.
 ```text
 Quit requested
 → Rust coordinator creates one quit token
-→ every editor window enters prepareAppQuit(token)
+→ every participating editor window enters prepareAppQuit(token)
 → each controller uses its existing identity lane
 → editor becomes readonly
 → promote/drain pending write work
@@ -172,7 +174,7 @@ Quit requested
 
 Preparation never destroys a window and never discards editor content.
 
-A `recovery-error` window is already readonly; it may approve quit through its existing Close Window semantics because no safe write path remains.
+A `recovery-error` window is already readonly. Its app-quit preparation returns approved without running the quiet-protection gate and without invoking `destroyCurrent`, guarded Close, or any other destructive transition. It remains visible/readonly until global commit or abort.
 
 ### 3.2 Abort
 
@@ -204,18 +206,62 @@ OS `ExitRequested` and native Quit use this same coordinator. Re-entrant Quit re
 
 This requires a new approval-only app-quit entry point on `DocumentLifecycleController`, but it reuses the existing identity lane, write lane, quiet-protection gate and recovery-error semantics. It does not add another document lifecycle.
 
+### 3.4 Stable participant set
+
+The quit token freezes application window membership before preparation begins.
+
+```text
+create quit token
+→ snapshot all currently registered editor-window labels
+→ mark app as quit-preparing
+→ dispatch prepareAppQuit(token) to that fixed participant set
+```
+
+While a quit token is active:
+
+- no new `main` or `editor-*` window may be created;
+- user commands that require creating a window return/coalesce as a typed `quitting`/busy outcome rather than bypassing the barrier;
+- external OS-open requests that would require a new window are retained only as pending external-open requests and resume only if Quit aborts; they are discarded naturally if Quit commits and the process exits;
+- an existing participant destroyed through the already-guarded normal close path is removed from the participant set and cannot leave the coordinator waiting forever;
+- no late-created editor can appear after the participant snapshot and escape protection.
+
+This is coordinator synchronization only. It does not add document/session authority or a second window registry.
+
 ## 4. Drag implementation fallback
 
 R8B starts with standard browser drag/pointer primitives and must verify real pointer behavior on both macOS WKWebView and Windows WebView2.
 
 If HTML5 Drag and Drop is unreliable in WKWebView, the approved fallback is renderer-local Pointer Events (`pointerdown` / `pointermove` / `pointerup`) with manual hit testing. The Rust mutation core, IDs, validation and identity model remain unchanged. Do not add a DnD runtime dependency unless real-platform evidence shows the pointer implementation is insufficient and Architecture Review approves that dependency.
 
-## 5. Required acceptance additions
+## 5. System Trash binding and active-file outcome
+
+R8 v1 uses the maintained Rust `trash` crate, major version 5, from the privileged Rust side for native macOS Trash and Windows Recycle Bin behavior. The reviewed current release is 5.2.6; implementation may use the current compatible 5.x release selected by Cargo and recorded in `Cargo.lock`.
+
+Do not shell out to Finder/Explorer commands, implement permanent delete as a fallback, or let the renderer submit writable absolute paths. Trash remains a narrow Rust filesystem command over the current authoritative `FolderContext` / `FileSession` identity.
+
+Trash rules:
+
+- unopened file/folder → resolve and validate under current FolderContext, then move to system Trash/Recycle Bin;
+- folder subtree containing any active Alizarin `FileSession` → reject before filesystem mutation;
+- directly owned active Markdown file → owner-only, using the same owner-local rule as rename/move;
+- before trashing an active file, run the existing quiet-protection gate for the exact latest revision; failure/cancel performs no trash mutation;
+- Trash failure leaves document identity and editor state unchanged;
+- Trash success followed by identity cleanup failure enters existing `recovery-error`; no attempt is made to restore the trashed filesystem entry automatically.
+
+After a successful active-file Trash and identity cleanup:
+
+- `main` remains the Workspace Home and transitions to a clean writable Untitled document in the same effective Workspace FolderContext, reusing the existing New/clear-active core without running a second protection gate;
+- an `editor-*` secondary window is destroyed through the typed destroy path after protection and identity cleanup succeed; it does not become a secondary Untitled window and is not converted into `main`.
+
+No automatic sibling-file selection is added in R8 v1.
+
+## 6. Required acceptance additions
 
 Architecture / implementation acceptance must explicitly cover:
 
 - two concurrent moves with reversed source/destination relationships do not deadlock;
 - source-parent + destination-parent lane ordering is deterministic;
+- namespace lanes remain held continuously through filesystem mutation and post-move identity update;
 - folder move serializes against mutation inside the folder being moved;
 - exact same-path rename/drop returns `unchanged` with no error;
 - case-only rename does not become a false "different-file collision";
@@ -227,11 +273,32 @@ Architecture / implementation acceptance must explicitly cover:
 - cold Workspace OS-open recovery failure leaves visible `main` in recovery-error, not a zombie process;
 - concurrent ensure-main callers converge on one `main`;
 - app-wide Quit keeps all prepared windows readonly until commit/abort;
+- late window creation cannot escape an active Quit barrier;
+- OS-open arriving during Quit resumes only after abort and cannot create a new participant after the snapshot;
 - later Quit cancellation restores every previously prepared healthy window and destroys none;
 - successful all-window preparation exits through one approved app-exit path;
+- recovery-error app-quit preparation never destroys the window during prepare;
+- system Trash uses real macOS Trash / Windows Recycle Bin behavior;
+- active-file Trash protection failure performs no filesystem mutation;
+- active-file Trash in `main` yields a clean writable Workspace Untitled state;
+- active-file Trash in `editor-*` closes only that secondary window after successful cleanup;
 - real drag works on WKWebView/WebView2, with Pointer Events fallback if HTML5 DnD is not reliable.
 
-## 6. Adversarial review disposition
+## 7. Binding document precedence
+
+To prevent execution drift, the R8 implementation order is explicit:
+
+1. `docs/R8_PRODUCT_AMENDMENT.md` — latest approved user-visible R8 amendments;
+2. `docs/R8_ARCHITECTURE_REVIEW_RESOLUTION.md` — latest binding technical/concurrency resolutions;
+3. `docs/R8_ARCHITECTURE.md` and `docs/R8_DRAG_MOVE_ARCHITECTURE.md` — architecture baseline where not superseded above;
+4. `designs/alizarin/R8_UIUX_DESIGN.md`, `docs/DESIGN_HANDOFF.md`, and the approved prototype — visual/interaction baseline only where they do not conflict with the amendments above;
+5. older design/RFC wording is historical when it conflicts with this order.
+
+In particular, older R8 statements about generic `New Window`, generic `Open Folder`, OS-open always creating an independent file window, Open Recent always staying in the invoking window, lack of Workspace Folder Settings, or the absence of lightweight Files management are superseded. Execution agents must not reintroduce those old paths.
+
+This precedence rule changes no product behavior; it only removes ambiguity between already-approved amendments and older design text.
+
+## 8. Adversarial review disposition
 
 PR #55 review comment `5317222341` is adjudicated as follows:
 
@@ -244,3 +311,5 @@ PR #55 review comment `5317222341` is adjudicated as follows:
 7. WKWebView HTML DnD reliability — **accepted implementation risk**, Pointer Events is the approved fallback.
 8. EXDEV — **accepted**, typed recoverable failure; no copy-delete fallback.
 9. Concurrent `main` recreation — **promoted to binding coordination rule** via one `ensure_main` bootstrap coordinator.
+
+PR #55 re-review comment `5317523928` closed all five original blockers. Its one editorial clarification about namespace-lane lifetime is now explicit in §1.2. The final independent gate additionally froze Quit participant membership, System Trash behavior, active-file post-trash state, and document precedence in §§3.4, 5, and 7.
