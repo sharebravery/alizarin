@@ -1,19 +1,35 @@
 {
   "project": "Alizarin",
-  "status": "r4-lifecycle-ux-approved",
+  "status": "r8-uiux-approved-architecture-pending",
   "designSystems": [],
-  "recommendedDirection": "Open, caret ready, write. The document remains the application; editor chrome appears only in context.",
+  "recommendedDirection": "Quiet Markdown document home: Workspace-first and editor-first, with ordinary files, explicit Pinned external references, and secondary multi-window/external contexts.",
   "supportedPlatforms": {
     "v1": ["Windows 11", "macOS 14+"],
     "deferred": ["Linux"]
   },
   "assets": [
     {
+      "name": "R8 Workspace Prototype",
+      "path": "Alizarin R8 Prototype v6.html",
+      "type": "interactive-prototype",
+      "version": 6,
+      "status": "approved-current-r8",
+      "note": "Approved R8 Workspace/Pinned/desktop UX reference. Review dock, scene/theme/platform selectors and simulated system chrome are prototype-only."
+    },
+    {
+      "name": "R8 Product / UIUX Design Gate",
+      "path": "R8_UIUX_DESIGN.md",
+      "type": "product-uiux-design-spec",
+      "version": 1,
+      "status": "approved",
+      "note": "Binding input to R8 architecture/technical design; does not choose implementation APIs or persistence formats."
+    },
+    {
       "name": "Editor Prototype",
       "path": "Alizarin Prototype v6.html",
       "type": "interactive-prototype",
       "version": 6,
-      "status": "approved-current",
+      "status": "approved-editor-baseline",
       "note": "Approved quiet-writing interaction reference; R3.5B production editor is complete. Prototype review controls are not product UI."
     },
     {
@@ -70,28 +86,38 @@
       "name": "Functional Scope",
       "path": "functional-scope.md",
       "type": "product-design-scope",
-      "version": 5,
-      "status": "approved",
-      "note": "Subordinate to docs/PRD.md for product-scope decisions."
+      "version": 6,
+      "status": "approved-r8-design",
+      "note": "Design-facing R8 scope. Subordinate to docs/PRD.md until the later binding R8 RFC updates product docs."
     }
   ],
   "themeRuntime": {
     "implemented": ["Pure"],
     "plannedR8": ["Paper", "Dark", "Pompon"]
   },
+  "workspaceUx": {
+    "status": "approved-uiux",
+    "defaultContext": "workspace",
+    "sidebar": ["real-workspace-tree", "pinned-external-markdown", "settings-footer"],
+    "externalRecall": {
+      "longTerm": "Pinned",
+      "shortTerm": "File > Open Recent"
+    },
+    "multiWindow": "secondary-capability"
+  },
   "lifecycleUx": {
-    "status": "approved",
+    "status": "approved-existing-baseline",
     "source": "docs/DESIGN_HANDOFF.md §23–24",
     "scope": [
-      "dirty guard",
+      "quiet persistence and recovery",
       "save conflict",
       "read/write errors",
       "recovery-error",
       "document status",
-      "guarded close",
+      "guarded close / transition safety",
       "focus restoration",
       "localization readiness"
     ]
   },
-  "nextDesignGate": null
+  "nextDesignGate": "R8 Architecture / Technical Design"
 }
