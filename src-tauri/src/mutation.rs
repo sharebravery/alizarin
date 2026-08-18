@@ -35,7 +35,8 @@
 // -> validate collision / descendant rules
 // -> if Markdown file source: acquire + lock source file lane
 // -> short Documents prevalidation; capture owner/session identity
-//    (owner != caller -> no filesystem mutation, return already-open)
+//    (owner != caller -> no filesystem mutation, return already-open;
+//     pending Open/Save As reservation on the source -> typed busy)
 // -> release Documents
 // -> filesystem rename/move while required PathLanes remain held
 // -> canonicalize resulting target
@@ -120,6 +121,12 @@ pub enum MutationOutcome {
         window: WindowLabel,
         display_path: String,
     },
+    /// Another window (or the caller) holds a pending Open / Save As op
+    /// targeting the source (or, for a folder source, an entry inside its
+    /// subtree). No filesystem mutation happened - the same reservation
+    /// serialization Open/Save As already use between themselves
+    /// (DOCUMENT_LIFECYCLE.md §7).
+    Busy { display_path: String },
 }
 
 /// Typed outcome of New Markdown File / New Folder.
@@ -153,6 +160,9 @@ pub enum TrashOutcome {
         window: WindowLabel,
         display_path: String,
     },
+    /// A pending Open / Save As op targets the entry (or an entry inside a
+    /// folder source subtree). No filesystem mutation happened.
+    Busy { display_path: String },
 }
 
 /// Typed outcome of Reveal in Finder / File Explorer: the system reveal side
@@ -360,6 +370,37 @@ fn validate_basename(basename: &str) -> Result<(), FilesMutationError> {
             "basename must be exactly one normal path component: {basename:?}"
         )));
     }
+
+    // Windows-specific name traps: a colon is an alternate-data-stream
+    // separator ("x.md:stream" is a single Normal component but would not
+    // create the file the user asked for), trailing dots/spaces are silently
+    // stripped by the OS, and reserved device names never create real files.
+    #[cfg(windows)]
+    {
+        if basename.contains(':') {
+            return Err(FilesMutationError::invalid_name(format!(
+                "basename must not contain a colon: {basename:?}"
+            )));
+        }
+        if basename.ends_with('.') || basename.ends_with(' ') {
+            return Err(FilesMutationError::invalid_name(format!(
+                "basename must not end with a dot or space: {basename:?}"
+            )));
+        }
+        let stem = basename.split('.').next().unwrap_or(basename);
+        let stem_upper = stem.to_ascii_uppercase();
+        if matches!(
+            stem_upper.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5"
+                | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4"
+                | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        ) {
+            return Err(FilesMutationError::invalid_name(format!(
+                "basename is a reserved Windows device name: {basename:?}"
+            )));
+        }
+    }
+
     Ok(())
 }
 
@@ -384,7 +425,11 @@ fn same_file_identity(a: &Path, b: &Path) -> bool {
         use std::os::windows::fs::MetadataExt;
         match (fs::metadata(a), fs::metadata(b)) {
             (Ok(meta_a), Ok(meta_b)) => {
-                meta_a.volume_serial_number() == meta_b.volume_serial_number()
+                // file_index()==0 means "identity unavailable" on some
+                // network/virtual filesystems: treat it as NOT the same
+                // identity (fail toward collision, never toward overwrite).
+                meta_a.file_index() != 0
+                    && meta_a.volume_serial_number() == meta_b.volume_serial_number()
                     && meta_a.file_index() == meta_b.file_index()
             }
             _ => false,
@@ -475,11 +520,19 @@ enum MovePrevalidation {
     /// Another window owns the source: no filesystem mutation; the renderer
     /// focuses the owner.
     OwnedByOther { window: WindowLabel },
+    /// A pending Open / Save As op targets the source (or an entry inside a
+    /// folder source subtree): no filesystem mutation. The same reservation
+    /// serialization Open/Save As already use between themselves
+    /// (DOCUMENT_LIFECYCLE.md §7) - an uncommitted prepare cannot have its
+    /// target vanish underneath it and later attach a stale session at a
+    /// moved/trashed path.
+    PendingOp,
 }
 
 /// Pure in-memory prevalidation over a locked `Documents` (no I/O):
-/// owner-local rule for a Markdown file source, active-descendant rejection
-/// for a folder source.
+/// owner-local rule for a Markdown file source, active-descendant and
+/// pending-reservation rejection for a folder source, pending-reservation
+/// rejection for a file source.
 fn move_prevalidation(
     documents: &Documents,
     caller: &str,
@@ -500,7 +553,25 @@ fn move_prevalidation(
                 path.display()
             )));
         }
+        // Any pending Open / Save As reservation inside the subtree is also
+        // rejected before mutation: commit paths attach without a PathLane,
+        // so only this check keeps a prepared target from vanishing mid-op.
+        if documents
+            .pending_ops
+            .values()
+            .any(|op| op.target_path.starts_with(source_canonical))
+        {
+            return Ok(MovePrevalidation::PendingOp);
+        }
         return Ok(MovePrevalidation::NotOwned);
+    }
+
+    if documents
+        .pending_ops
+        .values()
+        .any(|op| op.target_path == source_canonical)
+    {
+        return Ok(MovePrevalidation::PendingOp);
     }
 
     match documents.owner_of(source_canonical) {
@@ -565,6 +636,14 @@ pub fn rename_move_core(
     // final identity update.
     let (source_canonical, source_is_dir) = resolve_source(&root, source_entry_id)?;
     let dest_parent = resolve_destination_parent(&root, destination_parent_entry_id)?;
+    // The namespace lane set was computed from the pre-acquisition
+    // candidates; if re-resolution changed identity, fail typed instead of
+    // mutating under lanes that no longer guard this operation.
+    if source_canonical != candidate_source || dest_parent != candidate_dest_parent {
+        return Err(FilesMutationError::entry_unavailable(
+            "entry identity changed while acquiring namespace lanes",
+        ));
+    }
     let basename = match requested_basename {
         Some(name) => name.to_owned(),
         None => source_canonical
@@ -583,26 +662,31 @@ pub fn rename_move_core(
         });
     }
 
-    // Self / descendant validation for folder sources.
+    // Collision / case-only validation (§1.3): an existing destination entry
+    // proceeds ONLY when it is a plain (non-symlink) entry with the SAME
+    // filesystem identity as the source (case-only rename). Every other
+    // existing destination - including a symlink, even one pointing back at
+    // the source - is a different directory-entry identity and a collision;
+    // it is never overwritten.
+    if let Ok(destination_meta) = fs::symlink_metadata(&destination_path) {
+        let same_identity = !destination_meta.file_type().is_symlink()
+            && same_file_identity(&destination_path, &source_canonical);
+        if !same_identity {
+            let collision_id = crate::folder::relative_id(&root, &destination_path);
+            return Err(FilesMutationError::Collision {
+                entry_id: collision_id,
+            });
+        }
+    }
+
+    // Self / descendant validation for folder sources (§1.2 lists the
+    // collision rule before the descendant rule).
     if source_is_dir && dest_parent.starts_with(&source_canonical) {
         return Err(FilesMutationError::invalid_move(format!(
             "folder cannot be moved into itself or a descendant: {} -> {}",
             source_canonical.display(),
             dest_parent.display()
         )));
-    }
-
-    // Collision / case-only validation: a destination that resolves to a
-    // DIFFERENT existing identity is a collision (never overwritten); one
-    // that resolves to the SAME identity under a different spelling is a
-    // case-only rename and proceeds (§1.3).
-    if fs::symlink_metadata(&destination_path).is_ok()
-        && !same_file_identity(&destination_path, &source_canonical)
-    {
-        let collision_id = crate::folder::relative_id(&root, &destination_path);
-        return Err(FilesMutationError::Collision {
-            entry_id: collision_id,
-        });
     }
 
     let source_is_markdown = !source_is_dir && crate::folder::is_markdown_file(&source_canonical);
@@ -626,6 +710,14 @@ pub fn rename_move_core(
             return Ok(MutationOutcome::AlreadyOpen {
                 window,
                 display_path,
+            });
+        }
+        MovePrevalidation::PendingOp => {
+            // A pending Open / Save As reservation targets the source: no
+            // filesystem mutation (the op's commit would otherwise attach a
+            // stale session at a moved path).
+            return Ok(MutationOutcome::Busy {
+                display_path: basename_of(&source_canonical),
             });
         }
         MovePrevalidation::NotOwned => None,
@@ -861,6 +953,7 @@ enum TrashPrevalidation {
     NotOwned,
     OwnedByCaller { session_id: Uuid },
     OwnedByOther { window: WindowLabel },
+    PendingOp,
 }
 
 fn trash_prevalidation(
@@ -869,7 +962,8 @@ fn trash_prevalidation(
     source_canonical: &Path,
     source_is_dir: bool,
 ) -> Result<TrashPrevalidation, FilesMutationError> {
-    // Same owner-local / active-descendant rules as rename/move.
+    // Same owner-local / active-descendant / pending-reservation rules as
+    // rename/move.
     match move_prevalidation(documents, caller, source_canonical, source_is_dir) {
         Ok(MovePrevalidation::NotOwned) => Ok(TrashPrevalidation::NotOwned),
         Ok(MovePrevalidation::OwnedByCaller { session_id }) => {
@@ -878,6 +972,7 @@ fn trash_prevalidation(
         Ok(MovePrevalidation::OwnedByOther { window }) => {
             Ok(TrashPrevalidation::OwnedByOther { window })
         }
+        Ok(MovePrevalidation::PendingOp) => Ok(TrashPrevalidation::PendingOp),
         Err(err) => Err(err),
     }
 }
@@ -960,6 +1055,13 @@ pub(crate) fn trash_entry_core_with(
             // owner != caller: no filesystem mutation; focus owner.
             return Ok(TrashOutcome::AlreadyOpen {
                 window,
+                display_path: basename_of(&source_canonical),
+            });
+        }
+        TrashPrevalidation::PendingOp => {
+            // A pending Open / Save As reservation targets the source: no
+            // filesystem mutation.
+            return Ok(TrashOutcome::Busy {
                 display_path: basename_of(&source_canonical),
             });
         }
@@ -1490,6 +1592,124 @@ mod tests {
         assert_eq!(
             documents.owner_of(&root.join("a.md")),
             Some(&"editor-2".to_owned())
+        );
+    }
+
+    #[test]
+    fn pending_open_or_save_as_on_the_source_makes_move_and_trash_busy() {
+        use crate::documents::{DocumentOpKind, DocumentOpPhase, PendingDocumentOp};
+
+        let state = AppState::new();
+        let root = register_with_folder(&state, "editor-1", &test_dir("pending-source"));
+        register_with_folder(&state, "editor-2", &root);
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("sub").join("x.md"), "# x\n").unwrap();
+
+        let insert_op = |window: &str, target: &Path| -> Uuid {
+            let id = Uuid::new_v4();
+            state
+                .lock_documents()
+                .unwrap()
+                .insert_pending_op(PendingDocumentOp {
+                    id,
+                    window: window.to_owned(),
+                    epoch: 0,
+                    target_path: target.to_path_buf(),
+                    kind: DocumentOpKind::Open,
+                    phase: DocumentOpPhase::Prepared,
+                    candidate: None,
+                })
+                .unwrap();
+            id
+        };
+
+        // Another window's prepared Open targets the file: move and trash are
+        // busy, the file is untouched, and the op is untouched.
+        let op_id = insert_op("editor-2", &root.join("a.md"));
+        assert_eq!(
+            rename_move_core(&state, "editor-1", "a.md", None, Some("b.md")),
+            Ok(MutationOutcome::Busy {
+                display_path: "a.md".to_owned()
+            })
+        );
+        assert_eq!(
+            trash_entry_core(&state, "editor-1", "a.md", None),
+            Ok(TrashOutcome::Busy {
+                display_path: "a.md".to_owned()
+            })
+        );
+        assert!(root.join("a.md").is_file());
+        assert!(!root.join("b.md").exists());
+
+        // The caller's OWN pending op on the source is busy too (its commit
+        // would otherwise attach a stale session at a moved path).
+        assert_eq!(
+            rename_move_core(&state, "editor-2", "a.md", None, Some("b.md")),
+            Ok(MutationOutcome::Busy {
+                display_path: "a.md".to_owned()
+            })
+        );
+
+        // Once the reservation resolves, the same move proceeds normally.
+        state.lock_documents().unwrap().remove_pending_op(op_id);
+        assert!(matches!(
+            rename_move_core(&state, "editor-1", "a.md", None, Some("b.md")),
+            Ok(MutationOutcome::Moved { .. })
+        ));
+
+        // A pending op on a file INSIDE a folder makes folder move/trash
+        // busy: an Open prepared mid-flight must not have its target's
+        // folder vanish underneath it.
+        let inner_op = insert_op("editor-2", &root.join("sub").join("x.md"));
+        assert_eq!(
+            rename_move_core(&state, "editor-1", "sub", None, Some("renamed")),
+            Ok(MutationOutcome::Busy {
+                display_path: "sub".to_owned()
+            })
+        );
+        assert_eq!(
+            trash_entry_core(&state, "editor-1", "sub", None),
+            Ok(TrashOutcome::Busy {
+                display_path: "sub".to_owned()
+            })
+        );
+        assert!(root.join("sub").join("x.md").is_file());
+        assert!(!root.join("renamed").exists());
+
+        state.lock_documents().unwrap().remove_pending_op(inner_op);
+        assert!(matches!(
+            rename_move_core(&state, "editor-1", "sub", None, Some("renamed")),
+            Ok(MutationOutcome::Moved { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_destination_is_a_collision_even_when_pointing_at_the_source() {
+        use std::os::unix::fs::symlink;
+
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("symlink-dest"));
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        symlink(&root.join("a.md"), root.join("link.md")).unwrap();
+
+        // The symlink is a distinct directory entry - replacing it with the
+        // moved file would silently destroy the link (no-overwrite stance).
+        let err =
+            rename_move_core(&state, "main", "a.md", None, Some("link.md")).expect_err("collision");
+        assert_eq!(
+            err,
+            FilesMutationError::Collision {
+                entry_id: "link.md".to_owned()
+            }
+        );
+        // Both the source file and the symlink are intact.
+        assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "# a\n");
+        assert_eq!(
+            fs::read_link(root.join("link.md")).unwrap(),
+            root.join("a.md"),
+            "the destination symlink must never be replaced"
         );
     }
 
@@ -2042,6 +2262,20 @@ mod tests {
             })
             .unwrap(),
             r#"{"kind":"already-open","window":"editor-2","displayPath":"a.md"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&MutationOutcome::Busy {
+                display_path: "a.md".to_owned(),
+            })
+            .unwrap(),
+            r#"{"kind":"busy","displayPath":"a.md"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&TrashOutcome::Busy {
+                display_path: "sub".to_owned(),
+            })
+            .unwrap(),
+            r#"{"kind":"busy","displayPath":"sub"}"#
         );
         assert_eq!(
             serde_json::to_string(&TrashOutcome::Trashed {
