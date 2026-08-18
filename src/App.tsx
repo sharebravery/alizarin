@@ -79,7 +79,6 @@ function App() {
     controllerRef.current.bindDocumentPort(editorHostRef.current)
   }
   const [windowLabel, setWindowLabel] = useState<string | null>(null)
-  const [bootstrapTicket, setBootstrapTicket] = useState<number | undefined>(undefined)
   const [editorReady, setEditorReady] = useState(false)
   const [newDocumentListenerReady, setNewDocumentListenerReady] = useState(false)
   const isMain = windowLabel === 'main'
@@ -100,7 +99,6 @@ function App() {
           if (cancelled) return
           if (id?.label) {
             setWindowLabel(id.label)
-            setBootstrapTicket(id.bootstrapTicket)
           } else {
             void platform.windows.reportBootstrapFailure?.('invalid window identity')
           }
@@ -143,7 +141,6 @@ function App() {
         const msg = err instanceof Error ? err.message : String(err)
         void platform.windows.reportBootstrapFailure?.(
           `failed to register new document listener: ${msg}`,
-          bootstrapTicket,
         )
       })
     return () => {
@@ -151,7 +148,7 @@ function App() {
       setNewDocumentListenerReady(false)
       unlisten?.()
     }
-  }, [windowLabel, bootstrapTicket])
+  }, [windowLabel])
 
   // 3. Report ready when all required readiness criteria are met
   useEffect(() => {
@@ -159,13 +156,12 @@ function App() {
       let cancelled = false
       if (typeof platform.windows?.reportWindowReady === 'function') {
         void platform.windows
-          .reportWindowReady(bootstrapTicket)
+          .reportWindowReady()
           .catch((err: unknown) => {
             if (cancelled) return
             const msg = err instanceof Error ? err.message : String(err)
             void platform.windows.reportBootstrapFailure?.(
               `reportWindowReady failed: ${msg}`,
-              bootstrapTicket,
             )
           })
       }
@@ -173,7 +169,7 @@ function App() {
         cancelled = true
       }
     }
-  }, [isReady, bootstrapTicket])
+  }, [isReady])
   // R6C: the editor-owned OutlinePort is shell presentation state only - it is
   // delivered once per editor mount (destroyed with the editor) and passed
   // straight down to the Outline tab. Zustand keeps owning shared shell UI

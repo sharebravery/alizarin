@@ -61,7 +61,10 @@ use crate::save_as::{
     abort_save_as_core, commit_save_as_core, save_as_default_file_name, save_as_flow,
     AbortSaveAsResult, SaveAsCommitResult, SaveAsDocumentError, SaveAsDocumentResult,
 };
-use crate::bootstrap::{ensure_main_core, EnsureMainResult};
+use crate::bootstrap::{
+    ensure_main_core, parse_window_bootstrap_generation, EnsureMainResult,
+    BOOTSTRAP_GENERATION_QUERY_KEY, INITIAL_MAIN_GENERATION,
+};
 use crate::state::AppState;
 use crate::workspace::WorkspaceRuntimeSnapshot;
 
@@ -81,7 +84,7 @@ pub async fn ensure_main_flow(
 ) -> CommandResult<EnsureMainResult> {
     ensure_main_core(
         state,
-        || build_editor_window(app, "main"),
+        |gen| build_editor_window(app, "main", Some(gen)),
         |w: &WebviewWindow| {
             w.show().map_err(to_command_error)?;
             w.set_focus().map_err(to_command_error)?;
@@ -109,14 +112,11 @@ pub async fn ensure_main_flow(
 pub async fn report_window_ready(
     state: State<'_, AppState>,
     window: WebviewWindow,
-    bootstrap_ticket: Option<u64>,
 ) -> CommandResult<()> {
     let label = window.label();
     if label == "main" {
-        let ticket = bootstrap_ticket.ok_or_else(|| {
-            CommandError::window_create("missing bootstrap ticket for main window readiness")
-        })?;
-        if !state.main_coordinator().report_ready(Some(ticket)) {
+        let ticket = parse_window_bootstrap_generation(&window)?;
+        if !state.main_coordinator().report_ready(ticket) {
             return Err(CommandError::window_create(format!(
                 "stale or mismatched bootstrap ticket {ticket} for main window readiness"
             )));
@@ -136,27 +136,14 @@ pub async fn report_window_ready(
 pub async fn report_bootstrap_failure(
     state: State<'_, AppState>,
     window: WebviewWindow,
-    bootstrap_ticket: Option<u64>,
     reason: Option<String>,
 ) -> CommandResult<()> {
     let label = window.label();
     let error_msg = reason.unwrap_or_else(|| "renderer bootstrap failed".to_string());
     if label == "main" {
-        if let Some(ticket) = bootstrap_ticket {
-            // Report failure to coordinator for this specific generation.
-            // If in active Bootstrapping state for this ticket, fail_bootstrap transitions
-            // to Destroying and notifies the active bootstrap driver/core to destroy the window.
-            let _ = state.main_coordinator().fail_bootstrap(
-                ticket,
-                CommandError::window_create(error_msg),
-            );
-        } else {
-            // Ticketless failure (identity resolution failed before receiving a ticket):
-            // Fail closed against the invoking concrete WebviewWindow instance itself without
-            // touching coordinator state or inferring current generation.
-            // Authoritative WindowEvent::Destroyed will perform Documents cleanup and state transition.
-            window.destroy().map_err(to_command_error)?;
-        }
+        let ticket = parse_window_bootstrap_generation(&window)?;
+        let cmd_err = CommandError::window_create(error_msg);
+        let _ = state.main_coordinator().fail_bootstrap(ticket, cmd_err);
     } else {
         // Secondary window has no coordinator waiter; destroy directly.
         window.destroy().map_err(to_command_error)?;
@@ -206,17 +193,17 @@ pub struct WindowIdentity {
 
 /// Return the label of the `WebviewWindow` that invoked this command.
 #[tauri::command]
-pub fn identity(state: State<'_, AppState>, window: WebviewWindow) -> WindowIdentity {
+pub fn identity(window: WebviewWindow) -> CommandResult<WindowIdentity> {
     let label = window.label().to_owned();
     let bootstrap_ticket = if label == "main" {
-        Some(state.main_coordinator().generation())
+        Some(parse_window_bootstrap_generation(&window)?)
     } else {
         None
     };
-    WindowIdentity {
+    Ok(WindowIdentity {
         label,
         bootstrap_ticket,
-    }
+    })
 }
 
 /// Open a Markdown file through the native Open dialog and prepare the
@@ -596,7 +583,11 @@ async fn pick_save_target(
 /// of being restated per-platform in Rust. `WebviewWindowBuilder::from_config`
 /// is the supported cross-platform Tauri API; it keeps macOS-only titlebar
 /// options out of shared code (ARCHITECTURE.md §12).
-fn build_editor_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, CommandError> {
+fn build_editor_window(
+    app: &AppHandle,
+    label: &str,
+    generation: Option<u64>,
+) -> Result<WebviewWindow, CommandError> {
     let mut config = app
         .config()
         .app
@@ -606,6 +597,14 @@ fn build_editor_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, Co
         .cloned()
         .ok_or_else(|| CommandError::window_create("configured `main` window not found"))?;
     config.label = label.to_owned();
+    if label == "main" {
+        let gen = generation.unwrap_or(INITIAL_MAIN_GENERATION);
+        config.url = tauri::WebviewUrl::App(
+            format!("index.html?{}={}", BOOTSTRAP_GENERATION_QUERY_KEY, gen).into(),
+        );
+    } else {
+        config.url = tauri::WebviewUrl::App("index.html".into());
+    }
 
     WebviewWindowBuilder::from_config(app, &config)
         .and_then(|builder| builder.build())

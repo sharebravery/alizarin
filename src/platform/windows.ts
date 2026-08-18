@@ -60,8 +60,8 @@ export function routeNewDocument(): Promise<EnsureMainResult> {
  * Report that the caller window has resolved its identity and its editor
  * lifecycle is ready. Rust then shows and focuses the window.
  */
-export function reportWindowReady(bootstrapTicket?: number): Promise<void> {
-  return invoke<void>('report_window_ready', { bootstrapTicket })
+export function reportWindowReady(): Promise<void> {
+  return invoke<void>('report_window_ready')
 }
 
 /**
@@ -70,9 +70,8 @@ export function reportWindowReady(bootstrapTicket?: number): Promise<void> {
  */
 export function reportBootstrapFailure(
   reason: string,
-  bootstrapTicket?: number,
 ): Promise<void> {
-  return invoke<void>('report_bootstrap_failure', { reason, bootstrapTicket })
+  return invoke<void>('report_bootstrap_failure', { reason })
 }
 
 /**

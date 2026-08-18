@@ -12,6 +12,33 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
 
+/// Query parameter key used to encode the bootstrap generation into the `main` window URL.
+pub const BOOTSTRAP_GENERATION_QUERY_KEY: &str = "alizarinBootstrapGeneration";
+
+/// Initial generation for the cold-launch static `main` window configured in `tauri.conf.json`.
+pub const INITIAL_MAIN_GENERATION: u64 = 1;
+
+/// Parse the bootstrap generation from a `main` window's URL.
+pub fn parse_window_bootstrap_generation(window: &WebviewWindow) -> CommandResult<u64> {
+    let url = window.url().map_err(|e| CommandError::window_create(e.to_string()))?;
+    parse_bootstrap_generation_from_url(&url)
+}
+
+/// Parse the bootstrap generation from a URL query string.
+pub fn parse_bootstrap_generation_from_url(url: &tauri::Url) -> CommandResult<u64> {
+    for (key, val) in url.query_pairs() {
+        if key == BOOTSTRAP_GENERATION_QUERY_KEY {
+            if let Ok(gen) = val.parse::<u64>() {
+                return Ok(gen);
+            }
+        }
+    }
+    Err(CommandError::window_create(format!(
+        "main window URL missing valid {} query parameter: {}",
+        BOOTSTRAP_GENERATION_QUERY_KEY, url
+    )))
+}
+
 /// Result of `ensure_main` / `go_to_workspace` / `route_new_document`: the label of the
 /// `main` window and whether it was recreated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -167,23 +194,19 @@ impl MainBootstrapCoordinator {
     /// Wakes only the designated bootstrap owner for `expected_generation` to begin `show/focus`.
     /// Coordinator status remains `Bootstrapping` until the owner calls `complete_bootstrap`.
     /// Returns `true` if this report was accepted (initial or idempotent).
-    pub fn report_ready(&self, expected_generation: Option<u64>) -> bool {
-        let expected = match expected_generation {
-            Some(gen) => gen,
-            None => return false, // main window MUST supply a valid bootstrap ticket
-        };
+    pub fn report_ready(&self, expected_generation: u64) -> bool {
         let mut inner = self.inner.lock().unwrap();
         match inner.status {
-            MainBootstrapStatus::Bootstrapping { generation } if generation == expected => {
+            MainBootstrapStatus::Bootstrapping { generation } if generation == expected_generation => {
                 if let Some((gen, tx)) = inner.owner_ready_tx.take() {
-                    if gen == expected {
+                    if gen == expected_generation {
                         let _ = tx.try_send(BootstrapSignal::Ready);
                     }
                 }
                 // Status remains Bootstrapping until the owner successfully shows/focuses
                 true
             }
-            MainBootstrapStatus::Ready { generation } if generation == expected => {
+            MainBootstrapStatus::Ready { generation } if generation == expected_generation => {
                 // Idempotent success: already completed for this generation.
                 true
             }
@@ -502,7 +525,7 @@ pub async fn ensure_main_core<W, FBuild, FShowFocus, FFocusExisting, FDestroy>(
     destroy_window: FDestroy,
 ) -> CommandResult<EnsureMainResult>
 where
-    FBuild: Fn() -> CommandResult<W>,
+    FBuild: Fn(u64) -> CommandResult<W>,
     FShowFocus: Fn(&W) -> CommandResult<()>,
     FFocusExisting: Fn() -> CommandResult<bool>,
     FDestroy: Fn(W) -> CommandResult<()>,
@@ -570,7 +593,7 @@ where
                     return Err(cmd_err);
                 }
 
-                let window = match build_window() {
+                let window = match build_window(generation) {
                     Ok(w) => w,
                     Err(err) => {
                         if let Ok(mut documents) = state.lock_documents() {
@@ -673,7 +696,7 @@ mod tests {
 
             // 2. Report ready delivers readiness to the designated owner; coordinator stays in Bootstrapping
             let mut owner_rx = coordinator.take_initial_ready_rx().unwrap();
-            let accepted = coordinator.report_ready(Some(1));
+            let accepted = coordinator.report_ready(1);
             assert!(accepted, "report_ready should accept generation 1");
             assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
             assert!(matches!(owner_rx.recv().await.unwrap(), BootstrapSignal::Ready));
@@ -755,11 +778,11 @@ mod tests {
                 handles.push(tauri::async_runtime::spawn(async move {
                     ensure_main_core(
                         &state_clone,
-                        || {
+                        |_| {
                             // Mock building window and simulate renderer reporting ready with ticket
                             let coordinator = state_clone.main_coordinator();
                             let ticket = coordinator.generation();
-                            assert!(coordinator.report_ready(Some(ticket)));
+                            assert!(coordinator.report_ready(ticket));
                             Ok(())
                         },
                         |_| Ok(()),
@@ -823,7 +846,7 @@ mod tests {
             let handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || -> CommandResult<()> { panic!("must not build a new window while bootstrapping") },
+                    |_| -> CommandResult<()> { panic!("must not build a new window while bootstrapping") },
                     |_: &()| Ok(()),
                     || {
                         shown_early_clone.store(true, Ordering::SeqCst);
@@ -839,7 +862,7 @@ mod tests {
 
             // Simulate initial driver receiving ready and completing bootstrap
             let mut owner_rx = state.main_coordinator().take_initial_ready_rx().unwrap();
-            assert!(state.main_coordinator().report_ready(Some(1)));
+            assert!(state.main_coordinator().report_ready(1));
             assert!(matches!(owner_rx.recv().await.unwrap(), BootstrapSignal::Ready));
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
             assert!(!shown_early.load(Ordering::SeqCst), "waiters must NOT wake or focus before owner completion");
@@ -877,7 +900,7 @@ mod tests {
             let handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let _ = tx_built.try_send(());
                         Ok(())
                     },
@@ -938,7 +961,7 @@ mod tests {
                 .unwrap()
                 .register_window_with_folder("main".to_string(), Some(fc))
                 .unwrap();
-            assert!(state.main_coordinator().report_ready(Some(1)));
+            assert!(state.main_coordinator().report_ready(1));
             assert!(state.main_coordinator().complete_bootstrap(1));
 
             // 1. Old main begins destruction -> Destroying { generation: 1 }
@@ -949,9 +972,9 @@ mod tests {
             let handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let ticket = state_clone.main_coordinator().generation();
-                        assert!(state_clone.main_coordinator().report_ready(Some(ticket)));
+                        assert!(state_clone.main_coordinator().report_ready(ticket));
                         Ok(())
                     },
                     |_| Ok(()),
@@ -1019,15 +1042,15 @@ mod tests {
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
 
             // 1. A late ready from generation 1 arrives: must be rejected
-            assert!(!state.main_coordinator().report_ready(Some(1)));
+            assert!(!state.main_coordinator().report_ready(1));
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
 
-            // 2. None ticket must also be rejected
-            assert!(!state.main_coordinator().report_ready(None));
+            // 2. Stale ticket 0 must also be rejected
+            assert!(!state.main_coordinator().report_ready(0));
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
 
             // 3. Valid ready ticket (generation 2) wakes the owner
-            assert!(state.main_coordinator().report_ready(Some(2)));
+            assert!(state.main_coordinator().report_ready(2));
             assert!(matches!(rx.recv().await.unwrap(), BootstrapSignal::Ready));
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
 
@@ -1059,7 +1082,7 @@ mod tests {
             let handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let _ = tx_built.try_send(());
                         Ok("mock-window")
                     },
@@ -1074,7 +1097,7 @@ mod tests {
 
             // Report ready to trigger show_and_focus failure path
             let ticket = state.main_coordinator().generation();
-            assert!(state.main_coordinator().report_ready(Some(ticket)));
+            assert!(state.main_coordinator().report_ready(ticket));
 
             let res = handle.await.unwrap();
             assert!(res.is_err());
@@ -1111,7 +1134,7 @@ mod tests {
             let handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let _ = tx_built.try_send(());
                         Ok("mock-window")
                     },
@@ -1131,7 +1154,7 @@ mod tests {
 
             // Report ready to trigger show_and_focus failure path
             let ticket = state.main_coordinator().generation();
-            assert!(state.main_coordinator().report_ready(Some(ticket)));
+            assert!(state.main_coordinator().report_ready(ticket));
 
             let res = handle.await.unwrap();
             assert!(res.is_err());
@@ -1165,7 +1188,7 @@ mod tests {
             let handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let _ = tx_built.try_send(());
                         Ok("mock-window")
                     },
@@ -1237,7 +1260,7 @@ mod tests {
             assert!(!shown.load(Ordering::SeqCst));
 
             // Renderer reports ready with initial ticket 1
-            assert!(state.main_coordinator().report_ready(Some(1)));
+            assert!(state.main_coordinator().report_ready(1));
 
             let res = handle.await.unwrap();
             assert!(res.is_ok());
@@ -1335,7 +1358,7 @@ mod tests {
             });
 
             // Renderer reports ready successfully with ticket 1
-            assert!(state.main_coordinator().report_ready(Some(1)));
+            assert!(state.main_coordinator().report_ready(1));
 
             // Driver fails on show/focus, destroys the live window, and returns Err
             let res = handle.await.unwrap();
@@ -1407,12 +1430,12 @@ mod tests {
 
             // First report_ready transitions to owner notification while status stays Bootstrapping
             let mut owner_rx = coordinator.take_initial_ready_rx().unwrap();
-            assert!(coordinator.report_ready(Some(1)));
+            assert!(coordinator.report_ready(1));
             assert!(matches!(owner_rx.recv().await.unwrap(), BootstrapSignal::Ready));
             assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
 
             // Second duplicate report_ready with same generation is accepted idempotently while Bootstrapping
-            assert!(coordinator.report_ready(Some(1)), "duplicate same-generation report_ready must return true");
+            assert!(coordinator.report_ready(1), "duplicate same-generation report_ready must return true");
             assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
 
             // Owner completes show/focus -> status becomes Ready
@@ -1420,12 +1443,12 @@ mod tests {
             assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
 
             // Third duplicate report_ready with same generation after Ready is also accepted idempotently
-            assert!(coordinator.report_ready(Some(1)), "duplicate report_ready after Ready must return true");
+            assert!(coordinator.report_ready(1), "duplicate report_ready after Ready must return true");
             assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
 
             // Mismatched or stale generation report_ready is rejected
-            assert!(!coordinator.report_ready(Some(0)));
-            assert!(!coordinator.report_ready(Some(2)));
+            assert!(!coordinator.report_ready(0));
+            assert!(!coordinator.report_ready(2));
             assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
 
             // fail_bootstrap on an already Ready main returns false without altering status
@@ -1459,7 +1482,7 @@ mod tests {
             let owner_handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let _ = tx_built.try_send(());
                         Ok("mock-window")
                     },
@@ -1481,7 +1504,7 @@ mod tests {
 
             // Renderer reports ready for generation 2 (coordinator status remains Bootstrapping)
             let ticket = state.main_coordinator().generation();
-            assert!(state.main_coordinator().report_ready(Some(ticket)));
+            assert!(state.main_coordinator().report_ready(ticket));
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: ticket });
 
             // Spawn 5 concurrent ensure_main callers (which receive WaitForBootstrap)
@@ -1492,7 +1515,7 @@ mod tests {
                 waiter_handles.push(tauri::async_runtime::spawn(async move {
                     ensure_main_core(
                         &state_w,
-                        || -> CommandResult<&'static str> { panic!("waiters must not build window") },
+                        |_| -> CommandResult<&'static str> { panic!("waiters must not build window") },
                         |_: &&'static str| Ok(()),
                         || {
                             count.fetch_add(1, Ordering::SeqCst);
@@ -1554,7 +1577,7 @@ mod tests {
             let owner_handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let _ = tx_built.try_send(());
                         Ok("mock-window")
                     },
@@ -1579,7 +1602,7 @@ mod tests {
                 waiter_handles.push(tauri::async_runtime::spawn(async move {
                     ensure_main_core(
                         &state_w,
-                        || -> CommandResult<&'static str> { panic!("waiters must not build window") },
+                        |_| -> CommandResult<&'static str> { panic!("waiters must not build window") },
                         |_: &&'static str| Ok(()),
                         || {
                             count.fetch_add(1, Ordering::SeqCst);
@@ -1598,7 +1621,7 @@ mod tests {
 
             // Renderer reports ready, triggering owner show_and_focus failure
             let ticket = state.main_coordinator().generation();
-            assert!(state.main_coordinator().report_ready(Some(ticket)));
+            assert!(state.main_coordinator().report_ready(ticket));
 
             let owner_res = owner_handle.await.unwrap();
             assert!(owner_res.is_err());
@@ -1634,7 +1657,7 @@ mod tests {
             // Register main and mark ready
             let fc = state.workspace_runtime().create_folder_context();
             state.lock_documents().unwrap().register_window_with_folder("main".to_string(), Some(fc)).unwrap();
-            assert!(state.main_coordinator().report_ready(Some(1)));
+            assert!(state.main_coordinator().report_ready(1));
             assert!(state.main_coordinator().complete_bootstrap(1));
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 1 });
 
@@ -1644,9 +1667,9 @@ mod tests {
             let handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let ticket = state_clone.main_coordinator().generation();
-                        assert!(state_clone.main_coordinator().report_ready(Some(ticket)));
+                        assert!(state_clone.main_coordinator().report_ready(ticket));
                         Ok("new-mock-window")
                     },
                     |_| Ok(()),
@@ -1700,7 +1723,7 @@ mod tests {
             let owner_handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let _ = tx_built.try_send(());
                         Ok("mock-window")
                     },
@@ -1735,7 +1758,7 @@ mod tests {
                 waiter_handles.push(tauri::async_runtime::spawn(async move {
                     ensure_main_core(
                         &state_w,
-                        || -> CommandResult<&'static str> { panic!("waiters must not build window") },
+                        |_| -> CommandResult<&'static str> { panic!("waiters must not build window") },
                         |_: &&'static str| Ok(()),
                         || {
                             count.fetch_add(1, Ordering::SeqCst);
@@ -1753,7 +1776,7 @@ mod tests {
 
             // Renderer reports ready for generation 2
             let ticket = state.main_coordinator().generation();
-            assert!(state.main_coordinator().report_ready(Some(ticket)));
+            assert!(state.main_coordinator().report_ready(ticket));
 
             // Owner must return Err (cannot return success since complete_bootstrap returned false)
             let owner_res = owner_handle.await.unwrap();
@@ -1816,7 +1839,7 @@ mod tests {
             });
 
             // Renderer reports ready for generation 1
-            assert!(state.main_coordinator().report_ready(Some(1)));
+            assert!(state.main_coordinator().report_ready(1));
 
             let res = handle.await.unwrap();
             assert!(res.is_err(), "initial driver must return Err when complete_bootstrap returns false");
@@ -1853,7 +1876,7 @@ mod tests {
             let gen1_owner_handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let _ = tx_built_gen1.try_send(());
                         Ok("gen1-window")
                     },
@@ -1877,7 +1900,7 @@ mod tests {
 
             let gen1 = state.main_coordinator().generation();
             // 2. Generation 1 renderer reports ready; owner 1 is now blocked in show_and_focus
-            assert!(state.main_coordinator().report_ready(Some(gen1)));
+            assert!(state.main_coordinator().report_ready(gen1));
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: gen1 });
 
             // 3. Native WindowEvent::Destroyed fires for generation 1 and finishes authoritative cleanup
@@ -1899,7 +1922,7 @@ mod tests {
             let gen2_owner_handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone2,
-                    || {
+                    |_| {
                         let _ = tx_built_gen2.try_send(());
                         Ok("gen2-window")
                     },
@@ -1922,7 +1945,7 @@ mod tests {
                 gen2_waiter_handles.push(tauri::async_runtime::spawn(async move {
                     ensure_main_core(
                         &state_w,
-                        || -> CommandResult<&'static str> { panic!("gen2 waiters must not build window") },
+                        |_| -> CommandResult<&'static str> { panic!("gen2 waiters must not build window") },
                         |_: &&'static str| Ok(()),
                         || {
                             count.fetch_add(1, Ordering::SeqCst);
@@ -1955,7 +1978,7 @@ mod tests {
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: gen2 });
 
             // 6. Complete generation 2 successfully
-            assert!(state.main_coordinator().report_ready(Some(gen2)));
+            assert!(state.main_coordinator().report_ready(gen2));
 
             let gen2_res = gen2_owner_handle.await.unwrap().expect("gen2 owner must succeed");
             assert_eq!(gen2_res, EnsureMainResult { label: "main".to_string(), recreated: true });
@@ -1999,7 +2022,7 @@ mod tests {
             let handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let _ = tx_built.try_send(());
                         Ok("mock-window")
                     },
@@ -2034,7 +2057,7 @@ mod tests {
             // Subsequent ensure_main call must fail immediately with a typed error without hanging
             let follow_up = ensure_main_core(
                 &state,
-                || -> CommandResult<&'static str> { panic!("should not try to build window in DestroyFailed") },
+                |_| -> CommandResult<&'static str> { panic!("should not try to build window in DestroyFailed") },
                 |_| Ok(()),
                 || Ok(true),
                 |_| Ok(()),
@@ -2071,7 +2094,7 @@ mod tests {
             let gen2_owner_handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
-                    || {
+                    |_| {
                         let _ = tx_built_gen2.try_send(());
                         Ok("gen2-window")
                     },
@@ -2096,7 +2119,7 @@ mod tests {
                 gen2_waiter_handles.push(tauri::async_runtime::spawn(async move {
                     ensure_main_core(
                         &state_w,
-                        || -> CommandResult<&'static str> { panic!("gen2 waiters must not build window") },
+                        |_| -> CommandResult<&'static str> { panic!("gen2 waiters must not build window") },
                         |_: &&'static str| Ok(()),
                         || {
                             count.fetch_add(1, Ordering::SeqCst);
@@ -2118,7 +2141,7 @@ mod tests {
             assert_eq!(state.main_coordinator().ready_waiter_count(), 2, "generation 2 waiters must remain queued");
 
             // Complete generation 2 successfully
-            assert!(state.main_coordinator().report_ready(Some(2)));
+            assert!(state.main_coordinator().report_ready(2));
 
             let gen2_res = gen2_owner_handle.await.unwrap().expect("gen2 owner must succeed");
             assert_eq!(gen2_res, EnsureMainResult { label: "main".to_string(), recreated: true });
@@ -2131,6 +2154,123 @@ mod tests {
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 2 });
 
             let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn initial_config_url_generation_matches_initial_coordinator_generation() {
+        let config_str = include_str!("../tauri.conf.json");
+        let val: serde_json::Value = serde_json::from_str(config_str).expect("valid json");
+        let windows = val["app"]["windows"].as_array().expect("windows array");
+        let main_window = windows.iter().find(|w| w["label"] == "main").expect("main window");
+        let url = main_window["url"].as_str().expect("main url string");
+        let parsed_url = tauri::Url::parse(&format!("http://localhost/{}", url)).expect("valid url");
+        let gen = parse_bootstrap_generation_from_url(&parsed_url).expect("parsed generation");
+        assert_eq!(gen, INITIAL_MAIN_GENERATION);
+
+        let coordinator = MainBootstrapCoordinator::new(true);
+        assert_eq!(coordinator.generation(), INITIAL_MAIN_GENERATION);
+        assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: INITIAL_MAIN_GENERATION });
+    }
+
+    #[test]
+    fn parse_bootstrap_generation_helper_rejects_missing_or_malformed_url_without_fallback() {
+        let missing = tauri::Url::parse("http://localhost/index.html").unwrap();
+        assert!(parse_bootstrap_generation_from_url(&missing).is_err());
+
+        let malformed = tauri::Url::parse("http://localhost/index.html?alizarinBootstrapGeneration=invalid").unwrap();
+        assert!(parse_bootstrap_generation_from_url(&malformed).is_err());
+
+        let valid = tauri::Url::parse("http://localhost/index.html?alizarinBootstrapGeneration=42").unwrap();
+        assert_eq!(parse_bootstrap_generation_from_url(&valid).unwrap(), 42);
+    }
+
+    #[test]
+    fn recreated_main_url_carries_begin_bootstrap_generation() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-recreated-url-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+            state.main_coordinator().on_main_destroyed();
+            state.main_coordinator().finish_main_destruction();
+
+            let captured_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let captured_gen_clone = std::sync::Arc::clone(&captured_gen);
+
+            let state_clone = std::sync::Arc::clone(&state);
+            let handle = tauri::async_runtime::spawn(async move {
+                ensure_main_core(
+                    &state_clone,
+                    |gen| {
+                        captured_gen_clone.store(gen, Ordering::SeqCst);
+                        Ok("gen2-window")
+                    },
+                    |_| Ok(()),
+                    || Ok(true),
+                    |_| Ok(()),
+                )
+                .await
+            });
+
+            while captured_gen.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+
+            assert_eq!(captured_gen.load(Ordering::SeqCst), 2, "build_window must receive BeginBootstrap generation 2");
+            assert!(state.main_coordinator().report_ready(2));
+
+            let res = handle.await.unwrap().expect("must succeed");
+            assert_eq!(res, EnsureMainResult { label: "main".to_string(), recreated: true });
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn ready_or_failure_from_generation_n_cannot_mutate_n_plus_1() {
+        tauri::async_runtime::block_on(async {
+            let coordinator = MainBootstrapCoordinator::new(true);
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
+
+            // Complete generation 1 destruction to reach Absent with generation 1
+            coordinator.on_main_destroyed();
+            coordinator.finish_main_destruction();
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Absent);
+            assert_eq!(coordinator.generation(), 1);
+
+            // Start generation 2
+            let decision = coordinator.prepare_ensure_main().unwrap();
+            let _rx = match decision {
+                EnsureMainDecision::BeginBootstrap { generation, ready_rx } => {
+                    assert_eq!(generation, 2);
+                    ready_rx
+                }
+                other => panic!("expected BeginBootstrap, got {other:?}"),
+            };
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
+
+            // Ready from generation 1 cannot wake or mutate generation 2
+            assert!(!coordinator.report_ready(1));
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
+
+            // Failure from generation 1 cannot fail or mutate generation 2
+            assert!(!coordinator.fail_bootstrap(1, CommandError::window_create("gen 1 failure")));
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
+
+            // Destruction failure from generation 1 cannot mutate generation 2
+            coordinator.on_destroy_failed(1, "gen 1 destroy failure".to_string());
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
+
+            // Generation 2 completes normally
+            assert!(coordinator.report_ready(2));
+            assert!(coordinator.complete_bootstrap(2));
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 2 });
         });
     }
 }

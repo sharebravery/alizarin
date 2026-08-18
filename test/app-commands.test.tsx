@@ -267,7 +267,7 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
 
     expect(mockedClearActive).toHaveBeenCalledTimes(1)
     expect(mockedRouteNewDocument).not.toHaveBeenCalled()
-    expect(mockedReportWindowReady).toHaveBeenCalledWith(1)
+    expect(mockedReportWindowReady).toHaveBeenCalledWith()
   })
 
   it('Cmd/Ctrl+N in secondary window routes New Document to main', async () => {
@@ -281,7 +281,7 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
 
     expect(mockedRouteNewDocument).toHaveBeenCalledTimes(1)
     expect(mockedClearActive).not.toHaveBeenCalled()
-    expect(mockedReportWindowReady).toHaveBeenCalledWith(undefined)
+    expect(mockedReportWindowReady).toHaveBeenCalledWith()
   })
 
   it('Cmd/Ctrl+N with unresolved identity does not execute local new or route', async () => {
@@ -316,7 +316,6 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
 
     expect(mockedReportBootstrapFailure).toHaveBeenCalledWith(
       'failed to register new document listener: IPC listener failed',
-      2,
     )
     expect(mockedReportWindowReady).not.toHaveBeenCalled()
   })
@@ -331,7 +330,6 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
 
     expect(mockedReportBootstrapFailure).toHaveBeenCalledWith(
       'reportWindowReady failed: window show IPC error',
-      3,
     )
   })
 
