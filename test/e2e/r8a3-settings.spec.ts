@@ -102,54 +102,6 @@ async function getWindowEpoch(callerLabel: string, targetLabel: string): Promise
   )
 }
 
-/** Step forward in focus order inside dialog */
-async function stepForwardInModal(): Promise<string | null> {
-  return browser.execute(() => {
-    const dialog = document.querySelector('[data-testid="settings-dialog"]')
-    if (!dialog) return null
-    const focusables = Array.from(
-      dialog.querySelectorAll<HTMLElement>(
-        'button:not(:disabled):not([disabled]), [tabindex]:not([tabindex="-1"]):not(:disabled), [role="switch"]:not(:disabled)',
-      ),
-    ).filter((node) => !node.hasAttribute('disabled') && !(node as HTMLButtonElement).disabled)
-
-    const active = document.activeElement as HTMLElement | null
-    const idx = active ? focusables.indexOf(active) : -1
-    const nextIdx = idx >= 0 ? (idx + 1) % focusables.length : 0
-    const nextEl = focusables[nextIdx]
-    nextEl?.focus()
-
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true }))
-    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true }))
-
-    return nextEl?.getAttribute('data-testid') || nextEl?.tagName.toLowerCase() || null
-  })
-}
-
-/** Step backward in focus order inside dialog */
-async function stepBackwardInModal(): Promise<string | null> {
-  return browser.execute(() => {
-    const dialog = document.querySelector('[data-testid="settings-dialog"]')
-    if (!dialog) return null
-    const focusables = Array.from(
-      dialog.querySelectorAll<HTMLElement>(
-        'button:not(:disabled):not([disabled]), [tabindex]:not([tabindex="-1"]):not(:disabled), [role="switch"]:not(:disabled)',
-      ),
-    ).filter((node) => !node.hasAttribute('disabled') && !(node as HTMLButtonElement).disabled)
-
-    const active = document.activeElement as HTMLElement | null
-    const idx = active ? focusables.indexOf(active) : -1
-    const prevIdx = idx > 0 ? idx - 1 : focusables.length - 1
-    const prevEl = focusables[prevIdx]
-    prevEl?.focus()
-
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
-    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
-
-    return prevEl?.getAttribute('data-testid') || prevEl?.tagName.toLowerCase() || null
-  })
-}
-
 describe('R8A3 Settings + Live Appearance Acceptance', () => {
   before(async () => {
     await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
@@ -170,10 +122,15 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
       const el = document.querySelector('[data-testid="settings-dialog"]')
       if (!el) return []
       const focusables = el.querySelectorAll<HTMLElement>(
-        'button:not(:disabled):not([disabled]), [tabindex]:not([tabindex="-1"]):not(:disabled), [role="switch"]:not(:disabled)',
+        'button:not(:disabled):not([disabled]):not([data-floating-ui-focus-guard]), [tabindex]:not([tabindex="-1"]):not(:disabled):not([data-floating-ui-focus-guard]), [role="switch"]:not(:disabled):not([data-floating-ui-focus-guard])',
       )
       return Array.from(focusables)
-        .filter((node) => !node.hasAttribute('disabled') && !(node as HTMLButtonElement).disabled)
+        .filter(
+          (node) =>
+            !node.hasAttribute('disabled') &&
+            !(node as HTMLButtonElement).disabled &&
+            !node.hasAttribute('data-floating-ui-focus-guard'),
+        )
         .map((node) => node.getAttribute('data-testid') || node.tagName.toLowerCase())
     })
     assert.ok(
@@ -191,25 +148,39 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
       'initial focus must be on first control (close button)',
     )
 
-    // Step forward through all focusable controls; the final step wraps back to the first control (close button)
+    // Step forward through all focusable controls using purely browser.keys([Key.Tab]);
+    // the final step wraps back to the first control (close button)
     for (let i = 0; i < focusableTestIds.length; i += 1) {
       await browser.keys([Key.Tab])
-      const active = await stepForwardInModal()
       const expectedTarget = focusableTestIds[(i + 1) % focusableTestIds.length]
-      assert.strictEqual(
-        active,
-        expectedTarget,
-        `expected Tab step ${i + 1} to focus ${expectedTarget}`,
+      await browser.waitUntil(
+        async () => {
+          const active = await browser.execute(
+            () => document.activeElement?.getAttribute('data-testid') || null,
+          )
+          return active === expectedTarget
+        },
+        {
+          timeout: 2000,
+          timeoutMsg: `expected Tab step ${i + 1} to focus ${expectedTarget}`,
+        },
       )
     }
 
-    // Step backward with Shift+Tab from first control to prove reverse wrap-around to last control
-    await browser.keys([Key.Shift, Key.Tab])
-    const activeReverse = await stepBackwardInModal()
-    assert.strictEqual(
-      activeReverse,
-      focusableTestIds[focusableTestIds.length - 1],
-      'focus must wrap from first control to last control on Shift+Tab',
+    // Step backward with Shift+Tab from first control using WebDriver key action chord;
+    // wraps back to the last control
+    await browser.action('key').down(Key.Shift).down(Key.Tab).up(Key.Tab).up(Key.Shift).perform()
+    await browser.waitUntil(
+      async () => {
+        const active = await browser.execute(
+          () => document.activeElement?.getAttribute('data-testid') || null,
+        )
+        return active === focusableTestIds[focusableTestIds.length - 1]
+      },
+      {
+        timeout: 2000,
+        timeoutMsg: 'focus must wrap from first control to last control on Shift+Tab',
+      },
     )
 
     // Escape closes dialog

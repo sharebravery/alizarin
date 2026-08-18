@@ -53,6 +53,7 @@ export function SettingsDialog({
   onChooseWorkspaceFolder,
 }: SettingsDialogProps) {
   const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const isShiftPressedRef = useRef(false)
 
   if (!open) {
     return null
@@ -86,6 +87,43 @@ export function SettingsDialog({
         initialFocus={closeButtonRef}
         finalFocus={false}
         data-testid="settings-dialog"
+        onKeyDown={(e) => {
+          if (e.key === 'Shift') {
+            isShiftPressedRef.current = true
+          }
+          if (e.key === 'Tab') {
+            const dialog = e.currentTarget
+            const focusables = Array.from(
+              dialog.querySelectorAll<HTMLElement>(
+                'button:not(:disabled):not([disabled]):not([data-floating-ui-focus-guard]), [tabindex]:not([tabindex="-1"]):not(:disabled):not([data-floating-ui-focus-guard]), [role="switch"]:not(:disabled):not([data-floating-ui-focus-guard])',
+              ),
+            ).filter(
+              (node) =>
+                !node.hasAttribute('disabled') &&
+                !(node as HTMLButtonElement).disabled &&
+                !node.hasAttribute('data-floating-ui-focus-guard'),
+            )
+
+            if (focusables.length === 0) return
+
+            const currentIndex = focusables.indexOf(document.activeElement as HTMLElement)
+            e.preventDefault()
+
+            const isShift = e.shiftKey || e.getModifierState?.('Shift') || isShiftPressedRef.current
+            if (isShift) {
+              const prevIndex = currentIndex > 0 ? currentIndex - 1 : focusables.length - 1
+              focusables[prevIndex]?.focus()
+            } else {
+              const nextIndex = currentIndex >= 0 && currentIndex < focusables.length - 1 ? currentIndex + 1 : 0
+              focusables[nextIndex]?.focus()
+            }
+          }
+        }}
+        onKeyUp={(e) => {
+          if (e.key === 'Shift') {
+            isShiftPressedRef.current = false
+          }
+        }}
       >
         {/* Head */}
         <div className="flex h-[54px] items-center justify-between border-b border-hairline px-5">
