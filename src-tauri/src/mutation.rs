@@ -1192,6 +1192,53 @@ mod tests {
     }
 
     #[test]
+    fn cross_parent_folder_into_folder_move() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("folder-into-folder"));
+        fs::create_dir_all(root.join("src").join("nested")).unwrap();
+        fs::write(root.join("src").join("nested").join("deep.md"), "# deep\n").unwrap();
+        fs::create_dir(root.join("dst")).unwrap();
+
+        // Folder -> folder: the source-directory lane is part of the real
+        // mutation path, and the whole subtree moves.
+        let outcome =
+            rename_move_core(&state, "main", "src/nested", Some("dst"), None).expect("move");
+        assert_eq!(moved_entry_id(&outcome), "dst/nested");
+        assert_eq!(
+            fs::read_to_string(root.join("dst").join("nested").join("deep.md")).unwrap(),
+            "# deep\n"
+        );
+        assert!(!root.join("src").join("nested").exists());
+    }
+
+    #[test]
+    fn rename_entry_core_derives_the_parent_from_the_source_entry_id() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("rename-entry-seam"));
+        fs::create_dir_all(root.join("sub").join("inner")).unwrap();
+        fs::write(root.join("sub").join("inner").join("a.md"), "# a\n").unwrap();
+
+        // The command-layer rename derives the destination parent from the
+        // source entry id; the renderer never supplies it.
+        let outcome =
+            rename_entry_core(&state, "main", "sub/inner/a.md", "b.md").expect("rename");
+        assert_eq!(
+            outcome,
+            MutationOutcome::Moved {
+                entry_id: "sub/inner/b.md".to_owned(),
+                session_id: None,
+            }
+        );
+        assert!(root.join("sub").join("inner").join("b.md").is_file());
+        assert!(!root.join("sub").join("inner").join("a.md").exists());
+
+        // The pure parent projection: root-level entries have no parent.
+        assert_eq!(parent_entry_id_of("a.md"), None);
+        assert_eq!(parent_entry_id_of("sub/a.md").as_deref(), Some("sub"));
+        assert_eq!(parent_entry_id_of("sub/inner/a.md").as_deref(), Some("sub/inner"));
+    }
+
+    #[test]
     fn exact_same_path_is_a_typed_no_op_not_a_collision() {
         let state = AppState::new();
         let root = register_with_folder(&state, "main", &test_dir("noop"));
@@ -1368,6 +1415,59 @@ mod tests {
     }
 
     #[test]
+    fn folder_move_serializes_against_mutation_inside_the_folder() {
+        let state = Arc::new(AppState::new());
+        let root = register_with_folder(&state, "main", &test_dir("folder-vs-child"));
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub").join("x.md"), "# x\n").unwrap();
+
+        // One thread moves the folder (namespace lanes {root, root/sub});
+        // another renames a file INSIDE that folder (namespace lane
+        // {root/sub}). The shared source-directory lane serializes them: no
+        // deadlock, and the loser of the race gets a typed failure instead
+        // of operating on a moved directory.
+        let (tx1, rx1) = std::sync::mpsc::channel();
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let s1 = Arc::clone(&state);
+        thread::spawn(move || {
+            let result = rename_move_core(&s1, "main", "sub", None, Some("moved"));
+            let _ = tx1.send(result);
+        });
+        let s2 = Arc::clone(&state);
+        thread::spawn(move || {
+            let result = rename_entry_core(&s2, "main", "sub/x.md", "y.md");
+            let _ = tx2.send(result);
+        });
+
+        let folder_move = rx1
+            .recv_timeout(Duration::from_secs(10))
+            .expect("folder move must not deadlock");
+        let child_rename = rx2
+            .recv_timeout(Duration::from_secs(10))
+            .expect("child rename must not deadlock");
+
+        assert!(
+            matches!(folder_move, Ok(MutationOutcome::Moved { .. })),
+            "{folder_move:?}"
+        );
+        match child_rename {
+            // Child rename won the race: the folder then moved with the
+            // renamed child inside.
+            Ok(MutationOutcome::Moved { entry_id, .. }) => {
+                assert_eq!(entry_id, "sub/y.md");
+                assert!(root.join("moved").join("y.md").is_file());
+            }
+            // Folder move won the race: the child's source vanished and the
+            // re-resolution under the held lane fails typed.
+            Err(FilesMutationError::EntryUnavailable { .. }) => {
+                assert!(root.join("moved").join("x.md").is_file());
+            }
+            other => panic!("child rename must succeed or fail typed, got {other:?}"),
+        }
+        assert!(!root.join("sub").exists());
+    }
+
+    #[test]
     fn non_owner_gets_already_open_and_no_filesystem_mutation() {
         let state = AppState::new();
         let root = register_with_folder(&state, "editor-1", &test_dir("non-owner"));
@@ -1476,6 +1576,17 @@ mod tests {
         assert!(matches!(
             map_rename_error(&exdev),
             FilesMutationError::CrossDevice { .. }
+        ));
+
+        // A destination that appeared externally between validation and the
+        // OS rename maps to Collision on Windows (rename fails with
+        // ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS there); on unix this is
+        // the documented TOCTOU stance (§1.6). The unix path below exercises
+        // the mapping on EEXIST where the platform exposes it.
+        let already_exists = io::Error::from_raw_os_error(if cfg!(unix) { 17 } else { 80 });
+        assert!(matches!(
+            map_rename_error(&already_exists),
+            FilesMutationError::Collision { .. }
         ));
 
         let other = io::Error::from_raw_os_error(13); // EACCES
@@ -1720,6 +1831,9 @@ mod tests {
 
     #[test]
     fn active_file_trash_outcomes_differ_for_main_and_editor_windows() {
+        // NOTE: uses the REAL system-Trash mutation (trash crate 5.x); on
+        // Linux CI that is the freedesktop home-Trash implementation which
+        // needs a writable $HOME.
         let shared = test_dir("trash-outcomes");
         fs::create_dir_all(shared.join("ws")).unwrap();
         fs::create_dir_all(shared.join("ext")).unwrap();
@@ -1774,12 +1888,24 @@ mod tests {
         let state = AppState::new();
         let root = register_with_folder(&state, "main", &test_dir("trash-plain"));
         fs::write(root.join("loose.md"), "# loose\n").unwrap();
+        fs::create_dir(root.join("loose-folder")).unwrap();
+        fs::write(root.join("loose-folder").join("nested.md"), "# nested\n").unwrap();
 
+        // Both an unopened file and an unopened folder (no active
+        // descendants) trash with no follow-up and no identity change.
+        // NOTE: these exercise the REAL system-Trash mutation (trash crate
+        // 5.x); on Linux CI that is the freedesktop home-Trash implementation
+        // which needs a writable $HOME.
         assert_eq!(
             trash_entry_core(&state, "main", "loose.md", None).expect("trash"),
             TrashOutcome::Trashed { follow_up: None }
         );
+        assert_eq!(
+            trash_entry_core(&state, "main", "loose-folder", None).expect("trash folder"),
+            TrashOutcome::Trashed { follow_up: None }
+        );
         assert!(!root.join("loose.md").exists());
+        assert!(!root.join("loose-folder").exists());
         let documents = state.lock_documents().unwrap();
         assert!(documents.path_owners.is_empty());
     }
@@ -1790,7 +1916,7 @@ mod tests {
         let root = register_with_folder(&state, "editor-1", &test_dir("trash-non-owner"));
         register_with_folder(&state, "editor-2", &root);
         fs::write(root.join("a.md"), "# a\n").unwrap();
-        attach_session(&state, "editor-2", &root.join("a.md"));
+        let owner_session = attach_session(&state, "editor-2", &root.join("a.md"));
 
         assert_eq!(
             trash_entry_core(&state, "editor-1", "a.md", None),
@@ -1799,7 +1925,23 @@ mod tests {
                 display_path: "a.md".to_owned(),
             })
         );
+        // No filesystem mutation AND no identity change for the owner.
         assert!(root.join("a.md").is_file());
+        let documents = state.lock_documents().unwrap();
+        assert_eq!(
+            documents.owner_of(&root.join("a.md")),
+            Some(&"editor-2".to_owned())
+        );
+        assert_eq!(
+            documents
+                .window(&"editor-2".to_owned())
+                .unwrap()
+                .active
+                .as_ref()
+                .unwrap()
+                .id,
+            owner_session
+        );
     }
 
     #[test]
