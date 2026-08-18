@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
 
-///// Result of `ensure_main` / `go_to_workspace` / `route_new_document`: the label of the
+/// Result of `ensure_main` / `go_to_workspace` / `route_new_document`: the label of the
 /// `main` window and whether it was recreated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,9 +76,10 @@ pub struct MainBootstrapCoordinator {
 struct CoordinatorInner {
     generation: u64,
     status: MainBootstrapStatus,
+    owner_ready_tx: Option<(u64, Sender<BootstrapSignal>)>,
     ready_waiters: Vec<(u64, Sender<BootstrapSignal>)>,
     destroy_waiters: Vec<Sender<()>>,
-    initial_ready_rx: Option<Receiver<BootstrapSignal>>,
+    initial_owner_rx: Option<Receiver<BootstrapSignal>>,
 }
 
 impl MainBootstrapCoordinator {
@@ -89,9 +90,10 @@ impl MainBootstrapCoordinator {
                 inner: Mutex::new(CoordinatorInner {
                     generation: 1,
                     status: MainBootstrapStatus::Bootstrapping { generation: 1 },
-                    ready_waiters: vec![(1, tx)],
+                    owner_ready_tx: Some((1, tx)),
+                    ready_waiters: Vec::new(),
                     destroy_waiters: Vec::new(),
-                    initial_ready_rx: Some(rx),
+                    initial_owner_rx: Some(rx),
                 }),
             }
         } else {
@@ -99,9 +101,10 @@ impl MainBootstrapCoordinator {
                 inner: Mutex::new(CoordinatorInner {
                     generation: 0,
                     status: MainBootstrapStatus::Absent,
+                    owner_ready_tx: None,
                     ready_waiters: Vec::new(),
                     destroy_waiters: Vec::new(),
-                    initial_ready_rx: None,
+                    initial_owner_rx: None,
                 }),
             }
         }
@@ -109,7 +112,7 @@ impl MainBootstrapCoordinator {
 
     /// Take the initial cold-start readiness receiver for generation 1.
     pub fn take_initial_ready_rx(&self) -> Option<Receiver<BootstrapSignal>> {
-        self.inner.lock().unwrap().initial_ready_rx.take()
+        self.inner.lock().unwrap().initial_owner_rx.take()
     }
 
     /// Read the current generation ticket.
@@ -145,7 +148,7 @@ impl MainBootstrapCoordinator {
                 let gen = inner.generation;
                 inner.status = MainBootstrapStatus::Bootstrapping { generation: gen };
                 let (tx, rx) = channel(1);
-                inner.ready_waiters.push((gen, tx));
+                inner.owner_ready_tx = Some((gen, tx));
                 Ok(EnsureMainDecision::BeginBootstrap {
                     generation: gen,
                     ready_rx: rx,
@@ -159,10 +162,11 @@ impl MainBootstrapCoordinator {
         }
     }
 
-    /// Report that the `main` window is ready with an explicit generation ticket.
+    /// Report that the renderer/editor for `main` is ready for `expected_generation`.
     ///
-    /// Transitions status to `Ready` and notifies all waiters for `generation`.
-    /// Returns `true` if this call was accepted (initial or idempotent).
+    /// Wakes only the designated bootstrap owner for `expected_generation` to begin `show/focus`.
+    /// Coordinator status remains `Bootstrapping` until the owner calls `complete_bootstrap`.
+    /// Returns `true` if this report was accepted (initial or idempotent).
     pub fn report_ready(&self, expected_generation: Option<u64>) -> bool {
         let expected = match expected_generation {
             Some(gen) => gen,
@@ -171,10 +175,34 @@ impl MainBootstrapCoordinator {
         let mut inner = self.inner.lock().unwrap();
         match inner.status {
             MainBootstrapStatus::Bootstrapping { generation } if generation == expected => {
-                inner.status = MainBootstrapStatus::Ready { generation: expected };
+                if let Some((gen, tx)) = inner.owner_ready_tx.take() {
+                    if gen == expected {
+                        let _ = tx.try_send(BootstrapSignal::Ready);
+                    }
+                }
+                // Status remains Bootstrapping until the owner successfully shows/focuses
+                true
+            }
+            MainBootstrapStatus::Ready { generation } if generation == expected => {
+                // Idempotent success: already completed for this generation.
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Complete bootstrap after the designated owner has successfully shown and focused `main`.
+    ///
+    /// Transitions status from `Bootstrapping` to `Ready` and wakes all concurrent `ensure_main` waiters.
+    pub fn complete_bootstrap(&self, expected_generation: u64) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.status {
+            MainBootstrapStatus::Bootstrapping { generation } if generation == expected_generation => {
+                inner.status = MainBootstrapStatus::Ready { generation: expected_generation };
+                inner.owner_ready_tx = None;
                 let waiters = std::mem::take(&mut inner.ready_waiters);
                 for (gen, tx) in waiters {
-                    if gen == expected {
+                    if gen == expected_generation {
                         let _ = tx.try_send(BootstrapSignal::Ready);
                     } else {
                         let _ = tx.try_send(BootstrapSignal::BootstrapFailed(
@@ -182,10 +210,6 @@ impl MainBootstrapCoordinator {
                         ));
                     }
                 }
-                true
-            }
-            MainBootstrapStatus::Ready { generation } if generation == expected => {
-                // Idempotent success: already ready for this generation.
                 true
             }
             _ => false,
@@ -214,6 +238,11 @@ impl MainBootstrapCoordinator {
 
         if should_fail {
             inner.status = MainBootstrapStatus::Destroying { generation: current_gen };
+            if let Some((gen, tx)) = inner.owner_ready_tx.take() {
+                if gen == current_gen {
+                    let _ = tx.try_send(BootstrapSignal::BootstrapFailed(error.clone()));
+                }
+            }
             let waiters = std::mem::take(&mut inner.ready_waiters);
             for (gen, tx) in waiters {
                 if gen == current_gen {
@@ -237,8 +266,13 @@ impl MainBootstrapCoordinator {
             return Vec::new();
         }
         inner.status = MainBootstrapStatus::Destroying { generation: current_gen };
-        let waiters = std::mem::take(&mut inner.ready_waiters);
         let mut to_fail = Vec::new();
+        if let Some((gen, tx)) = inner.owner_ready_tx.take() {
+            if gen == current_gen {
+                to_fail.push(tx);
+            }
+        }
+        let waiters = std::mem::take(&mut inner.ready_waiters);
         for (gen, tx) in waiters {
             if gen == current_gen {
                 to_fail.push(tx);
@@ -269,7 +303,14 @@ impl MainBootstrapCoordinator {
         for tx in destroy_waiters {
             let _ = tx.try_send(());
         }
-        // Fail any remaining ready waiters
+        // Fail owner and any remaining ready waiters
+        if let Some((gen, tx)) = inner.owner_ready_tx.take() {
+            if gen == generation {
+                let _ = tx.try_send(BootstrapSignal::BootstrapFailed(CommandError::window_create(format!(
+                    "destroy failed for main window: {error}"
+                ))));
+            }
+        }
         let ready_waiters = std::mem::take(&mut inner.ready_waiters);
         for (_, tx) in ready_waiters {
             let _ = tx.try_send(BootstrapSignal::BootstrapFailed(CommandError::window_create(format!(
@@ -327,6 +368,11 @@ impl MainBootstrapCoordinator {
         let mut inner = self.inner.lock().unwrap();
         if inner.status == (MainBootstrapStatus::Bootstrapping { generation }) {
             inner.status = MainBootstrapStatus::Absent;
+            if let Some((gen, tx)) = inner.owner_ready_tx.take() {
+                if gen == generation {
+                    let _ = tx.try_send(BootstrapSignal::BootstrapFailed(error.clone()));
+                }
+            }
             let waiters = std::mem::take(&mut inner.ready_waiters);
             for (gen, tx) in waiters {
                 if gen == generation {
@@ -338,6 +384,11 @@ impl MainBootstrapCoordinator {
                 let _ = tx.try_send(());
             }
         }
+    }
+
+    #[cfg(test)]
+    pub fn ready_waiter_count(&self) -> usize {
+        self.inner.lock().unwrap().ready_waiters.len()
     }
 }
 
@@ -358,7 +409,10 @@ where
 {
     let (failure_err, needs_destroy) = match ready_rx.recv().await {
         Some(BootstrapSignal::Ready) => match show_and_focus(&window) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                state.main_coordinator().complete_bootstrap(1);
+                return Ok(());
+            }
             Err(err) => (err, true),
         },
         Some(BootstrapSignal::BootstrapFailed(err)) => (err, true),
@@ -509,6 +563,7 @@ where
                 let (failure_err, needs_destroy) = match ready_rx.recv().await {
                     Some(BootstrapSignal::Ready) => match show_and_focus(&window) {
                         Ok(()) => {
+                            state.main_coordinator().complete_bootstrap(generation);
                             return Ok(EnsureMainResult {
                                 label: "main".to_string(),
                                 recreated: true,
@@ -572,9 +627,16 @@ mod tests {
                 other => panic!("expected WaitForBootstrap, got {other:?}"),
             };
 
-            // 2. Report ready transitions to Ready and wakes waiter
-            let completed = coordinator.report_ready(Some(1));
-            assert!(completed, "report_ready should complete bootstrap");
+            // 2. Report ready delivers readiness to the designated owner; coordinator stays in Bootstrapping
+            let mut owner_rx = coordinator.take_initial_ready_rx().unwrap();
+            let accepted = coordinator.report_ready(Some(1));
+            assert!(accepted, "report_ready should accept generation 1");
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
+            assert!(matches!(owner_rx.recv().await.unwrap(), BootstrapSignal::Ready));
+
+            // Complete bootstrap transitions to Ready and wakes concurrent waiters
+            let completed = coordinator.complete_bootstrap(1);
+            assert!(completed);
             assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
             assert!(matches!(rx.recv().await.unwrap(), BootstrapSignal::Ready));
 
@@ -731,12 +793,19 @@ mod tests {
             // Concurrency test: ensure_main_core waits on receiver and does not focus early
             assert!(!shown_early.load(Ordering::SeqCst), "must not show/focus window early while bootstrapping");
 
-            // Now simulate renderer ready with exact generation ticket
+            // Simulate initial driver receiving ready and completing bootstrap
+            let mut owner_rx = state.main_coordinator().take_initial_ready_rx().unwrap();
             assert!(state.main_coordinator().report_ready(Some(1)));
+            assert!(matches!(owner_rx.recv().await.unwrap(), BootstrapSignal::Ready));
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
+            assert!(!shown_early.load(Ordering::SeqCst), "waiters must NOT wake or focus before owner completion");
+
+            // Owner completes show/focus and calls complete_bootstrap
+            assert!(state.main_coordinator().complete_bootstrap(1));
 
             let result = handle.await.unwrap().expect("ensure_main must succeed after ready");
             assert_eq!(result, EnsureMainResult { label: "main".to_string(), recreated: false });
-            assert!(shown_early.load(Ordering::SeqCst), "must focus window after ready");
+            assert!(shown_early.load(Ordering::SeqCst), "must focus window after owner completion");
 
             let _ = std::fs::remove_dir_all(&temp_dir);
         });
@@ -826,6 +895,7 @@ mod tests {
                 .register_window_with_folder("main".to_string(), Some(fc))
                 .unwrap();
             assert!(state.main_coordinator().report_ready(Some(1)));
+            assert!(state.main_coordinator().complete_bootstrap(1));
 
             // 1. Old main begins destruction -> Destroying { generation: 1 }
             let _failed = state.main_coordinator().on_main_destroyed();
@@ -912,10 +982,14 @@ mod tests {
             assert!(!state.main_coordinator().report_ready(None));
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
 
-            // 3. Valid ready ticket (generation 2) completes the bootstrap
+            // 3. Valid ready ticket (generation 2) wakes the owner
             assert!(state.main_coordinator().report_ready(Some(2)));
-            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 2 });
             assert!(matches!(rx.recv().await.unwrap(), BootstrapSignal::Ready));
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
+
+            // Owner completes bootstrap
+            assert!(state.main_coordinator().complete_bootstrap(2));
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 2 });
 
             let _ = std::fs::remove_dir_all(&temp_dir);
         });
@@ -1287,12 +1361,22 @@ mod tests {
             let coordinator = MainBootstrapCoordinator::new(true);
             assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
 
-            // First report_ready transitions to Ready
+            // First report_ready transitions to owner notification while status stays Bootstrapping
+            let mut owner_rx = coordinator.take_initial_ready_rx().unwrap();
             assert!(coordinator.report_ready(Some(1)));
+            assert!(matches!(owner_rx.recv().await.unwrap(), BootstrapSignal::Ready));
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
+
+            // Second duplicate report_ready with same generation is accepted idempotently while Bootstrapping
+            assert!(coordinator.report_ready(Some(1)), "duplicate same-generation report_ready must return true");
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
+
+            // Owner completes show/focus -> status becomes Ready
+            assert!(coordinator.complete_bootstrap(1));
             assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
 
-            // Second duplicate report_ready with same generation is accepted idempotently
-            assert!(coordinator.report_ready(Some(1)), "duplicate same-generation report_ready must return true");
+            // Third duplicate report_ready with same generation after Ready is also accepted idempotently
+            assert!(coordinator.report_ready(Some(1)), "duplicate report_ready after Ready must return true");
             assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
 
             // Mismatched or stale generation report_ready is rejected
@@ -1303,6 +1387,190 @@ mod tests {
             // fail_bootstrap on an already Ready main returns false without altering status
             assert!(!coordinator.fail_bootstrap(Some(1), CommandError::window_create("stale error")));
             assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
+        });
+    }
+
+    #[test]
+    fn adversarial_waiters_block_during_owner_show_focus_and_complete_together_on_success() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-adv-succ-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+            state.main_coordinator().on_main_destroyed();
+            state.main_coordinator().finish_main_destruction();
+
+            let allow_show = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let allow_show_clone = std::sync::Arc::clone(&allow_show);
+            let (tx_built, mut rx_built) = channel(1);
+            let waiter_focus_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            // Spawn designated bootstrap owner (BeginBootstrap)
+            let state_clone = std::sync::Arc::clone(&state);
+            let owner_handle = tauri::async_runtime::spawn(async move {
+                ensure_main_core(
+                    &state_clone,
+                    || {
+                        let _ = tx_built.try_send(());
+                        Ok("mock-window")
+                    },
+                    |_| {
+                        // Deliberately block owner show/focus until explicit signal
+                        while !allow_show_clone.load(Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
+                        Ok(())
+                    },
+                    || Ok(true),
+                    |_| Ok(()),
+                )
+                .await
+            });
+
+            // Await window build
+            rx_built.recv().await.expect("built signal");
+
+            // Renderer reports ready for generation 2 (coordinator status remains Bootstrapping)
+            let ticket = state.main_coordinator().generation();
+            assert!(state.main_coordinator().report_ready(Some(ticket)));
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: ticket });
+
+            // Spawn 5 concurrent ensure_main callers (which receive WaitForBootstrap)
+            let mut waiter_handles = Vec::new();
+            for _ in 0..5 {
+                let state_w = std::sync::Arc::clone(&state);
+                let count = std::sync::Arc::clone(&waiter_focus_count);
+                waiter_handles.push(tauri::async_runtime::spawn(async move {
+                    ensure_main_core(
+                        &state_w,
+                        || -> CommandResult<&'static str> { panic!("waiters must not build window") },
+                        |_: &&'static str| Ok(()),
+                        || {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            Ok(true)
+                        },
+                        |_: &'static str| Ok(()),
+                    )
+                    .await
+                }));
+            }
+
+            // Wait until all 5 concurrent waiters have entered WaitForBootstrap
+            while state.main_coordinator().ready_waiter_count() < 5 {
+                std::thread::yield_now();
+            }
+
+            // Verify: while owner is blocked, NO waiter has called focus_existing or returned
+            assert_eq!(waiter_focus_count.load(Ordering::SeqCst), 0, "waiters must NOT call focus_existing while owner is blocked in show/focus");
+
+            // Unblock owner show/focus
+            allow_show.store(true, Ordering::SeqCst);
+
+            // Owner succeeds and returns recreated: true
+            let owner_res = owner_handle.await.unwrap().expect("owner must succeed");
+            assert_eq!(owner_res, EnsureMainResult { label: "main".to_string(), recreated: true });
+
+            // All 5 waiters now complete successfully with recreated: false
+            for h in waiter_handles {
+                let res = h.await.unwrap().expect("waiter must succeed");
+                assert_eq!(res, EnsureMainResult { label: "main".to_string(), recreated: false });
+            }
+            assert_eq!(waiter_focus_count.load(Ordering::SeqCst), 5);
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: ticket });
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn adversarial_waiters_fail_closed_if_owner_show_focus_fails() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-adv-fail-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+            state.main_coordinator().on_main_destroyed();
+            state.main_coordinator().finish_main_destruction();
+
+            let (tx_built, mut rx_built) = channel(1);
+            let waiter_focus_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            // Spawn owner whose show_and_focus will fail
+            let state_clone = std::sync::Arc::clone(&state);
+            let owner_handle = tauri::async_runtime::spawn(async move {
+                ensure_main_core(
+                    &state_clone,
+                    || {
+                        let _ = tx_built.try_send(());
+                        Ok("mock-window")
+                    },
+                    |_| Err(CommandError::window_create("mock display server crash")),
+                    || Ok(true),
+                    |_| {
+                        cleanup_destroyed_window(&state_clone, "main");
+                        state_clone.main_coordinator().finish_main_destruction();
+                        Ok(())
+                    },
+                )
+                .await
+            });
+
+            rx_built.recv().await.expect("built signal");
+
+            // Spawn 5 concurrent callers
+            let mut waiter_handles = Vec::new();
+            for _ in 0..5 {
+                let state_w = std::sync::Arc::clone(&state);
+                let count = std::sync::Arc::clone(&waiter_focus_count);
+                waiter_handles.push(tauri::async_runtime::spawn(async move {
+                    ensure_main_core(
+                        &state_w,
+                        || -> CommandResult<&'static str> { panic!("waiters must not build window") },
+                        |_: &&'static str| Ok(()),
+                        || {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            Ok(true)
+                        },
+                        |_: &'static str| Ok(()),
+                    )
+                    .await
+                }));
+            }
+
+            // Wait until all 5 concurrent waiters have entered WaitForBootstrap
+            while state.main_coordinator().ready_waiter_count() < 5 {
+                std::thread::yield_now();
+            }
+
+            // Renderer reports ready, triggering owner show_and_focus failure
+            let ticket = state.main_coordinator().generation();
+            assert!(state.main_coordinator().report_ready(Some(ticket)));
+
+            let owner_res = owner_handle.await.unwrap();
+            assert!(owner_res.is_err());
+            assert_eq!(owner_res.unwrap_err(), CommandError::window_create("mock display server crash"));
+
+            // Every waiter must receive the failure error; NONE reports success or calls focus_existing
+            for h in waiter_handles {
+                let res = h.await.unwrap();
+                assert!(res.is_err(), "waiters must fail when owner show/focus fails");
+                assert_eq!(res.unwrap_err(), CommandError::window_create("mock display server crash"));
+            }
+            assert_eq!(waiter_focus_count.load(Ordering::SeqCst), 0, "no waiter must call focus_existing on failure");
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
+            assert_eq!(state.lock_documents().unwrap().windows.len(), 0);
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
         });
     }
 
@@ -1323,6 +1591,7 @@ mod tests {
             let fc = state.workspace_runtime().create_folder_context();
             state.lock_documents().unwrap().register_window_with_folder("main".to_string(), Some(fc)).unwrap();
             assert!(state.main_coordinator().report_ready(Some(1)));
+            assert!(state.main_coordinator().complete_bootstrap(1));
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 1 });
 
             // Caller tries ensure_main when runtime window is missing (focus_existing -> false)
