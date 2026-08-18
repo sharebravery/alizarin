@@ -404,36 +404,18 @@ fn validate_basename(basename: &str) -> Result<(), FilesMutationError> {
     Ok(())
 }
 
-/// Whether two existing paths denote the same filesystem identity. Used to
-/// distinguish a case-only rename (same identity, different spelling) from a
-/// collision with a different file - never string case folding
-/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.3). Comparison is by filesystem
-/// identity metadata; any stat failure means "not the same identity".
-fn same_file_identity(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        match (fs::metadata(a), fs::metadata(b)) {
-            (Ok(meta_a), Ok(meta_b)) => {
-                meta_a.dev() == meta_b.dev() && meta_a.ino() == meta_b.ino()
-            }
-            _ => false,
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        match (fs::metadata(a), fs::metadata(b)) {
-            (Ok(meta_a), Ok(meta_b)) => {
-                // file_index()==0 means "identity unavailable" on some
-                // network/virtual filesystems: treat it as NOT the same
-                // identity (fail toward collision, never toward overwrite).
-                meta_a.file_index() != 0
-                    && meta_a.volume_serial_number() == meta_b.volume_serial_number()
-                    && meta_a.file_index() == meta_b.file_index()
-            }
-            _ => false,
-        }
+/// Whether an existing destination entry denotes the same canonical filesystem
+/// identity as the source. Used to distinguish a case-only rename (same
+/// identity, different spelling) from a collision with a different file
+/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.3).
+///
+/// Comparison is strictly by canonical path identity (FILE_SAFETY.md §2):
+/// hard-link identity unification is out of scope for v1, so an existing hard
+/// link at the destination is a collision, never a case-only rename.
+fn same_canonical_identity(existing_dest: &Path, source_canonical: &Path) -> bool {
+    match canonicalize_existing(existing_dest) {
+        Ok(dest_canonical) => dest_canonical == *source_canonical,
+        Err(_) => false,
     }
 }
 
@@ -511,7 +493,7 @@ const fn libc_exdev() -> i32 {
 /// What the short Documents prevalidation captured for the source
 /// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.2, §1.4).
 #[derive(Debug, Clone, PartialEq)]
-enum MovePrevalidation {
+pub(crate) enum MovePrevalidation {
     /// No active `FileSession` on the source: mutate normally.
     NotOwned,
     /// The caller owns the source through this active session: mutate and
@@ -634,6 +616,7 @@ pub fn rename_move_core(
     // Post-acquisition revalidation while the namespace lanes are held; the
     // lanes stay locked from here through the filesystem mutation and the
     // final identity update.
+    crate::folder::validate_stored_root(&root).map_err(FilesMutationError::entry_unavailable)?;
     let (source_canonical, source_is_dir) = resolve_source(&root, source_entry_id)?;
     let dest_parent = resolve_destination_parent(&root, destination_parent_entry_id)?;
     // The namespace lane set was computed from the pre-acquisition
@@ -664,13 +647,13 @@ pub fn rename_move_core(
 
     // Collision / case-only validation (§1.3): an existing destination entry
     // proceeds ONLY when it is a plain (non-symlink) entry with the SAME
-    // filesystem identity as the source (case-only rename). Every other
+    // canonical path identity as the source (case-only rename). Every other
     // existing destination - including a symlink, even one pointing back at
-    // the source - is a different directory-entry identity and a collision;
-    // it is never overwritten.
+    // the source, and including any existing hard link to the source - is a
+    // different directory-entry identity and a collision; it is never overwritten.
     if let Ok(destination_meta) = fs::symlink_metadata(&destination_path) {
         let same_identity = !destination_meta.file_type().is_symlink()
-            && same_file_identity(&destination_path, &source_canonical);
+            && same_canonical_identity(&destination_path, &source_canonical);
         if !same_identity {
             let collision_id = crate::folder::relative_id(&root, &destination_path);
             return Err(FilesMutationError::Collision {
@@ -703,7 +686,7 @@ pub fn rename_move_core(
         move_prevalidation(&documents, caller, &source_canonical, source_is_dir)?
     }; // Documents released before filesystem I/O.
 
-    let captured_session = match prevalidation {
+    match prevalidation {
         MovePrevalidation::OwnedByOther { window } => {
             // owner != caller: no filesystem mutation; focus owner (§1.4).
             let display_path = basename_of(&source_canonical);
@@ -720,9 +703,8 @@ pub fn rename_move_core(
                 display_path: basename_of(&source_canonical),
             });
         }
-        MovePrevalidation::NotOwned => None,
-        MovePrevalidation::OwnedByCaller { session_id } => Some(session_id),
-    };
+        MovePrevalidation::NotOwned | MovePrevalidation::OwnedByCaller { .. } => {}
+    }
 
     // Filesystem rename/move while all required PathLanes remain held.
     if let Err(err) = fs::rename(&source_canonical, &destination_path) {
@@ -735,25 +717,27 @@ pub fn rename_move_core(
         return Err(mapped);
     }
 
-    // Canonicalize the resulting target (the destination parent is already
-    // canonical, so the constructed spelling is the correct provisional
-    // identity if a re-read unexpectedly fails).
-    let new_canonical = canonicalize_existing(&destination_path).unwrap_or(destination_path);
+    // Canonicalize the resulting target.
+    // If canonicalization fails after the filesystem already moved, this is a
+    // post-filesystem identity failure: return typed recovery-error with NO
+    // filesystem rollback and NO FileSession/path_owners update from a provisional path.
+    let new_canonical = canonicalize_existing(&destination_path).map_err(|err| {
+        FilesMutationError::recovery_error(format!(
+            "failed to canonicalize destination path after filesystem rename {}: {err}",
+            destination_path.display()
+        ))
+    })?;
 
-    // Owner-local identity update under a short Documents section. A failure
-    // here is recovery-error with NO filesystem rollback (§1.5).
-    let session_id = match captured_session {
-        Some(session_id) => Some(
-            apply_move_identity_under_documents(
-                state,
-                caller,
-                &source_canonical,
-                &new_canonical,
-                session_id,
-            )?,
-        ),
-        None => None,
-    };
+    // Mandatory post-move Documents revalidation for every rename/move
+    // (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.2).
+    let session_id = post_move_revalidation_under_documents(
+        state,
+        caller,
+        &source_canonical,
+        source_is_dir,
+        &new_canonical,
+        &prevalidation,
+    )?;
 
     Ok(MutationOutcome::Moved {
         entry_id: crate::folder::relative_id(&root, &new_canonical),
@@ -761,53 +745,122 @@ pub fn rename_move_core(
     })
 }
 
-/// Post-move identity update for an owner-local active file
-/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.2 final identity step).
+/// Mandatory post-move Documents revalidation for every rename/move
+/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.2).
 ///
-/// Revalidates that the caller's captured session still coherently owns the
-/// old canonical path, then updates `FileSession.canonical_path` and moves
-/// the `path_owners` key. Any mismatch or lock poisoning returns
-/// `recovery-error` and performs no filesystem rollback - the entry at the
-/// new path remains the valid filesystem copy (§1.5).
-pub(crate) fn apply_move_identity_under_documents(
+/// Revalidates captured ownership/pending/active-descendant invariants under
+/// one short Documents section after filesystem success and final
+/// canonicalization. Owner-local files update session and path ownership;
+/// unowned files and folders fail closed with `recovery-error` if the
+/// post-filesystem state contradicts the captured assumptions. No filesystem
+/// rollback is attempted and foreign pending ops are never touched (§1.5).
+pub(crate) fn post_move_revalidation_under_documents(
     state: &AppState,
     caller: &str,
-    old_canonical: &Path,
+    source_canonical: &Path,
+    source_is_dir: bool,
     new_canonical: &Path,
-    captured_session_id: Uuid,
-) -> Result<Uuid, FilesMutationError> {
+    captured: &MovePrevalidation,
+) -> Result<Option<Uuid>, FilesMutationError> {
     let mut documents = lock_documents(state)?;
     let label = caller.to_owned();
-    if documents.owner_of(old_canonical) != Some(&label) {
-        return Err(FilesMutationError::recovery_error(
-            "path ownership changed after the filesystem move",
-        ));
+
+    if !documents.contains_window(&label) {
+        return Err(FilesMutationError::recovery_error("caller window disappeared"));
     }
-    if let Some(other) = documents.owner_of(new_canonical) {
-        if *other != label {
-            return Err(FilesMutationError::recovery_error(format!(
-                "new canonical path is owned by another window after the move: {other}"
-            )));
+
+    match captured {
+        MovePrevalidation::OwnedByCaller { session_id } => {
+            if documents.owner_of(source_canonical) != Some(&label) {
+                return Err(FilesMutationError::recovery_error(
+                    "path ownership changed after the filesystem move",
+                ));
+            }
+            if let Some(other) = documents.owner_of(new_canonical) {
+                if *other != label {
+                    return Err(FilesMutationError::recovery_error(format!(
+                        "new canonical path is owned by another window after the move: {other}"
+                    )));
+                }
+            }
+            if documents
+                .pending_ops
+                .values()
+                .any(|op| op.target_path == *new_canonical && op.window != label)
+            {
+                return Err(FilesMutationError::recovery_error(
+                    "new canonical path has a foreign pending reservation after the move",
+                ));
+            }
+            let window = documents
+                .window_mut(&label)
+                .ok_or_else(|| FilesMutationError::recovery_error("owning window disappeared"))?;
+            let session = window
+                .active
+                .as_mut()
+                .filter(|session| session.id == *session_id && session.canonical_path == source_canonical)
+                .ok_or_else(|| {
+                    FilesMutationError::recovery_error(
+                        "active session identity changed after the filesystem move",
+                    )
+                })?;
+            session.canonical_path = new_canonical.to_path_buf();
+            documents.path_owners.remove(source_canonical);
+            documents
+                .path_owners
+                .insert(new_canonical.to_path_buf(), label);
+            Ok(Some(*session_id))
+        }
+        MovePrevalidation::NotOwned => {
+            if source_is_dir {
+                if let Some(path) = documents
+                    .path_owners
+                    .keys()
+                    .find(|path| path.starts_with(source_canonical) || path.starts_with(new_canonical))
+                {
+                    return Err(FilesMutationError::recovery_error(format!(
+                        "folder subtree contains an active document after the move: {}",
+                        path.display()
+                    )));
+                }
+                if documents
+                    .pending_ops
+                    .values()
+                    .any(|op| op.target_path.starts_with(source_canonical) || op.target_path.starts_with(new_canonical))
+                {
+                    return Err(FilesMutationError::recovery_error(
+                        "folder subtree contains a pending reservation after the move",
+                    ));
+                }
+            } else {
+                if let Some(owner) = documents.owner_of(source_canonical) {
+                    return Err(FilesMutationError::recovery_error(format!(
+                        "source path became owned after the filesystem move: {owner}"
+                    )));
+                }
+                if let Some(owner) = documents.owner_of(new_canonical) {
+                    return Err(FilesMutationError::recovery_error(format!(
+                        "new canonical path is owned after the move: {owner}"
+                    )));
+                }
+                if documents
+                    .pending_ops
+                    .values()
+                    .any(|op| op.target_path == *source_canonical || op.target_path == *new_canonical)
+                {
+                    return Err(FilesMutationError::recovery_error(
+                        "pending reservation appeared on moved path after filesystem move",
+                    ));
+                }
+            }
+            Ok(None)
+        }
+        MovePrevalidation::OwnedByOther { .. } | MovePrevalidation::PendingOp => {
+            Err(FilesMutationError::recovery_error(
+                "invalid prevalidation state at post-move revalidation",
+            ))
         }
     }
-    let window = documents
-        .window_mut(&label)
-        .ok_or_else(|| FilesMutationError::recovery_error("owning window disappeared"))?;
-    let session = window
-        .active
-        .as_mut()
-        .filter(|session| session.id == captured_session_id && session.canonical_path == old_canonical)
-        .ok_or_else(|| {
-            FilesMutationError::recovery_error(
-                "active session identity changed after the filesystem move",
-            )
-        })?;
-    session.canonical_path = new_canonical.to_path_buf();
-    documents.path_owners.remove(old_canonical);
-    documents
-        .path_owners
-        .insert(new_canonical.to_path_buf(), label);
-    Ok(captured_session_id)
 }
 
 fn basename_of(path: &Path) -> String {
@@ -881,7 +934,16 @@ pub fn create_markdown_file_core(
     // revalidated under the lock; it stays held through the no-clobber create.
     let lane_guard = state.path_lanes().acquire(&candidate);
     let _lane_lock = lane_guard.lock();
+
+    // Post-acquisition revalidation under the held lane: revalidate the stored
+    // root before resolving the parent or creating entries.
+    crate::folder::validate_stored_root(&root).map_err(FilesMutationError::entry_unavailable)?;
     let parent_canonical = resolve_destination_parent(&root, parent_entry_id)?;
+    if parent_canonical != candidate {
+        return Err(FilesMutationError::entry_unavailable(
+            "destination parent changed while acquiring namespace lane",
+        ));
+    }
 
     let target = parent_canonical.join(file_name);
     match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
@@ -898,7 +960,12 @@ pub fn create_markdown_file_core(
             )));
         }
     }
-    let canonical = canonicalize_existing(&target).unwrap_or(target);
+    let canonical = canonicalize_existing(&target).map_err(|err| {
+        FilesMutationError::recovery_error(format!(
+            "failed to canonicalize created file {}: {err}",
+            target.display()
+        ))
+    })?;
     Ok(CreateOutcome::Created {
         entry_id: crate::folder::relative_id(&root, &canonical),
     })
@@ -919,7 +986,16 @@ pub fn create_folder_core(
 
     let lane_guard = state.path_lanes().acquire(&candidate);
     let _lane_lock = lane_guard.lock();
+
+    // Post-acquisition revalidation under the held lane: revalidate the stored
+    // root before resolving the parent or creating entries.
+    crate::folder::validate_stored_root(&root).map_err(FilesMutationError::entry_unavailable)?;
     let parent_canonical = resolve_destination_parent(&root, parent_entry_id)?;
+    if parent_canonical != candidate {
+        return Err(FilesMutationError::entry_unavailable(
+            "destination parent changed while acquiring namespace lane",
+        ));
+    }
 
     let target = parent_canonical.join(folder_name);
     match fs::create_dir(&target) {
@@ -936,7 +1012,12 @@ pub fn create_folder_core(
             )));
         }
     }
-    let canonical = canonicalize_existing(&target).unwrap_or(target);
+    let canonical = canonicalize_existing(&target).map_err(|err| {
+        FilesMutationError::recovery_error(format!(
+            "failed to canonicalize created folder {}: {err}",
+            target.display()
+        ))
+    })?;
     Ok(CreateOutcome::Created {
         entry_id: crate::folder::relative_id(&root, &canonical),
     })
@@ -1036,10 +1117,9 @@ pub(crate) fn trash_entry_core_with(
     let _lane_guards = acquire_namespace_lanes(state, &lanes);
     let _lane_locks: Vec<std::sync::MutexGuard<'_, ()>> =
         _lane_guards.iter().map(|guard| guard.lock()).collect();
-
     // Post-acquisition revalidation while the lanes are held.
+    crate::folder::validate_stored_root(&root).map_err(FilesMutationError::entry_unavailable)?;
     let (source_canonical, is_dir) = resolve_source(&root, entry_id)?;
-
     let source_is_markdown = !is_dir && crate::folder::is_markdown_file(&source_canonical);
     let _file_guard = source_is_markdown.then(|| state.path_lanes().acquire(&source_canonical));
     let _file_lock = _file_guard.as_ref().map(|guard| guard.lock());
@@ -1104,9 +1184,9 @@ pub(crate) fn trash_entry_core_with(
 ///
 /// Revalidates that the caller's captured session still coherently owns the
 /// trashed canonical path, then clears the active session and path ownership
-/// and advances the epoch - the same identity-commit semantics as the
-/// existing clear-active core. A failure returns `recovery-error` and never
-/// restores the trashed entry.
+/// and advances the epoch by delegating to `Documents::clear_active_identity` -
+/// sharing the same underlying clear-active mutation primitive as New.
+/// A failure returns `recovery-error` and never restores the trashed entry.
 pub(crate) fn trash_cleanup_identity_under_documents(
     state: &AppState,
     caller: &str,
@@ -1133,12 +1213,9 @@ pub(crate) fn trash_cleanup_identity_under_documents(
             "active session identity changed after the trash mutation",
         ));
     }
-    documents.detach_session(&label);
     documents
-        .window_mut(&label)
-        .expect("window existed above")
-        .epoch += 1;
-    Ok(())
+        .clear_active_identity(&label)
+        .map_err(|_| FilesMutationError::recovery_error("failed to clear active identity"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1835,8 +1912,15 @@ mod tests {
             documents.detach_session(&"editor-1".to_owned());
         }
 
-        let err = apply_move_identity_under_documents(&state, "editor-1", &old, &new, session_id)
-            .expect_err("identity update must fail closed");
+        let err = post_move_revalidation_under_documents(
+            &state,
+            "editor-1",
+            &old,
+            false,
+            &new,
+            &MovePrevalidation::OwnedByCaller { session_id },
+        )
+        .expect_err("identity update must fail closed");
         assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
 
         // No rollback: the moved entry remains the valid filesystem copy, and
@@ -1871,8 +1955,15 @@ mod tests {
         });
         assert!(handle.join().is_err(), "holder must panic");
 
-        let err = apply_move_identity_under_documents(&state, "editor-1", &old, &new, session_id)
-            .expect_err("poisoned Documents must fail closed");
+        let err = post_move_revalidation_under_documents(
+            &state,
+            "editor-1",
+            &old,
+            false,
+            &new,
+            &MovePrevalidation::OwnedByCaller { session_id },
+        )
+        .expect_err("poisoned Documents must fail closed");
         assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
         // The filesystem result is still not rolled back.
         assert!(new.is_file());
@@ -2205,7 +2296,7 @@ mod tests {
     #[test]
     fn malformed_names_entries_and_missing_context_fail_typed() {
         let state = AppState::new();
-        let root = register_with_folder(&state, "main", &test_dir("typed-failures"));
+        let _root = register_with_folder(&state, "main", &test_dir("typed-failures"));
 
         for bad_name in ["", "..", "a/b.md", "/abs.md", "."] {
             assert!(
@@ -2237,6 +2328,127 @@ mod tests {
             Err(FilesMutationError::RecoveryError { .. })
         ));
     }
+    #[test]
+    fn rename_hard_link_destination_is_collision() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("hard-link-collision"));
+        let src_file = root.join("a.md");
+        let dst_file = root.join("b.md");
+        fs::write(&src_file, "# original\n").unwrap();
+        // Create an existing hard link to the source file at the destination path.
+        fs::hard_link(&src_file, &dst_file).unwrap();
+
+        // Renaming a.md -> b.md must be a Collision (never case-only/self-identity).
+        let err = rename_move_core(&state, "main", "a.md", None, Some("b.md"))
+            .expect_err("hard link destination must be collision");
+        assert_eq!(
+            err,
+            FilesMutationError::Collision {
+                entry_id: "b.md".to_owned()
+            }
+        );
+        // Neither file was deleted or overwritten.
+        assert!(src_file.exists());
+        assert!(dst_file.exists());
+        assert_eq!(fs::read_to_string(&src_file).unwrap(), "# original\n");
+        assert_eq!(fs::read_to_string(&dst_file).unwrap(), "# original\n");
+    }
+
+    #[test]
+    fn post_move_revalidation_unowned_fails_closed_when_raced() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("unowned-race"));
+        register(&state, "editor-2");
+        let src = root.join("a.md");
+        let dst = root.join("b.md");
+        fs::write(&src, "# a\n").unwrap();
+
+        // Race an owner on new_canonical before post_move_revalidation:
+        {
+            let mut docs = state.lock_documents().unwrap();
+            docs.path_owners.insert(dst.clone(), "editor-2".to_owned());
+        }
+        let err = post_move_revalidation_under_documents(
+            &state,
+            "main",
+            &src,
+            false,
+            &dst,
+            &MovePrevalidation::NotOwned,
+        )
+        .expect_err("post-move revalidation must fail when new path is owned");
+        assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
+    }
+
+    #[test]
+    fn post_move_revalidation_folder_fails_closed_when_active_descendant_raced() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("folder-race"));
+        register(&state, "editor-2");
+        let src = root.join("sub");
+        let dst = root.join("renamed");
+        fs::create_dir_all(&src).unwrap();
+
+        // Race an active document into the renamed subtree before post-move revalidation:
+        let inside_dst = dst.join("doc.md");
+        {
+            let mut docs = state.lock_documents().unwrap();
+            docs.path_owners.insert(inside_dst, "editor-2".to_owned());
+        }
+        let err = post_move_revalidation_under_documents(
+            &state,
+            "main",
+            &src,
+            true,
+            &dst,
+            &MovePrevalidation::NotOwned,
+        )
+        .expect_err("post-move revalidation must fail when active descendant raced in folder");
+        assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_at_root_fails_when_root_replaced_with_symlink_while_lane_held() {
+        use std::os::unix::fs::symlink;
+
+        let state = Arc::new(AppState::new());
+        let parent = test_dir("root-symlink-race");
+        let root_dir = parent.join("root");
+        let target_dir = parent.join("target");
+        fs::create_dir_all(&root_dir).unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+
+        let canonical_root = register_with_folder(&state, "main", &root_dir);
+
+        // Hold the root lane in the test thread.
+        let root_guard = state.path_lanes().acquire(&canonical_root);
+        let root_lock = root_guard.lock();
+
+        let state_clone = Arc::clone(&state);
+        let handle = thread::spawn(move || {
+            create_markdown_file_core(&state_clone, "main", None, "escaped.md")
+        });
+
+        // Sleep briefly to ensure child thread is waiting on root_lock.
+        thread::sleep(Duration::from_millis(50));
+
+        // Replace root_dir with a symlink to target_dir.
+        fs::remove_dir(&root_dir).unwrap();
+        symlink(&target_dir, &root_dir).unwrap();
+
+        // Release the lane lock so the create thread can proceed.
+        drop(root_lock);
+
+        let result = handle.join().expect("join");
+        assert!(
+            matches!(result, Err(FilesMutationError::EntryUnavailable { .. })),
+            "create through symlinked root must be rejected, got: {result:?}"
+        );
+        // Nothing was created in target_dir!
+        assert!(!target_dir.join("escaped.md").exists());
+    }
+
 
     #[test]
     fn outcomes_and_errors_serialize_with_stable_kinds() {

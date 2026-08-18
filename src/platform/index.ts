@@ -112,8 +112,24 @@ export type {
   FolderSnapshotError,
   PrepareFolderEntryResult,
   PrepareFolderEntryError,
+  TrashFollowUp,
+  TrashOutcome,
+  CreateOutcome,
+  MutationOutcome,
+  RevealOutcome,
+  FilesMutationError,
 } from './folder'
-export { listFolderChildren, snapshot, prepareOpenFolderEntry } from './folder'
+export {
+  listFolderChildren,
+  snapshot,
+  prepareOpenFolderEntry,
+  trashEntry,
+  createMarkdownFile,
+  createFolder,
+  renameEntry,
+  moveEntry,
+  revealEntry,
+} from './folder'
 
 export type {
   Theme,
@@ -173,6 +189,12 @@ export const platform = {
     listFolderChildren: folderModule.listFolderChildren,
     snapshot: folderModule.snapshot,
     prepareOpenFolderEntry: folderModule.prepareOpenFolderEntry,
+    trashEntry: folderModule.trashEntry,
+    createMarkdownFile: folderModule.createMarkdownFile,
+    createFolder: folderModule.createFolder,
+    renameEntry: folderModule.renameEntry,
+    moveEntry: folderModule.moveEntry,
+    revealEntry: folderModule.revealEntry,
   },
   preferences: {
     getPreferences: preferencesModule.getPreferences,

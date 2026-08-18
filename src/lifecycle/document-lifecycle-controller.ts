@@ -17,6 +17,7 @@ import type {
   MaterializeUntitledResult,
   ReadRecoveryResult,
   RecoveryError,
+  TrashFollowUp,
 } from '@/platform'
 
 /**
@@ -217,6 +218,26 @@ export type RestoreRecoveryOutcome =
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
 
+
+/**
+ * Renderer-owned outcome of trashing the caller's active document (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §5).
+ *
+ * Runs on the identity lane with editor readonly, promotes/drains pending writes,
+ * and runs `runQuietProtectionGate()` for the exact latest revision before invoking
+ * the Rust Trash command.
+ */
+export type TrashActiveDocumentOutcome =
+  | { kind: 'trashed' }
+  | { kind: 'canceled' }
+  | { kind: 'not-active' }
+  | { kind: 'already-open'; window: string; displayPath: string }
+  | { kind: 'busy'; displayPath: string }
+  | { kind: 'no-folder-context' }
+  | { kind: 'entry-unavailable'; message: string }
+  | { kind: 'mutation-failed'; message: string }
+  | { kind: 'protection-required'; message: string }
+  | { kind: 'editor-unavailable' }
+  | { kind: 'recovery-error' }
 type IdentityGateOutcome =
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
@@ -541,6 +562,25 @@ export class DocumentLifecycleController {
       return this.destroyCurrentWindow()
     }
     return this.enqueueIdentity(() => this.runCloseIdentity())
+  }
+
+  /**
+   * Public active-file Trash entry (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §5).
+   *
+   * Stays on the existing identity lane, makes the editor readonly, promotes/drains
+   * pending writes, and runs `runQuietProtectionGate()` for the exact latest revision.
+   * Only while that protection decision is still current does it invoke Rust `trashEntry`.
+   * On success:
+   * - `main` transitions to a clean writable Untitled document in the same FolderContext,
+   *   reusing the existing clear-active / Untitled semantics;
+   * - secondary `editor-*` windows destroy their window through `destroyCurrentWindow()`.
+   * Protection failure or user cancellation performs ZERO filesystem mutation.
+   */
+  trashActiveDocument(entryId: string): Promise<TrashActiveDocumentOutcome> {
+    if (this.recoveryError) {
+      return Promise.resolve({ kind: 'recovery-error' })
+    }
+    return this.enqueueIdentity(() => this.runTrashActiveIdentity(entryId))
   }
 
   /**
@@ -1303,6 +1343,155 @@ export class DocumentLifecycleController {
     }
 
     return outcome
+  }
+
+  private async runTrashActiveIdentity(
+    entryId: string,
+  ): Promise<TrashActiveDocumentOutcome> {
+    if (this.recoveryError) {
+      return { kind: 'recovery-error' }
+    }
+
+    this.identityActive = true
+    this.patchState({ transitionState: 'closing' })
+
+    const port = this.port
+    let readonlyEstablished = false
+    let outcome: TrashActiveDocumentOutcome = { kind: 'canceled' }
+    let trashedSuccessfully = false
+    let followUpAction: TrashFollowUp | null = null
+
+    try {
+      if (!port) {
+        outcome = { kind: 'editor-unavailable' }
+        return outcome
+      }
+
+      const readonlyResult = this.safeSetEditable(port, false)
+      if (!readonlyResult.ok) {
+        outcome = { kind: 'editor-unavailable' }
+        return outcome
+      }
+      readonlyEstablished = true
+
+      // Promote pending autosave timer into write lane before drain.
+      this.promoteAutosaveToWriteLane()
+      await this.drainWriteLane()
+      if (this.recoveryError) {
+        outcome = { kind: 'recovery-error' }
+        return outcome
+      }
+
+      const read = port.getMarkdown()
+      if (!read.ok) {
+        outcome = { kind: 'editor-unavailable' }
+        return outcome
+      }
+
+      const currentSessionId = this.state.sessionId
+      if (currentSessionId === null) {
+        outcome = { kind: 'not-active' }
+        return outcome
+      }
+
+      // Run quiet protection gate for the exact latest revision.
+      const gateResult = await this.runQuietProtectionGate(
+        port,
+        read.markdown,
+      )
+      if (gateResult === 'canceled') {
+        outcome = { kind: 'canceled' }
+        return outcome
+      }
+      if (gateResult === 'recovery-error') {
+        outcome = { kind: 'recovery-error' }
+        return outcome
+      }
+
+      // Protection succeeded and is current: invoke Rust trash command.
+      try {
+        const trashResult = await platform.folders.trashEntry(
+          entryId,
+          currentSessionId,
+        )
+        if (trashResult.kind === 'trashed') {
+          trashedSuccessfully = true
+          followUpAction = trashResult.followUp
+          outcome = { kind: 'trashed' }
+        } else if (trashResult.kind === 'already-open') {
+          outcome = {
+            kind: 'already-open',
+            window: trashResult.window,
+            displayPath: trashResult.displayPath,
+          }
+        } else if (trashResult.kind === 'busy') {
+          outcome = { kind: 'busy', displayPath: trashResult.displayPath }
+        }
+      } catch (err: unknown) {
+        const cmdErr = err as { kind?: string; message?: string }
+        if (cmdErr.kind === 'recovery-error') {
+          this.enterRecoveryError()
+          outcome = { kind: 'recovery-error' }
+        } else if (cmdErr.kind === 'protection-required') {
+          outcome = {
+            kind: 'protection-required',
+            message: cmdErr.message ?? 'protection required',
+          }
+        } else if (cmdErr.kind === 'no-folder-context') {
+          outcome = { kind: 'no-folder-context' }
+        } else if (cmdErr.kind === 'entry-unavailable') {
+          outcome = {
+            kind: 'entry-unavailable',
+            message: cmdErr.message ?? 'entry unavailable',
+          }
+        } else {
+          outcome = {
+            kind: 'mutation-failed',
+            message: cmdErr.message ?? 'trash failed',
+          }
+        }
+      }
+
+      if (trashedSuccessfully) {
+        if (followUpAction === 'destroy-window') {
+          await this.destroyCurrentWindow()
+        } else {
+          // main window: enter clean Untitled state (reusing Untitled clear-active core).
+          port.replaceMarkdown('')
+          this.applyCommittedFileIdentity(null, null)
+          this.recoveryId = null
+          this.recoveryOriginId = null
+        }
+      }
+
+      return outcome
+    } finally {
+      if (this.recoveryError) {
+        this.identityActive = false
+      } else if (trashedSuccessfully && followUpAction === 'destroy-window') {
+        this.identityActive = false
+      } else {
+        if (readonlyEstablished && port) {
+          const restoreResult = this.safeSetEditable(port, true)
+          if (!restoreResult.ok) {
+            this.enterRecoveryError()
+            this.identityActive = false
+            return { kind: 'recovery-error' }
+          }
+          try {
+            port.focus()
+          } catch {
+            // Best effort focus restoration.
+          }
+        }
+        this.patchState({ transitionState: 'idle' })
+        this.identityActive = false
+
+        if (this.state.dirty && this.autosaveTimerId === null) {
+          this.armAutosave()
+        }
+      }
+    }
   }
 
   /**

@@ -66,21 +66,14 @@ pub fn clear_active_core(
     caller: &str,
 ) -> Result<ClearActiveResult, ClearActiveError> {
     let mut documents = lock_documents(state)?;
-    if !documents.contains_window(&caller.to_owned()) {
-        return Err(ClearActiveError::recovery_error(
-            "caller window is not registered",
-        ));
-    }
-
-    // Removes the active session and its canonical-path ownership (no-op for
-    // an already-Untitled window). Pending ops of other windows are never
-    // touched; this window's own ops are left for their own epoch validation
-    // to supersede.
-    documents.detach_session(&caller.to_owned());
     documents
-        .window_mut(&caller.to_owned())
-        .expect("caller exists (checked above)")
-        .epoch += 1;
+        .clear_active_identity(&caller.to_owned())
+        .map_err(|err| match err {
+            crate::documents::DocumentsError::WindowNotFound { .. } => {
+                ClearActiveError::recovery_error("caller window is not registered")
+            }
+            _ => ClearActiveError::recovery_error(format!("{err:?}")),
+        })?;
 
     Ok(ClearActiveResult::Cleared)
 }
