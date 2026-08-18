@@ -5,7 +5,7 @@
  * R7_SOURCE_MODE_FIND_REPLACE.md §6, §16.
  */
 
-import { act } from 'react'
+import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { platform } from '../src/platform'
@@ -94,7 +94,13 @@ vi.mock('../src/platform', () => ({
       materializeUntitled: vi.fn(),
     },
     windows: {
-      newWindow: vi.fn().mockResolvedValue(undefined),
+      identity: vi.fn().mockResolvedValue({ label: 'main' }),
+      reportWindowReady: vi.fn().mockResolvedValue(undefined),
+      reportBootstrapFailure: vi.fn().mockResolvedValue(undefined),
+      ensureMain: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
+      goToWorkspace: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
+      routeNewDocument: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
+      onNewDocumentRequested: vi.fn().mockResolvedValue(() => {}),
       onCloseRequested: vi.fn().mockResolvedValue(() => {}),
       closeCurrentWindow: vi.fn().mockResolvedValue(undefined),
     },
@@ -102,7 +108,6 @@ vi.mock('../src/platform', () => ({
       listCandidates: vi.fn().mockResolvedValue([]),
     },
     folders: {
-      openFolder: vi.fn(),
       listFolderChildren: vi.fn(),
       snapshot: vi.fn(),
       prepareOpenFolderEntry: vi.fn(),
@@ -114,14 +119,15 @@ vi.mock('@/components/EditorPane', () => ({
   EditorPane: ({
     ref,
     onDocumentPort,
-    onModeChange,
   }: {
     ref?: { current: unknown }
     onDocumentPort?: (port: DocumentPort) => void
     onModeChange?: (mode: 'wysiwyg' | 'source') => void
   }) => {
-    const mockPort = new MockPort()
-    onDocumentPort?.(mockPort)
+    useEffect(() => {
+      const mockPort = new MockPort()
+      onDocumentPort?.(mockPort)
+    }, [onDocumentPort])
 
     if (ref) {
       ref.current = {

@@ -41,6 +41,7 @@
 // Do not add a generic filesystem bridge, a command dispatcher, or
 // coordinator services here.
 
+pub mod bootstrap;
 mod commands;
 pub mod documents;
 mod error;
@@ -61,13 +62,14 @@ use tauri::Manager;
 
 use commands::{
     abort_open, abort_save_as, checkpoint_recovery, choose_workspace_folder, clear_active,
-    clear_recovery, commit_open, commit_save_as, folder_snapshot, get_preferences,
-    get_workspace_runtime, identity, list_folder_children, list_recovery_candidates,
-    materialize_untitled, new_window, open_document, open_folder, prepare_open_folder_entry,
-    read_recovery, save_as_document, save_document, update_preferences,
+    clear_recovery, commit_open, commit_save_as, ensure_main, folder_snapshot, get_preferences,
+    get_workspace_runtime, go_to_workspace, identity, list_folder_children,
+    list_recovery_candidates, materialize_untitled, open_document, prepare_open_folder_entry,
+    read_recovery, report_bootstrap_failure, report_window_ready, route_new_document,
+    save_as_document, save_document, update_preferences,
 };
 #[cfg(feature = "e2e")]
-use commands::{open_file_for_e2e, open_folder_for_e2e, poison_documents};
+use commands::{create_editor_window_for_e2e, destroy_window_for_e2e, get_window_epoch_for_e2e, open_file_for_e2e, open_folder_for_e2e, poison_documents};
 use state::AppState;
 
 /// Typed result of the R0 `smoke` command. Side-effect free.
@@ -107,7 +109,21 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 let label = window.label().to_owned();
-                cleanup_destroyed_window(&window.app_handle().state::<AppState>(), &label);
+                let state = window.app_handle().state::<AppState>();
+                if label == "main" {
+                    let failed_waiters = state.main_coordinator().on_main_destroyed();
+                    for tx in failed_waiters {
+                        let _ = tx.try_send(crate::bootstrap::BootstrapSignal::WindowDestroyed(
+                            crate::error::CommandError::window_create(
+                                "main window was destroyed before becoming ready",
+                            ),
+                        ));
+                    }
+                    cleanup_destroyed_window(&state, "main");
+                    state.main_coordinator().finish_main_destruction();
+                } else {
+                    cleanup_destroyed_window(&state, &label);
+                }
             }
         })
         .setup(|app| {
@@ -121,17 +137,27 @@ pub fn run() {
                 preferences_v1.workspace_folder.as_deref(),
             ).expect("resolve effective workspace runtime");
 
+            let folder_context = workspace_runtime.create_folder_context();
             let app_state = AppState::with_runtime_and_preferences(workspace_runtime, preferences_state);
+            let initial_ready_rx = app_state
+                .main_coordinator()
+                .take_initial_ready_rx()
+                .expect("initial ready rx on startup");
             app.manage(app_state);
 
             // The static `main` window is the first registered document
             // window (DOCUMENT_LIFECYCLE.md §6): every identity command
             // derives and validates the caller against `Documents`.
+            // R8A2 attaches the initial Workspace FolderContext from effective_root.
             app.state::<AppState>()
                 .lock_documents()
                 .expect("fresh Documents lock")
-                .register_window("main".to_owned())
+                .register_window_with_folder("main".to_owned(), Some(folder_context))
                 .expect("register the main window once");
+
+            // Spawns the initial cold launch bootstrap driver for `main`.
+            // Owns initial success `show/focus` and initial failure `destroy`.
+            crate::bootstrap::spawn_initial_main_bootstrap(app.handle().clone(), initial_ready_rx);
             Ok(())
         })
         .invoke_handler(invoke_handler());
@@ -140,7 +166,11 @@ pub fn run() {
     fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         tauri::generate_handler![
             smoke,
-            new_window,
+            ensure_main,
+            go_to_workspace,
+            route_new_document,
+            report_window_ready,
+            report_bootstrap_failure,
             identity,
             save_document,
             materialize_untitled,
@@ -155,7 +185,6 @@ pub fn run() {
             save_as_document,
             commit_save_as,
             abort_save_as,
-            open_folder,
             list_folder_children,
             folder_snapshot,
             prepare_open_folder_entry,
@@ -165,7 +194,10 @@ pub fn run() {
             choose_workspace_folder,
             poison_documents,
             open_file_for_e2e,
-            open_folder_for_e2e
+            open_folder_for_e2e,
+            create_editor_window_for_e2e,
+            destroy_window_for_e2e,
+            get_window_epoch_for_e2e
         ]
     }
 
@@ -173,7 +205,11 @@ pub fn run() {
     fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         tauri::generate_handler![
             smoke,
-            new_window,
+            ensure_main,
+            go_to_workspace,
+            route_new_document,
+            report_window_ready,
+            report_bootstrap_failure,
             identity,
             save_document,
             materialize_untitled,
@@ -188,7 +224,6 @@ pub fn run() {
             save_as_document,
             commit_save_as,
             abort_save_as,
-            open_folder,
             list_folder_children,
             folder_snapshot,
             prepare_open_folder_entry,
@@ -217,7 +252,7 @@ pub fn run() {
 /// untouched. Unknown labels are a no-op. Lock poisoning is surfaced, never
 /// swallowed: the cleanup cannot run, so the leftover ghost `WindowState` is
 /// reported and left for the fail-closed caller to observe.
-fn cleanup_destroyed_window(state: &AppState, label: &str) {
+pub(crate) fn cleanup_destroyed_window(state: &AppState, label: &str) {
     match state.lock_documents() {
         Ok(mut documents) => {
             documents.remove_window(&label.to_owned());

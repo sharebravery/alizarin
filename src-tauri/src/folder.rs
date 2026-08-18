@@ -745,7 +745,7 @@ fn relative_id_if_inside(root: &Path, canonical_path: &Path) -> Option<String> {
 
 /// The renderer-facing folder name: the canonical root's file name, with the
 /// full path as a fallback for filesystem roots.
-fn display_name(root: &Path) -> String {
+pub(crate) fn display_name(root: &Path) -> String {
     root.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| root.to_string_lossy().into_owned())

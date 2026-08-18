@@ -115,6 +115,16 @@ impl WorkspaceRuntime {
             fallback_notice: None,
         }
     }
+
+    /// Construct a default Workspace `FolderContext` for this `WorkspaceRuntime`.
+    pub fn create_folder_context(&self) -> crate::documents::FolderContext {
+        let canonical_root = self.effective_root.clone();
+        let display_name = crate::folder::display_name(&canonical_root);
+        crate::documents::FolderContext {
+            canonical_root,
+            display_name,
+        }
+    }
 }
 
 /// Resolve the default workspace root directory (`~/Documents/Alizarin`).
@@ -300,5 +310,20 @@ mod tests {
             let _ = std::fs::remove_dir_all(&temp_base);
             let _ = std::fs::remove_dir_all(&custom_dir);
         });
+    }
+
+    #[test]
+    fn create_folder_context_derives_correct_root_and_display_name() {
+        let temp_dir = std::env::temp_dir().join(format!("alizarin-test-fc-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+        let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+        let folder_context = runtime.create_folder_context();
+
+        assert_eq!(folder_context.canonical_root, canonical);
+        assert_eq!(folder_context.display_name, crate::folder::display_name(&canonical));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

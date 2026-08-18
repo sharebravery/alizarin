@@ -58,10 +58,27 @@ impl Documents {
     /// Register an editor window (main window at setup, `editor-*` on
     /// creation). A fresh window starts at epoch 0 with no active session.
     pub fn register_window(&mut self, label: WindowLabel) -> Result<(), DocumentsError> {
+        self.register_window_with_folder(label, None)
+    }
+
+    /// Register an editor window with an optional initial `FolderContext`.
+    /// Used by `main` bootstrap/recreation to attach the effective Workspace root.
+    pub fn register_window_with_folder(
+        &mut self,
+        label: WindowLabel,
+        folder: Option<FolderContext>,
+    ) -> Result<(), DocumentsError> {
         if self.windows.contains_key(&label) {
             return Err(DocumentsError::WindowAlreadyExists { window: label });
         }
-        self.windows.insert(label, WindowState::new());
+        self.windows.insert(
+            label,
+            WindowState {
+                epoch: 0,
+                active: None,
+                folder,
+            },
+        );
         Ok(())
     }
 
@@ -828,5 +845,27 @@ mod tests {
         assert_eq!(kind, DocumentOpKind::Open);
         assert_eq!(phase, DocumentOpPhase::Reserved);
         assert!(candidate.is_none());
+    }
+
+    #[test]
+    fn register_window_with_folder_initializes_folder_context() {
+        let mut docs = Documents::new();
+        let folder = FolderContext {
+            canonical_root: PathBuf::from("/test/workspace"),
+            display_name: "workspace".to_string(),
+        };
+        docs.register_window_with_folder("main".to_string(), Some(folder.clone()))
+            .expect("register main with folder");
+
+        let state = docs.window(&"main".to_string()).expect("main exists");
+        assert_eq!(state.epoch, 0);
+        assert_eq!(state.active, None);
+        assert_eq!(state.folder, Some(folder));
+
+        // Duplicate registration fails
+        let err = docs
+            .register_window_with_folder("main".to_string(), None)
+            .unwrap_err();
+        assert!(matches!(err, DocumentsError::WindowAlreadyExists { .. }));
     }
 }

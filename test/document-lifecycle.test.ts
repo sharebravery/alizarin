@@ -45,7 +45,6 @@ vi.mock('@/platform', () => ({
       read: vi.fn(),
     },
     folders: {
-      openFolder: vi.fn(),
       listFolderChildren: vi.fn(),
       snapshot: vi.fn(),
       prepareOpenFolderEntry: vi.fn(),

@@ -10,7 +10,7 @@
 // - the existing RecoveryErrorBanner Close Window action is present.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act } from 'react'
+import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { platform } from '@/platform'
 
@@ -65,7 +65,13 @@ Object.defineProperty(window, 'matchMedia', {
 vi.mock('@/platform', () => ({
   platform: {
     windows: {
-      newWindow: vi.fn(),
+      identity: vi.fn().mockResolvedValue({ label: 'main' }),
+      reportWindowReady: vi.fn().mockResolvedValue(undefined),
+      reportBootstrapFailure: vi.fn().mockResolvedValue(undefined),
+      ensureMain: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
+      goToWorkspace: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
+      routeNewDocument: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
+      onNewDocumentRequested: vi.fn().mockResolvedValue(() => {}),
       onCloseRequested: vi.fn(),
       destroyCurrent: vi.fn(),
       focusByLabel: vi.fn(),
@@ -82,7 +88,6 @@ vi.mock('@/platform', () => ({
       materializeUntitled: vi.fn(),
     },
     folders: {
-      openFolder: vi.fn(),
       listFolderChildren: vi.fn(),
       snapshot: vi.fn(),
       prepareOpenFolderEntry: vi.fn(),
@@ -98,7 +103,9 @@ vi.mock('@/platform', () => ({
 
 vi.mock('@/components/EditorPane', () => ({
   EditorPane: ({ onDocumentPort }: { onDocumentPort: (port: unknown) => void }) => {
-    onDocumentPort(fakePortHarness.port)
+    useEffect(() => {
+      onDocumentPort(fakePortHarness.port)
+    }, [onDocumentPort])
     return null
   },
 }))

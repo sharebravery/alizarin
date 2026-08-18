@@ -14,7 +14,7 @@ use serde::Serialize;
 /// `#[serde(tag = "kind")]` serializes this as a discriminated object on the JS
 /// side, e.g. `{ "kind": "window-create", "message": "..." }`, so the renderer
 /// can pattern-match on `kind` without a generic error framework.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum CommandError {
     /// A dynamically-created editor window could not be built.

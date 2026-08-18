@@ -34,16 +34,6 @@ export type FolderChild = {
   kind: FolderChildKind
 }
 
-/** Typed outcome of `openFolder()`. */
-export type OpenFolderResult =
-  | { kind: 'opened'; displayName: string; children: FolderChild[] }
-  | { kind: 'canceled' }
-
-/** Stable semantic folder errors (R6_FOLDER_SIDEBAR.md §10). */
-export type OpenFolderError =
-  | { kind: 'read-failed'; message: string }
-  | { kind: 'recovery-error'; message: string }
-
 /** Typed outcome of `listFolderChildren()`. */
 export type ListFolderChildrenResult = {
   kind: 'children'
@@ -89,15 +79,6 @@ export type PrepareFolderEntryError =
   | { kind: 'superseded'; opId: string }
   | { kind: 'already-open'; window: string; displayPath: string }
   | { kind: 'recovery-error'; message: string }
-
-/**
- * Open a folder through the native picker and set (or replace) the calling
- * window's folder context. Takes no arguments: the path is resolved on the
- * privileged side, so a canceled picker changes nothing.
- */
-export function openFolder(): Promise<OpenFolderResult> {
-  return invoke<OpenFolderResult>('open_folder')
-}
 
 /**
  * Lazily list the immediate children of a folder. Omit `parentEntryId` (or

@@ -244,21 +244,28 @@ describe('OutlineSidebar', () => {
 describe('Sidebar shell with Outline', () => {
   beforeEach(() => {
     mockedInvoke.mockReset()
-    mockedInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'open_folder') {
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
         return Promise.resolve({
-          kind: 'opened',
+          kind: 'ready',
           displayName: 'docs',
+          activeEntryId: null,
+        })
+      }
+      if (cmd === 'list_folder_children') {
+        const parent = (args as { parentEntryId?: string } | undefined)?.parentEntryId
+        if (parent === 'sub') {
+          return Promise.resolve({
+            kind: 'children',
+            children: [{ id: 'sub/nested.md', name: 'nested.md', kind: 'file' }],
+          })
+        }
+        return Promise.resolve({
+          kind: 'children',
           children: [
             { id: 'sub', name: 'sub', kind: 'folder' },
             { id: 'a.md', name: 'a.md', kind: 'file' },
           ],
-        })
-      }
-      if (cmd === 'list_folder_children') {
-        return Promise.resolve({
-          kind: 'children',
-          children: [{ id: 'sub/nested.md', name: 'nested.md', kind: 'file' }],
         })
       }
       return Promise.resolve({ kind: 'none' })
@@ -277,7 +284,6 @@ describe('Sidebar shell with Outline', () => {
 
   it('Files ↔ Outline switching keeps Files folder/tree/lazy cache intact', async () => {
     const outlinePort = new StubOutlinePort([item(1, 'Heading One', 0)])
-    let folderSeam: FolderOpenSeam | null = null
     act(() => {
       root.render(
         <SidebarProvider>
@@ -285,23 +291,17 @@ describe('Sidebar shell with Outline', () => {
             sessionId={null}
             onOpenFolderEntry={() => Promise.resolve({ kind: 'canceled' })}
             onRecoveryError={vi.fn()}
-            onRegisterFolderOpen={(seam) => {
-              folderSeam = seam
-            }}
             outlinePort={outlinePort}
           />
         </SidebarProvider>,
       )
     })
-
-    // Open a folder and expand a nested folder in Files.
-    act(() => {
-      folderSeam?.openFolder()
-    })
     await flush()
+
+    // Expand a nested folder in Files.
     act(() => {
       document
-        .querySelector('[data-testid="folder-row"][data-entry-id="sub"]')
+        .querySelector<HTMLElement>('[data-testid="folder-row"][data-entry-id="sub"]')
         ?.click()
     })
     await flush()

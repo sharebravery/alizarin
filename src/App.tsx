@@ -11,7 +11,6 @@ import { RecoveryNoticeBanner } from '@/components/RecoveryNoticeBanner'
 import { RecoveryCandidatesDialog } from '@/components/RecoveryCandidatesDialog'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import type { FolderOpenSeam } from '@/components/FilesSidebar'
 import { platform, type RecoveryCandidate } from '@/platform'
 import type {
   DocumentLifecycleState,
@@ -28,32 +27,24 @@ import { DocumentLifecycleController } from '@/lifecycle/document-lifecycle-cont
  *
  * R2 mounts the real WYSIWYG editor (Milkdown/ProseMirror behind
  * `DocumentPort`) in the editor pane, replacing the R1 placeholder. The shell
- * stays minimal: titlebar (sidebar toggle + New Window), the Files/Outline
- * sidebar, and the editor surface. Each window owns one
- * `DocumentLifecycleController`; R4E1 wires dirty/revision observation to the
- * editor port. R4E4C mounts the compact conflict / read-write error dialog through the
- * presentation seam and renders the persistent recovery-error banner from lifecycle
- * state. All dialogs stay pure presentation surfaces - the controller decides
- * what each choice does while it owns the identity lane.
+ * stays minimal: titlebar (sidebar toggle), the Files/Outline sidebar, and the
+ * editor surface. Each window owns one `DocumentLifecycleController`; R4E1
+ * wires dirty/revision observation to the editor port. R4E4C mounts the compact
+ * conflict / read-write error dialog through the presentation seam and renders
+ * the persistent recovery-error banner from lifecycle state. All dialogs stay
+ * pure presentation surfaces - the controller decides what each choice does
+ * while it owns the identity lane.
  * R4E4D wires the native close request (always prevented by the typed
  * `platform.windows` wrapper) and the recovery banner's Close Window action
  * to the same `DocumentLifecycleController.closeWindow()`, and feeds the
  * lifecycle state into the titlebar - there is no second lifecycle state.
- * R4F exposes the document commands (New Document / Open File… / Save /
- * Save As… / New Window) through the titlebar overflow menu and keyboard
- * shortcuts; every command routes into the existing controller or platform
- * boundary. The titlebar conflict/error indicator reopens the SAME
- * `LifecycleErrorDialog` the controller already presents - no second error
- * system. R4F review fixes: public Save/Save As recoverable failures now
- * surface the existing dialog immediately from the command wiring (Save As…
- * in the dialog loops through the public Save As flow on repeated failures),
- * and document shortcuts are disabled while a blocking lifecycle dialog is
- * open so they never queue behind the active identity operation.
- * R6.5A moves Open Folder… into the titlebar document menu. App holds one
- * narrow typed seam (`FolderOpenSeam`) registered by FilesSidebar: the menu
- * command invokes it, so the command keeps running the exact existing
- * `platform.folders.openFolder()` / FilesSidebar adoption path. No folder
- * data, DOM/window custom events or Zustand folder state are involved.
+ * R4F/R8 exposes the document commands (New Document / Open File… / Save /
+ * Save As…) through the titlebar overflow menu and keyboard shortcuts; every
+ * command routes into the existing controller or platform boundary. The
+ * titlebar conflict/error indicator reopens the SAME `LifecycleErrorDialog` the
+ * controller already presents - no second error system.
+ * R8A2: Single `main` bootstrap coordinator with immutable Workspace Home.
+ * Secondary windows route New Document to `main` and provide Go to Workspace.
  */
 
 /**
@@ -87,16 +78,98 @@ function App() {
     controllerRef.current = new DocumentLifecycleController()
     controllerRef.current.bindDocumentPort(editorHostRef.current)
   }
-  // R6.5A: narrow typed seam to the existing FilesSidebar open-folder flow.
-  // The titlebar document menu only triggers the seam; the native picker and
-  // folder result stay inside FilesSidebar's adoption path.
-  const folderOpenSeamRef = useRef<FolderOpenSeam | null>(null)
-  const registerFolderOpenSeam = useCallback((seam: FolderOpenSeam | null) => {
-    folderOpenSeamRef.current = seam
+  const [windowLabel, setWindowLabel] = useState<string | null>(null)
+  const [editorReady, setEditorReady] = useState(false)
+  const [newDocumentListenerReady, setNewDocumentListenerReady] = useState(false)
+  const isMain = windowLabel === 'main'
+  const isReady =
+    windowLabel !== null &&
+    editorReady &&
+    (!isMain || newDocumentListenerReady)
+  const isReadyRef = useRef(isReady)
+  isReadyRef.current = isReady
+
+  // 1. Resolve identity
+  useEffect(() => {
+    let cancelled = false
+    if (typeof platform.windows?.identity === 'function') {
+      void platform.windows
+        .identity()
+        .then((id) => {
+          if (cancelled) return
+          if (id?.label) {
+            setWindowLabel(id.label)
+          } else {
+            void platform.windows.reportBootstrapFailure?.('invalid window identity')
+          }
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return
+          // Identity failure remains null / not-ready (fail-closed).
+          // NEVER default to 'main' and NEVER report ready.
+          // Report bootstrap failure so Rust can fail coordinator waiters and destroy unready window.
+          const msg = err instanceof Error ? err.message : String(err)
+          void platform.windows.reportBootstrapFailure?.(msg)
+        })
+    }
+    return () => {
+      cancelled = true
+    }
   }, [])
-  const handleOpenFolder = useCallback(() => {
-    folderOpenSeamRef.current?.openFolder()
-  }, [])
+
+  // 2. Install main-scoped New Document listener before reporting ready
+  useEffect(() => {
+    if (windowLabel !== 'main' || typeof platform.windows?.onNewDocumentRequested !== 'function') {
+      return
+    }
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    void platform.windows
+      .onNewDocumentRequested(() => {
+        void controllerRef.current?.newDocument()
+      })
+      .then((cleanup) => {
+        if (cancelled) {
+          cleanup()
+        } else {
+          unlisten = cleanup
+          setNewDocumentListenerReady(true)
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        const msg = err instanceof Error ? err.message : String(err)
+        void platform.windows.reportBootstrapFailure?.(
+          `failed to register new document listener: ${msg}`,
+        )
+      })
+    return () => {
+      cancelled = true
+      setNewDocumentListenerReady(false)
+      unlisten?.()
+    }
+  }, [windowLabel])
+
+  // 3. Report ready when all required readiness criteria are met
+  useEffect(() => {
+    if (isReady) {
+      let cancelled = false
+      if (typeof platform.windows?.reportWindowReady === 'function') {
+        void platform.windows
+          .reportWindowReady()
+          .catch((err: unknown) => {
+            if (cancelled) return
+            const msg = err instanceof Error ? err.message : String(err)
+            void platform.windows.reportBootstrapFailure?.(
+              `reportWindowReady failed: ${msg}`,
+            )
+          })
+      }
+      return () => {
+        cancelled = true
+      }
+    }
+  }, [isReady])
   // R6C: the editor-owned OutlinePort is shell presentation state only - it is
   // delivered once per editor mount (destroyed with the editor) and passed
   // straight down to the Outline tab. Zustand keeps owning shared shell UI
@@ -235,7 +308,16 @@ function App() {
   }, [])
 
   const handleNewDocument = useCallback(() => {
-    void controllerRef.current?.newDocument()
+    if (!isReady) return
+    if (isMain) {
+      void controllerRef.current?.newDocument()
+    } else {
+      void platform.windows.routeNewDocument()
+    }
+  }, [isMain, isReady])
+
+  const handleGoToWorkspace = useCallback(() => {
+    void platform.windows.goToWorkspace()
   }, [])
 
   const handleOpenRecoveryDialog = useCallback(() => {
@@ -334,12 +416,6 @@ function App() {
     runSaveAsWithRecoverableErrors(controller)
   }, [runSaveAsWithRecoverableErrors])
 
-  const handleNewWindow = useCallback(() => {
-    void platform.windows.newWindow().catch((error) => {
-      console.error('[alizarin] failed to create a new window', error)
-    })
-  }, [])
-
   const handleOpenError = useCallback(() => {
     const controller = controllerRef.current
     if (controller === null) {
@@ -367,8 +443,8 @@ function App() {
     function handleKeyDown(event: KeyboardEvent) {
       // A blocking lifecycle dialog owns the interaction: document
       // shortcuts are ignored, never queued behind the active identity
-      // operation.
-      if (blockingDialogOpenRef.current) {
+      // operation. Also ignore until window identity is ready.
+      if (!isReadyRef.current || blockingDialogOpenRef.current) {
         return
       }
       const isMac = document.documentElement.dataset.platform === 'darwin'
@@ -383,10 +459,7 @@ function App() {
 
       if (event.shiftKey) {
         if (primaryModifier && !event.altKey) {
-          if (key === 'n') {
-            event.preventDefault()
-            handleNewWindow()
-          } else if (key === 's') {
+          if (key === 's') {
             event.preventDefault()
             handleSaveAs()
           }
@@ -440,12 +513,12 @@ function App() {
     handleOpenFile,
     handleSave,
     handleSaveAs,
-    handleNewWindow,
     handleToggleSourceMode,
   ])
 
   const bindDocumentPort = useCallback((port: DocumentPort) => {
     editorHostRef.current?.setActiveDelegate(port)
+    setEditorReady(true)
   }, [])
 
   const bindOutlinePort = useCallback((port: OutlinePort) => {
@@ -470,22 +543,21 @@ function App() {
           sessionId={lifecycleState?.sessionId ?? null}
           onOpenFolderEntry={handleOpenFolderEntry}
           onRecoveryError={handleReportRecoveryError}
-          onRegisterFolderOpen={registerFolderOpenSeam}
           outlinePort={outlinePort}
         />
         <div className="flex min-w-0 flex-1 flex-col">
           <Titlebar
             state={lifecycleState}
             mode={mode}
+            isMain={isMain}
             onNewDocument={handleNewDocument}
             onOpenFile={handleOpenFile}
-            onOpenFolder={handleOpenFolder}
             onSave={handleSave}
             onSaveAs={handleSaveAs}
             hasRecoveryCandidates={recoveryCandidates.length > 0}
             onRecoverChanges={handleOpenRecoveryDialog}
             onToggleSourceMode={handleToggleSourceMode}
-            onNewWindow={handleNewWindow}
+            onGoToWorkspace={handleGoToWorkspace}
             onOpenError={handleOpenError}
           />
           {/* min-h-0 keeps the editor pane height-constrained inside the

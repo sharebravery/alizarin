@@ -11,7 +11,7 @@
 //   existing dialog semantics.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, StrictMode } from 'react'
+import { act, StrictMode, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { platform } from '@/platform'
 
@@ -63,7 +63,13 @@ Object.defineProperty(window, 'matchMedia', {
 vi.mock('@/platform', () => ({
   platform: {
     windows: {
-      newWindow: vi.fn(),
+      identity: vi.fn(),
+      ensureMain: vi.fn(),
+      goToWorkspace: vi.fn(),
+      routeNewDocument: vi.fn(),
+      reportWindowReady: vi.fn(),
+      reportBootstrapFailure: vi.fn(),
+      onNewDocumentRequested: vi.fn(),
       onCloseRequested: vi.fn(),
       destroyCurrent: vi.fn(),
       focusByLabel: vi.fn(),
@@ -86,31 +92,60 @@ vi.mock('@/platform', () => ({
       read: vi.fn(),
     },
     folders: {
-      openFolder: vi.fn(),
       listFolderChildren: vi.fn(),
       snapshot: vi.fn(),
       prepareOpenFolderEntry: vi.fn(),
+    },
+    preferences: {
+      getPreferences: vi.fn().mockResolvedValue({
+        theme: 'pure',
+        editorTextSize: 'medium',
+        sidebarView: 'files',
+        sidebarSeed: 1,
+        sidebarPreferredWidth: 260,
+      }),
+      updatePreferences: vi.fn().mockResolvedValue({
+        theme: 'pure',
+        editorTextSize: 'medium',
+        sidebarView: 'files',
+        sidebarSeed: 1,
+        sidebarPreferredWidth: 260,
+      }),
+      getWorkspaceRuntime: vi.fn().mockResolvedValue({
+        configuredWorkspace: '/workspace',
+        effectiveRoot: '/workspace',
+        fallbackNotice: null,
+      }),
+      chooseWorkspaceFolder: vi.fn().mockResolvedValue({ kind: 'canceled' }),
+      onPreferencesChanged: vi.fn().mockResolvedValue(() => {}),
     },
   },
 }))
 
 vi.mock('@/components/EditorPane', () => ({
   EditorPane: ({ onDocumentPort }: { onDocumentPort: (port: unknown) => void }) => {
-    onDocumentPort(fakePortHarness.port)
+    useEffect(() => {
+      onDocumentPort(fakePortHarness.port)
+    }, [onDocumentPort])
     return null
   },
 }))
 
 import App from '../src/App'
 
-const mockedNewWindow = vi.mocked(platform.windows.newWindow)
+const mockedIdentity = vi.mocked(platform.windows.identity)
+const mockedEnsureMain = vi.mocked(platform.windows.ensureMain)
+const mockedGoToWorkspace = vi.mocked(platform.windows.goToWorkspace)
+const mockedRouteNewDocument = vi.mocked(platform.windows.routeNewDocument)
+const mockedReportWindowReady = vi.mocked(platform.windows.reportWindowReady)
+const mockedReportBootstrapFailure = vi.mocked(platform.windows.reportBootstrapFailure)
+const mockedOnNewDocumentRequested = vi.mocked(platform.windows.onNewDocumentRequested)
 const mockedSaveDocument = vi.mocked(platform.documents.saveDocument)
 const mockedSaveAsDocument = vi.mocked(platform.documents.saveAsDocument)
 const mockedOpenDocument = vi.mocked(platform.documents.openDocument)
 const mockedCommitOpen = vi.mocked(platform.documents.commitOpen)
 const mockedClearActive = vi.mocked(platform.documents.clearActive)
 const mockedOnCloseRequested = vi.mocked(platform.windows.onCloseRequested)
-const mockedOpenFolder = vi.mocked(platform.folders.openFolder)
 const mockedFolderSnapshot = vi.mocked(platform.folders.snapshot)
 const mockedListFolderChildren = vi.mocked(platform.folders.listFolderChildren)
 const mockedMaterializeUntitled = vi.mocked(
@@ -142,9 +177,10 @@ async function pressShortcut(key: string, options: KeyboardEventInit = {}) {
   })
 }
 
-function renderApp() {
-  act(() => {
+async function renderApp() {
+  await act(async () => {
     root.render(<App />)
+    await flushTicks()
   })
 }
 
@@ -170,8 +206,20 @@ beforeEach(() => {
   document.body.appendChild(container)
   root = createRoot(container)
 
-  mockedNewWindow.mockReset()
-  mockedNewWindow.mockResolvedValue({ label: 'editor-1' })
+  mockedIdentity.mockReset()
+  mockedIdentity.mockResolvedValue({ label: 'main' })
+  mockedEnsureMain.mockReset()
+  mockedEnsureMain.mockResolvedValue({ label: 'main', recreated: false })
+  mockedGoToWorkspace.mockReset()
+  mockedGoToWorkspace.mockResolvedValue({ label: 'main', recreated: false })
+  mockedRouteNewDocument.mockReset()
+  mockedRouteNewDocument.mockResolvedValue({ label: 'main', recreated: false })
+  mockedReportWindowReady.mockReset()
+  mockedReportWindowReady.mockResolvedValue(undefined)
+  mockedReportBootstrapFailure.mockReset()
+  mockedReportBootstrapFailure.mockResolvedValue(undefined)
+  mockedOnNewDocumentRequested.mockReset()
+  mockedOnNewDocumentRequested.mockResolvedValue(vi.fn())
   mockedSaveDocument.mockReset()
   mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
   mockedSaveAsDocument.mockReset()
@@ -183,8 +231,6 @@ beforeEach(() => {
   mockedClearActive.mockResolvedValue({ kind: 'cleared' })
   mockedOnCloseRequested.mockReset()
   mockedOnCloseRequested.mockResolvedValue(vi.fn())
-  mockedOpenFolder.mockReset()
-  mockedOpenFolder.mockResolvedValue({ kind: 'canceled' })
   mockedFolderSnapshot.mockReset()
   mockedFolderSnapshot.mockResolvedValue({ kind: 'none' })
   mockedListFolderChildren.mockReset()
@@ -209,17 +255,108 @@ afterEach(() => {
   container.remove()
 })
 
-describe('R4F document command keyboard shortcuts', () => {
-  it('Cmd/Ctrl+N routes New through the identity lane', async () => {
-    renderApp()
+describe('R4F/R8 document command keyboard shortcuts and routing', () => {
+  it('Cmd/Ctrl+N in main window routes New through the local identity lane', async () => {
+    mockedIdentity.mockResolvedValue({ label: 'main', bootstrapTicket: 1 })
+    await renderApp()
+    await act(async () => {
+      await flushTicks()
+    })
 
     await pressShortcut('n', { metaKey: true })
 
     expect(mockedClearActive).toHaveBeenCalledTimes(1)
+    expect(mockedRouteNewDocument).not.toHaveBeenCalled()
+    expect(mockedReportWindowReady).toHaveBeenCalledWith()
+  })
+
+  it('Cmd/Ctrl+N in secondary window routes New Document to main', async () => {
+    mockedIdentity.mockResolvedValue({ label: 'editor-1' })
+    await renderApp()
+    await act(async () => {
+      await flushTicks()
+    })
+
+    await pressShortcut('n', { metaKey: true })
+
+    expect(mockedRouteNewDocument).toHaveBeenCalledTimes(1)
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(mockedReportWindowReady).toHaveBeenCalledWith()
+  })
+
+  it('Cmd/Ctrl+N with unresolved identity does not execute local new or route', async () => {
+    mockedIdentity.mockReturnValue(new Promise(() => {}))
+    await renderApp()
+
+    await pressShortcut('n', { metaKey: true })
+
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(mockedRouteNewDocument).not.toHaveBeenCalled()
+  })
+
+  it('Cmd/Ctrl+N with rejected identity stays fail-closed, does not route New, and reports bootstrap failure', async () => {
+    mockedIdentity.mockRejectedValue(new Error('identity IPC failed'))
+    await renderApp()
+
+    await pressShortcut('n', { metaKey: true })
+
+    expect(mockedClearActive).not.toHaveBeenCalled()
+    expect(mockedRouteNewDocument).not.toHaveBeenCalled()
+    expect(mockedReportWindowReady).not.toHaveBeenCalled()
+    expect(mockedReportBootstrapFailure).toHaveBeenCalledWith('identity IPC failed')
+  })
+
+  it('failure to register new document listener reports bootstrap failure', async () => {
+    mockedIdentity.mockResolvedValue({ label: 'main', bootstrapTicket: 2 })
+    mockedOnNewDocumentRequested.mockRejectedValue(new Error('IPC listener failed'))
+    await renderApp()
+    await act(async () => {
+      await flushTicks()
+    })
+
+    expect(mockedReportBootstrapFailure).toHaveBeenCalledWith(
+      'failed to register new document listener: IPC listener failed',
+    )
+    expect(mockedReportWindowReady).not.toHaveBeenCalled()
+  })
+
+  it('failure of reportWindowReady reports bootstrap failure', async () => {
+    mockedIdentity.mockResolvedValue({ label: 'main', bootstrapTicket: 3 })
+    mockedReportWindowReady.mockRejectedValue(new Error('window show IPC error'))
+    await renderApp()
+    await act(async () => {
+      await flushTicks()
+    })
+
+    expect(mockedReportBootstrapFailure).toHaveBeenCalledWith(
+      'reportWindowReady failed: window show IPC error',
+    )
+  })
+
+  it('canceled identity promise after unmount does not report bootstrap failure', async () => {
+    let rejectIdentity: (err: unknown) => void = () => {}
+    mockedIdentity.mockReturnValue(
+      new Promise((_, reject) => {
+        rejectIdentity = reject
+      }),
+    )
+    await renderApp()
+    act(() => {
+      root.unmount()
+    })
+    // Reject identity after unmount
+    act(() => {
+      rejectIdentity(new Error('late rejection'))
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+
+    expect(mockedReportBootstrapFailure).not.toHaveBeenCalled()
   })
 
   it('Cmd/Ctrl+O routes Open through the native dialog boundary', async () => {
-    renderApp()
+    await renderApp()
 
     await pressShortcut('o', { metaKey: true })
 
@@ -227,7 +364,7 @@ describe('R4F document command keyboard shortcuts', () => {
   })
 
   it('Cmd/Ctrl+S saves the active document with its session and markdown', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -239,7 +376,7 @@ describe('R4F document command keyboard shortcuts', () => {
   })
 
   it('Cmd/Ctrl+S on an Untitled document routes through the Save As flow', async () => {
-    renderApp()
+    await renderApp()
 
     await pressShortcut('s', { metaKey: true })
 
@@ -248,65 +385,27 @@ describe('R4F document command keyboard shortcuts', () => {
   })
 
   it('Cmd/Ctrl+Shift+S routes Save As', async () => {
-    renderApp()
+    await renderApp()
 
     await pressShortcut('S', { metaKey: true, shiftKey: true })
 
     expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
   })
 
-  it('Cmd/Ctrl+Shift+N creates a new window through the platform boundary', async () => {
-    renderApp()
+  it('Cmd/Ctrl+Shift+N is unbound and does not create a window or route', async () => {
+    await renderApp()
 
     await pressShortcut('N', { metaKey: true, shiftKey: true })
 
-    expect(mockedNewWindow).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('R6.5A document menu Open Folder command', () => {
-  it('runs the existing open-folder path and adopts the folder in Files', async () => {
-    mockedOpenFolder.mockResolvedValue({
-      kind: 'opened',
-      displayName: 'docs',
-      children: [{ id: 'a.md', name: 'a.md', kind: 'file' }],
-    })
-    renderApp()
-
-    act(() => {
-      ;(
-        document.querySelector(
-          '[data-testid="document-menu-button"]',
-        ) as HTMLButtonElement
-      ).click()
-    })
-    act(() => {
-      ;(
-        document.querySelector(
-          '[data-testid="document-menu-open-folder"]',
-        ) as HTMLButtonElement
-      ).click()
-    })
-    await act(async () => {
-      await flushTicks()
-    })
-
-    // The menu command keeps calling the existing production open-folder
-    // path - no second folder lifecycle - and the result lands in the
-    // existing FilesSidebar adoption path.
-    expect(mockedOpenFolder).toHaveBeenCalledTimes(1)
-    expect(
-      document.querySelector('[data-testid="files-folder-name"]')?.textContent,
-    ).toBe('docs')
-    expect(
-      document.querySelector('[data-testid="file-row"][data-entry-id="a.md"]'),
-    ).not.toBeNull()
+    expect(mockedEnsureMain).not.toHaveBeenCalled()
+    expect(mockedRouteNewDocument).not.toHaveBeenCalled()
+    expect(mockedClearActive).not.toHaveBeenCalled()
   })
 })
 
 describe('R4F recoverable failures show the existing error dialog immediately', () => {
   it('Save conflict immediately shows the conflict dialog', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -323,7 +422,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
   })
 
   it('Save write failure immediately shows the write-error dialog', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -343,7 +442,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
   })
 
   it('Save read failure immediately shows the write-error dialog', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -363,7 +462,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
   })
 
   it('Save As conflict immediately shows the conflict dialog', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -380,7 +479,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
   })
 
   it('Save As write failure immediately shows the write-error dialog', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -400,7 +499,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
   })
 
   it('Save As… from the failure dialog loops back on a repeated recoverable failure', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -433,7 +532,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
   })
 
   it('Save As… from the failure dialog routes through the existing public Save As flow', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -460,7 +559,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
   })
 
   it('the titlebar warning reopens the dialog after the user closed it', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -497,7 +596,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
   })
 
   it('Keep Editing then Save again still surfaces the conflict dialog', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -530,7 +629,7 @@ describe('R4F recoverable failures show the existing error dialog immediately', 
 
 describe('R4F blocking dialogs disable document shortcuts', () => {
   it('does not execute document shortcuts while the protection failure dialog is open', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -553,12 +652,10 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     await pressShortcut('o', { metaKey: true })
     await pressShortcut('s', { metaKey: true })
     await pressShortcut('S', { metaKey: true, shiftKey: true })
-    await pressShortcut('N', { metaKey: true, shiftKey: true })
 
     // openActiveFile already called Open once; blocked shortcut must not grow it.
     expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
     expect(mockedSaveAsDocument).not.toHaveBeenCalled()
-    expect(mockedNewWindow).not.toHaveBeenCalled()
     expect(mockedClearActive).not.toHaveBeenCalled()
 
     // Dismissing the dialog restores shortcuts.
@@ -570,13 +667,13 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     })
     expect(document.querySelector('[role="dialog"]')).toBeNull()
 
-    // Shortcuts are restored: New Window runs directly.
-    await pressShortcut('N', { metaKey: true, shiftKey: true })
-    expect(mockedNewWindow).toHaveBeenCalledTimes(1)
+    // Shortcuts are restored: Save As runs directly.
+    await pressShortcut('S', { metaKey: true, shiftKey: true })
+    expect(mockedSaveAsDocument).toHaveBeenCalledTimes(1)
   })
 
   it('does not execute document shortcuts while the LifecycleErrorDialog is open', async () => {
-    renderApp()
+    await renderApp()
     await openActiveFile()
     act(() => {
       fakePortHarness.emitUserEdit()
@@ -589,11 +686,9 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     await pressShortcut('n', { metaKey: true })
     await pressShortcut('o', { metaKey: true })
     await pressShortcut('S', { metaKey: true, shiftKey: true })
-    await pressShortcut('N', { metaKey: true, shiftKey: true })
 
     expect(mockedClearActive).not.toHaveBeenCalled()
     expect(mockedSaveAsDocument).not.toHaveBeenCalled()
-    expect(mockedNewWindow).not.toHaveBeenCalled()
     // openActiveFile already called Open once; the blocked shortcuts must not
     // grow that count.
     expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
@@ -611,8 +706,8 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     })
     expect(document.querySelector('[role="dialog"]')).toBeNull()
 
-    await pressShortcut('N', { metaKey: true, shiftKey: true })
-    expect(mockedNewWindow).toHaveBeenCalledTimes(1)
+    await pressShortcut('o', { metaKey: true })
+    expect(mockedOpenDocument).toHaveBeenCalledTimes(2)
   })
 
   it('retains active DocumentPort and routes document commands after StrictMode effect replay', async () => {

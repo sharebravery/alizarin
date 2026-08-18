@@ -15,6 +15,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LockResult, Mutex, MutexGuard};
 
+use crate::bootstrap::MainBootstrapCoordinator;
 use crate::documents::Documents;
 use crate::files::PathLanes;
 use crate::preferences::{PreferencesState, PreferencesV1};
@@ -32,6 +33,8 @@ pub struct AppState {
     workspace_runtime: WorkspaceRuntime,
     /// Application preferences domain.
     preferences: PreferencesState,
+    /// Main window bootstrap coordinator.
+    main_coordinator: MainBootstrapCoordinator,
 }
 
 impl AppState {
@@ -42,6 +45,7 @@ impl AppState {
             path_lanes: PathLanes::new(),
             workspace_runtime: WorkspaceRuntime::default_for_test(),
             preferences: PreferencesState::new(PreferencesV1::default()),
+            main_coordinator: MainBootstrapCoordinator::new(true),
         }
     }
 
@@ -55,6 +59,7 @@ impl AppState {
             path_lanes: PathLanes::new(),
             workspace_runtime,
             preferences,
+            main_coordinator: MainBootstrapCoordinator::new(true),
         }
     }
 
@@ -123,6 +128,11 @@ impl AppState {
     pub fn workspace_runtime(&self) -> &WorkspaceRuntime {
         &self.workspace_runtime
     }
+
+    /// Access the `main` window bootstrap coordinator.
+    pub fn main_coordinator(&self) -> &MainBootstrapCoordinator {
+        &self.main_coordinator
+    }
 }
 
 impl Default for AppState {
@@ -134,6 +144,7 @@ impl Default for AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bootstrap::MainBootstrapStatus;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::mpsc;
@@ -201,7 +212,7 @@ mod tests {
     #[test]
     fn app_state_has_exactly_the_binding_field_topology() {
         // Exact destructuring pins the binding shape (R8_ARCHITECTURE.md §9):
-        // exactly next_editor_index / documents / path_lanes / workspace_runtime / preferences
+        // exactly next_editor_index / documents / path_lanes / workspace_runtime / preferences / main_coordinator
         // and nothing else - in particular no `Mutex<AppState>`.
         let AppState {
             next_editor_index,
@@ -209,6 +220,7 @@ mod tests {
             path_lanes,
             workspace_runtime,
             preferences,
+            main_coordinator,
         } = AppState::new();
 
         assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);
@@ -219,6 +231,7 @@ mod tests {
         assert_eq!(path_lanes.tracked_lane_count(), 0);
         assert!(workspace_runtime.effective_root().is_dir());
         assert_eq!(preferences.get(), PreferencesV1::default());
+        assert_eq!(main_coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
     }
 
     #[test]

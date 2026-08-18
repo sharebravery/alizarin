@@ -56,21 +56,22 @@ function renderTitlebar(
       | 'onSaveAs'
       | 'hasRecoveryCandidates'
       | 'onRecoverChanges'
-      | 'onNewWindow'
+      | 'onGoToWorkspace'
+      | 'isMain'
       | 'onOpenError'
     >
   > = {},
 ): TitlebarProps {
   const props: TitlebarProps = {
     state: lifecycleState,
+    isMain: true,
     onNewDocument: vi.fn(),
     onOpenFile: vi.fn(),
-    onOpenFolder: vi.fn(),
     onSave: vi.fn(),
     onSaveAs: vi.fn(),
     hasRecoveryCandidates: false,
     onRecoverChanges: vi.fn(),
-    onNewWindow: vi.fn(),
+    onGoToWorkspace: vi.fn(),
     onOpenError: vi.fn(),
     ...handlers,
   }
@@ -248,8 +249,8 @@ describe('Titlebar overflow menu (R4F)', () => {
     expect(menuButton().getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('renders all six document commands in the compact overflow menu', () => {
-    renderTitlebar(state())
+  it('renders all four core document commands in the main window compact overflow menu', () => {
+    renderTitlebar(state(), { isMain: true })
     openMenu()
 
     const menu = menuItem('document-menu')
@@ -257,15 +258,33 @@ describe('Titlebar overflow menu (R4F)', () => {
     for (const testid of [
       'document-menu-new',
       'document-menu-open',
-      'document-menu-open-folder',
       'document-menu-save',
       'document-menu-save-as',
-      'document-menu-new-window',
     ]) {
       expect(menuItem(testid)).not.toBeNull()
     }
-    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(6)
-    expect(menuItem('document-menu-open-folder')?.textContent).toContain('Open Folder…')
+    expect(menuItem('document-menu-go-to-workspace')).toBeNull()
+    expect(menuItem('document-menu-new-window')).toBeNull()
+    expect(menuItem('document-menu-open-folder')).toBeNull()
+    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(4)
+  })
+
+  it('renders Go to Workspace in secondary window and routes to onGoToWorkspace', () => {
+    const handlers = renderTitlebar(state(), { isMain: false })
+    openMenu()
+
+    const menu = menuItem('document-menu')
+    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(5)
+    const goToWsItem = menuItem('document-menu-go-to-workspace')
+    expect(goToWsItem).not.toBeNull()
+    expect(goToWsItem?.textContent).toContain('Go to Workspace')
+
+    act(() => {
+      ;(goToWsItem as HTMLButtonElement).click()
+    })
+
+    expect(handlers.onGoToWorkspace).toHaveBeenCalledTimes(1)
+    expect(menuItem('document-menu')).toBeNull()
   })
 
   it('routes each command to its handler and closes the menu', () => {
@@ -273,10 +292,8 @@ describe('Titlebar overflow menu (R4F)', () => {
     const cases: Array<[string, () => void]> = [
       ['document-menu-new', handlers.onNewDocument],
       ['document-menu-open', handlers.onOpenFile],
-      ['document-menu-open-folder', handlers.onOpenFolder],
       ['document-menu-save', handlers.onSave],
       ['document-menu-save-as', handlers.onSaveAs],
-      ['document-menu-new-window', handlers.onNewWindow],
     ]
 
     for (const [testid, handler] of cases) {
@@ -310,7 +327,7 @@ describe('Titlebar overflow menu (R4F)', () => {
     openMenu()
 
     const menu = menuItem('document-menu')
-    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(7)
+    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(5)
     const recoverItem = menuItem('document-menu-recover-changes')
     expect(recoverItem).not.toBeNull()
     expect(recoverItem?.textContent).toContain('Recover Changes…')
@@ -328,7 +345,7 @@ describe('Titlebar overflow menu (R4F)', () => {
     openMenu()
 
     expect(menuItem('document-menu-recover-changes')).toBeNull()
-    expect(menuItem('document-menu')?.querySelectorAll('[role="menuitem"]')).toHaveLength(6)
+    expect(menuItem('document-menu')?.querySelectorAll('[role="menuitem"]')).toHaveLength(4)
   })
 })
 
