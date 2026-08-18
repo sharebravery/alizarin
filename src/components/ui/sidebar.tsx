@@ -21,6 +21,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { useUiStore, clampSidebarWidth } from "@/stores/ui-store"
 import { PanelLeftIcon } from "lucide-react"
 
 // Alizarin adaptation (R6B_SHADCN_SIDEBAR.md §4.5): desktop width comes from
@@ -208,6 +209,7 @@ function Sidebar({
         data-slot="sidebar-gap"
         className={cn(
           "relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear max-lg:w-(--sidebar-width-compact)",
+          "group-data-[resizing=true]/sidebar-wrapper:transition-none",
           "group-data-[collapsible=offcanvas]:w-0",
           "group-data-[side=right]:rotate-180",
           variant === "floating" || variant === "inset"
@@ -220,6 +222,7 @@ function Sidebar({
         data-side={side}
         className={cn(
           "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear max-lg:w-(--sidebar-width-compact)",
+          "group-data-[resizing=true]/sidebar-wrapper:transition-none",
           "data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] max-lg:data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width-compact)*-1)]",
           "data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] max-lg:data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width-compact)*-1)]",
           "min-[720px]:flex",
@@ -285,6 +288,110 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"button">) {
         "group-data-[collapsible=offcanvas]:translate-x-0 group-data-[collapsible=offcanvas]:after:left-full hover:group-data-[collapsible=offcanvas]:bg-sidebar",
         "[[data-side=left][data-collapsible=offcanvas]_&]:-right-2",
         "[[data-side=right][data-collapsible=offcanvas]_&]:-left-2",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function SidebarResizeHandle({
+  className,
+  onResize,
+  onResizeEnd,
+  ...props
+}: React.ComponentProps<"div"> & {
+  onResize?: (width: number) => void
+  onResizeEnd?: (width: number) => void
+}) {
+  const { state } = useSidebar()
+  const setIsResizing = useUiStore((s) => s.setIsResizing)
+  const setSidebarPreferredWidth = useUiStore((s) => s.setSidebarPreferredWidth)
+  const isDraggingRef = React.useRef(false)
+  const onResizeRef = React.useRef(onResize)
+  onResizeRef.current = onResize
+  const onResizeEndRef = React.useRef(onResizeEnd)
+  onResizeEndRef.current = onResizeEnd
+
+  const handlePointerDown = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId)
+      } catch {}
+      isDraggingRef.current = true
+      setIsResizing(true)
+      const width = clampSidebarWidth(e.clientX)
+      setSidebarPreferredWidth(width)
+      onResizeRef.current?.(width)
+    },
+    [setIsResizing, setSidebarPreferredWidth],
+  )
+
+  const handlePointerMove = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isDraggingRef.current) return
+      e.preventDefault()
+      const width = clampSidebarWidth(e.clientX)
+      setSidebarPreferredWidth(width)
+      onResizeRef.current?.(width)
+    },
+    [setSidebarPreferredWidth],
+  )
+
+  const handlePointerUp = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isDraggingRef.current) return
+      e.preventDefault()
+      isDraggingRef.current = false
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      } catch {}
+      setIsResizing(false)
+      const finalWidth = clampSidebarWidth(e.clientX)
+      setSidebarPreferredWidth(finalWidth)
+      onResizeEndRef.current?.(finalWidth)
+    },
+    [setIsResizing, setSidebarPreferredWidth],
+  )
+
+  const handlePointerCancel = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isDraggingRef.current) return
+      isDraggingRef.current = false
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      } catch {}
+      setIsResizing(false)
+    },
+    [setIsResizing],
+  )
+
+  const isResizing = useUiStore((s) => s.isResizing)
+
+  if (state !== "expanded") {
+    return null
+  }
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize sidebar"
+      tabIndex={-1}
+      data-slot="sidebar-resize-handle"
+      data-sidebar="resize-handle"
+      data-testid="sidebar-resize-handle"
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      className={cn(
+        "absolute inset-y-0 -right-1 z-30 w-2 cursor-col-resize select-none touch-none",
+        "hover:bg-sidebar-border/50 active:bg-signal/30",
+        isResizing && "bg-signal/30",
         className
       )}
       {...props}
@@ -708,6 +815,7 @@ export {
   SidebarMenuSubItem,
   SidebarProvider,
   SidebarRail,
+  SidebarResizeHandle,
   SidebarSeparator,
   SidebarTrigger,
   useSidebar,

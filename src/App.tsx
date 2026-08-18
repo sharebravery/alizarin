@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { EditorDocumentHost, type DocumentPort, type OutlinePort } from '@/editor'
-import { useUiStore } from '@/stores/ui-store'
+import { useUiStore, type SidebarView } from '@/stores/ui-store'
 import { Titlebar } from '@/components/Titlebar'
 import { Sidebar } from '@/components/Sidebar'
 import { EditorPane, type EditorPaneHandle } from '@/components/EditorPane'
@@ -13,6 +13,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { SettingsDialog } from '@/components/SettingsDialog'
 import { countWords } from '@/editor'
+import { cn } from '@/lib/utils'
 import {
   platform,
   type PreferencesUpdate,
@@ -77,6 +78,8 @@ function recoverableSurfaceFromOutcome(
 function App() {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
   const setSidebarOpen = useUiStore((s) => s.setSidebarOpen)
+  const sidebarPreferredWidth = useUiStore((s) => s.sidebarPreferredWidth)
+  const isResizing = useUiStore((s) => s.isResizing)
   const editorHostRef = useRef<EditorDocumentHost | null>(null)
   if (editorHostRef.current === null) {
     editorHostRef.current = new EditorDocumentHost()
@@ -250,6 +253,20 @@ function App() {
         initialized = true
         applyDomTheme(authoritative)
         setPreferences(authoritative)
+
+        // 4. Seed current window's Sidebar state ONCE on birth before window ready
+        if (!useUiStore.getState().sidebarInitialized) {
+          if (authoritative.rememberSidebarState) {
+            useUiStore.getState().applySidebarSeed({
+              open: authoritative.sidebarSeed.open,
+              preferredWidth: authoritative.sidebarSeed.preferredWidth,
+              view: authoritative.sidebarSeed.view,
+            })
+          } else {
+            useUiStore.getState().resetToBaseline()
+          }
+        }
+
         setPreferencesReady(true)
 
         // 4. Also fetch workspace runtime for settings dialog
@@ -312,6 +329,49 @@ function App() {
       })
     }
   }, [])
+
+  const persistSidebarSeedIfEnabled = useCallback(
+    (partial?: { open?: boolean; preferredWidth?: number; view?: SidebarView }) => {
+      if (!preferences?.rememberSidebarState) return
+      const current = useUiStore.getState()
+      handleUpdatePreferences({
+        sidebarSeed: {
+          open: partial?.open ?? current.sidebarOpen,
+          preferredWidth: partial?.preferredWidth ?? current.sidebarPreferredWidth,
+          view: partial?.view ?? current.sidebarView,
+        },
+      })
+    },
+    [preferences?.rememberSidebarState, handleUpdatePreferences],
+  )
+
+  const handleSidebarOpenChange = useCallback(
+    (open: boolean) => {
+      setSidebarOpen(open)
+      persistSidebarSeedIfEnabled({ open })
+    },
+    [setSidebarOpen, persistSidebarSeedIfEnabled],
+  )
+
+  const handleToggleSidebar = useCallback(() => {
+    const nextOpen = !useUiStore.getState().sidebarOpen
+    setSidebarOpen(nextOpen)
+    persistSidebarSeedIfEnabled({ open: nextOpen })
+  }, [setSidebarOpen, persistSidebarSeedIfEnabled])
+
+  const handleSidebarViewChange = useCallback(
+    (view: SidebarView) => {
+      persistSidebarSeedIfEnabled({ view })
+    },
+    [persistSidebarSeedIfEnabled],
+  )
+
+  const handleSidebarResizeEnd = useCallback(
+    (preferredWidth: number) => {
+      persistSidebarSeedIfEnabled({ preferredWidth })
+    },
+    [persistSidebarSeedIfEnabled],
+  )
 
   const handleChooseWorkspaceFolder = useCallback(async () => {
     if (typeof platform.preferences?.chooseWorkspaceFolder === 'function') {
@@ -685,8 +745,15 @@ function App() {
     <TooltipProvider>
       <SidebarProvider
         open={sidebarOpen}
-        onOpenChange={setSidebarOpen}
-        className="flex h-screen overflow-hidden bg-background font-ui text-foreground"
+        onOpenChange={handleSidebarOpenChange}
+        data-resizing={isResizing ? 'true' : undefined}
+        style={{
+          '--sidebar-width': `${sidebarPreferredWidth}px`,
+        } as React.CSSProperties}
+        className={cn(
+          'flex h-screen overflow-hidden bg-background font-ui text-foreground',
+          isResizing && 'select-none cursor-col-resize',
+        )}
         data-testid="alizarin-shell"
       >
         <Sidebar
@@ -695,6 +762,8 @@ function App() {
           onRecoveryError={handleReportRecoveryError}
           outlinePort={outlinePort}
           onOpenSettings={handleOpenSettings}
+          onViewChange={handleSidebarViewChange}
+          onResizeEnd={handleSidebarResizeEnd}
         />
         <div className="flex min-w-0 flex-1 flex-col">
           <Titlebar
@@ -713,6 +782,7 @@ function App() {
             showWordCount={preferences?.showWordCount ?? false}
             wordCount={wordCount}
             onOpenError={handleOpenError}
+            onToggleSidebar={handleToggleSidebar}
           />
           {/* min-h-0 keeps the editor pane height-constrained inside the
               flex column: without it the pane grows to the document height
