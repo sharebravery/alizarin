@@ -1,0 +1,1955 @@
+// R8B1 Rust Files mutation core (R8_ARCHITECTURE.md §7, R8_DRAG_MOVE_ARCHITECTURE.md,
+// R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1 + §5, FILE_SAFETY.md §8).
+//
+// One Rust core for the Files sidebar's lightweight filesystem management:
+// New Markdown File, New Folder, Rename / drag-to-move and system Trash, plus
+// the Reveal resolution seam. The renderer passes ONLY Rust-issued relative
+// entry ids under the caller window's authoritative FolderContext - never a
+// writable absolute path. Every source and destination is re-resolved and
+// re-validated at action time (containment + no symlink component).
+//
+// Binding concurrency contract (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.1-1.2),
+// preserved exactly - execution agents must not invent a different order:
+//
+// ```text
+// namespace lanes: sorted unique { canonical source parent,
+//                                   canonical destination parent,
+//                                   canonical source dir when source is a dir }
+// -> source file PathLane (Markdown file sources only)
+// -> Documents (short validation / identity mutation sections only)
+// ```
+//
+// All namespace lanes are acquired and locked in one deterministic
+// canonical-path order BEFORE any file lane, and remain locked continuously
+// from the first post-acquisition revalidation through the filesystem
+// mutation and the final post-move identity revalidation/update. `Documents`
+// is never held while waiting for a lane or doing filesystem I/O.
+//
+// Mutation sequence (rename / move):
+//
+// ```text
+// re-resolve candidate source/destination under FolderContext
+// -> acquire + lock sorted unique namespace lanes
+// -> re-resolve / revalidate while namespace lanes are held
+// -> exact same requested path? return typed unchanged
+// -> validate collision / descendant rules
+// -> if Markdown file source: acquire + lock source file lane
+// -> short Documents prevalidation; capture owner/session identity
+//    (owner != caller -> no filesystem mutation, return already-open)
+// -> release Documents
+// -> filesystem rename/move while required PathLanes remain held
+// -> canonicalize resulting target
+// -> short Documents post-move revalidation
+// -> update owning FileSession.canonical_path + path_owners when applicable
+// -> release Documents / lanes
+// -> typed result
+// ```
+//
+// Distinctions that must never collapse (R8_ARCHITECTURE_REVIEW_RESOLUTION.md
+// §1.3): exact no-op -> `unchanged`; destination resolving to the SAME
+// identity under a different spelling (case-only rename) -> proceed and
+// re-canonicalize; destination resolving to a DIFFERENT identity ->
+// `collision`, never an intentional overwrite. Cross-device rename
+// (EXDEV / platform equivalent) is a typed `cross-device` failure - there is
+// deliberately NO copy + delete fallback.
+//
+// Filesystem success followed by an identity-update failure never rolls the
+// filesystem back: it returns the existing typed `recovery-error` and leaves
+// the moved/trashed entry as the valid filesystem copy
+// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.5, §5).
+//
+// Trash uses the Rust `trash` crate (system Trash / Recycle Bin only - no
+// shell-out, no permanent-delete fallback). An active file may be trashed
+// only by its owning window, and only after the renderer-side quiet-protection
+// gate has passed for the exact latest revision: the invoking controller
+// passes the Rust-issued session id it protected, and this core requires it
+// to match the owner's active session (`protection-required` otherwise, with
+// no filesystem mutation).
+//
+// No second lifecycle, owner registry, filesystem coordinator or renderer
+// absolute-path authority is introduced; FolderContext navigation and
+// `path_owners` ownership remain the only authorities.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::MutexGuard;
+
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::documents::{Documents, WindowLabel};
+use crate::files::{canonicalize_existing, PathLaneGuard};
+use crate::state::AppState;
+
+/// Follow-up the invoking controller must run after a successful active-file
+/// Trash (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §5): `main` reuses the existing
+/// New/clear-active core and enters a clean writable Untitled in the same
+/// FolderContext; an `editor-*` window is destroyed through the typed destroy
+/// path and never becomes a secondary Untitled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrashFollowUp {
+    EnterUntitled,
+    DestroyWindow,
+}
+
+/// Typed outcome of a Rename / drag-to-move
+/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.2-1.4).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum MutationOutcome {
+    /// The requested destination is exactly the current source path after
+    /// re-resolution. No filesystem or identity mutation happened.
+    Unchanged { entry_id: String },
+    /// The filesystem rename/move completed. `session_id` is present only
+    /// when the source was the caller's own active Markdown file, in which
+    /// case the same FileSession lineage was preserved and re-pointed.
+    Moved {
+        entry_id: String,
+        session_id: Option<Uuid>,
+    },
+    /// The source is actively owned by another window. No filesystem
+    /// mutation happened; `window` names the owner the renderer can focus.
+    AlreadyOpen {
+        window: WindowLabel,
+        display_path: String,
+    },
+}
+
+/// Typed outcome of New Markdown File / New Folder.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum CreateOutcome {
+    /// The entry was created with no-clobber semantics under the destination
+    /// parent namespace lane; `entry_id` is the Rust-issued relative id.
+    Created { entry_id: String },
+}
+
+/// Typed outcome of Move to Trash / Recycle Bin.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum TrashOutcome {
+    /// The entry was moved to the system Trash / Recycle Bin. `follow_up` is
+    /// present only when an active owned file was trashed (identity cleanup
+    /// already done): the invoking controller must run the frozen follow-up.
+    Trashed { follow_up: Option<TrashFollowUp> },
+    /// The entry is actively owned by another window. No filesystem mutation
+    /// happened; `window` names the owner the renderer can focus.
+    AlreadyOpen {
+        window: WindowLabel,
+        display_path: String,
+    },
+}
+
+/// Typed outcome of Reveal in Finder / File Explorer: the system reveal side
+/// effect ran. No Documents / epoch / ownership / dirty state changed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum RevealOutcome {
+    Revealed,
+}
+
+/// Stable semantic errors of the R8B1 Files mutation core.
+///
+/// `message` fields are Rust/OS diagnostics for logs only - never renderer
+/// user copy (DOCUMENT_LIFECYCLE.md §13).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum FilesMutationError {
+    /// The caller window has no `FolderContext`.
+    NoFolderContext,
+    /// The entry id is malformed/unsafe, missing, a symlink, outside the
+    /// canonical root, or not a listed entry kind. Nothing changed.
+    EntryUnavailable { message: String },
+    /// The requested basename is not a valid single path component (or not a
+    /// Markdown file name for New Markdown File). Nothing changed.
+    InvalidName { message: String },
+    /// The destination resolves to a different existing canonical identity.
+    /// Nothing was overwritten.
+    Collision { entry_id: String },
+    /// A folder would be moved into itself or one of its descendants.
+    InvalidMove { message: String },
+    /// The folder subtree contains an active Alizarin `FileSession`; folder
+    /// rename/move/trash is rejected before any filesystem mutation.
+    ActiveDescendant { message: String },
+    /// Cross-device rename (EXDEV / platform equivalent). Typed recoverable
+    /// failure; there is intentionally no copy + delete fallback.
+    CrossDevice { message: String },
+    /// The filesystem mutation (rename / create / trash) failed. Document
+    /// identity and editor state are unchanged.
+    MutationFailed { message: String },
+    /// New Markdown File / New Folder found the target name already taken.
+    /// Nothing was overwritten.
+    Exists { entry_id: String },
+    /// Trashing an active owned file requires the quiet-protection gate to
+    /// have passed for the exact latest revision. No filesystem mutation.
+    ProtectionRequired { message: String },
+    /// The system reveal side effect failed. No identity state changed.
+    RevealFailed { message: String },
+    /// Authoritative document state cannot be trusted (poisoned `Documents`
+    /// lock, unregistered caller, or a post-filesystem identity update that
+    /// cannot complete). Fail closed; never silently recover and never roll
+    /// back an already-completed filesystem mutation.
+    RecoveryError { message: String },
+}
+
+impl FilesMutationError {
+    fn entry_unavailable(message: impl Into<String>) -> Self {
+        FilesMutationError::EntryUnavailable {
+            message: message.into(),
+        }
+    }
+
+    fn invalid_name(message: impl Into<String>) -> Self {
+        FilesMutationError::InvalidName {
+            message: message.into(),
+        }
+    }
+
+    fn invalid_move(message: impl Into<String>) -> Self {
+        FilesMutationError::InvalidMove {
+            message: message.into(),
+        }
+    }
+
+    fn active_descendant(message: impl Into<String>) -> Self {
+        FilesMutationError::ActiveDescendant {
+            message: message.into(),
+        }
+    }
+
+    fn mutation_failed(message: impl Into<String>) -> Self {
+        FilesMutationError::MutationFailed {
+            message: message.into(),
+        }
+    }
+
+    fn recovery_error(message: impl Into<String>) -> Self {
+        FilesMutationError::RecoveryError {
+            message: message.into(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared resolution helpers (FolderContext authority, entry-id policy)
+// ---------------------------------------------------------------------------
+
+/// Lock `Documents`, surfacing poisoning as the typed fail-closed error.
+fn lock_documents<'a>(
+    state: &'a AppState,
+) -> Result<MutexGuard<'a, Documents>, FilesMutationError> {
+    state.lock_documents().map_err(|_| {
+        FilesMutationError::recovery_error(
+            "Documents lock is poisoned; authoritative state cannot be trusted",
+        )
+    })
+}
+
+/// Clone the caller window's canonical folder root, failing closed for an
+/// unregistered caller and typing a missing context as `no-folder-context`.
+fn caller_root(state: &AppState, caller: &str) -> Result<PathBuf, FilesMutationError> {
+    let documents = lock_documents(state)?;
+    let window = documents
+        .window(&caller.to_owned())
+        .ok_or_else(|| FilesMutationError::recovery_error("caller window is not registered"))?;
+    window
+        .folder
+        .as_ref()
+        .map(|folder| folder.canonical_root.clone())
+        .ok_or(FilesMutationError::NoFolderContext)
+}
+
+/// Resolve a source entry id under `root` at action time. Only real
+/// (non-symlink) directories and `.md` / `.markdown` regular files are valid
+/// mutation sources - exactly the kinds the Files tree lists. Returns the
+/// canonical path and whether it is a directory.
+fn resolve_source(root: &Path, entry_id: &str) -> Result<(PathBuf, bool), FilesMutationError> {
+    let (resolved, meta) = crate::folder::resolve_entry(root, entry_id)
+        .map_err(FilesMutationError::entry_unavailable)?;
+    let is_dir = meta.file_type().is_dir();
+    if !is_dir && !crate::folder::is_markdown_file(&resolved) {
+        return Err(FilesMutationError::entry_unavailable(format!(
+            "entry is not a Markdown file or folder: {}",
+            resolved.display()
+        )));
+    }
+    let canonical = canonicalize_existing(&resolved)
+        .map_err(|err| FilesMutationError::entry_unavailable(err.to_string()))?;
+    if !crate::folder::contains(root, &canonical) {
+        return Err(FilesMutationError::entry_unavailable(format!(
+            "entry escapes the folder root: {}",
+            canonical.display()
+        )));
+    }
+    Ok((canonical, is_dir))
+}
+
+/// Resolve a destination parent entry id under `root` (`None` = the canonical
+/// root itself) at action time. The parent must be a real directory contained
+/// in the root.
+fn resolve_destination_parent(
+    root: &Path,
+    parent_entry_id: Option<&str>,
+) -> Result<PathBuf, FilesMutationError> {
+    let Some(entry_id) = parent_entry_id else {
+        return Ok(root.to_path_buf());
+    };
+    let (resolved, meta) = crate::folder::resolve_entry(root, entry_id)
+        .map_err(FilesMutationError::entry_unavailable)?;
+    if !meta.file_type().is_dir() {
+        return Err(FilesMutationError::entry_unavailable(format!(
+            "destination parent is not a directory: {}",
+            resolved.display()
+        )));
+    }
+    let canonical = canonicalize_existing(&resolved)
+        .map_err(|err| FilesMutationError::entry_unavailable(err.to_string()))?;
+    if !crate::folder::contains(root, &canonical) {
+        return Err(FilesMutationError::entry_unavailable(format!(
+            "destination parent escapes the folder root: {}",
+            canonical.display()
+        )));
+    }
+    Ok(canonical)
+}
+
+/// Validate a requested basename: exactly one normal path component, no NUL
+/// bytes, no separators, not `.` / `..`. The filesystem decides every other
+/// spelling question - no case folding (FILE_SAFETY.md §2).
+fn validate_basename(basename: &str) -> Result<(), FilesMutationError> {
+    if basename.is_empty() {
+        return Err(FilesMutationError::invalid_name("basename is empty"));
+    }
+    if basename.as_bytes().contains(&0) {
+        return Err(FilesMutationError::invalid_name(
+            "basename contains a NUL byte",
+        ));
+    }
+    let relative = Path::new(basename);
+    if relative.is_absolute() {
+        return Err(FilesMutationError::invalid_name(
+            "basename must not be absolute",
+        ));
+    }
+    let mut components = relative.components();
+    let is_single_normal = matches!(
+        components.next(),
+        Some(std::path::Component::Normal(_))
+    ) && components.next().is_none();
+    if !is_single_normal {
+        return Err(FilesMutationError::invalid_name(format!(
+            "basename must be exactly one normal path component: {basename:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether two existing paths denote the same filesystem identity. Used to
+/// distinguish a case-only rename (same identity, different spelling) from a
+/// collision with a different file - never string case folding
+/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.3). Comparison is by filesystem
+/// identity metadata; any stat failure means "not the same identity".
+fn same_file_identity(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::metadata(a), fs::metadata(b)) {
+            (Ok(meta_a), Ok(meta_b)) => {
+                meta_a.dev() == meta_b.dev() && meta_a.ino() == meta_b.ino()
+            }
+            _ => false,
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        match (fs::metadata(a), fs::metadata(b)) {
+            (Ok(meta_a), Ok(meta_b)) => {
+                meta_a.volume_serial_number() == meta_b.volume_serial_number()
+                    && meta_a.file_index() == meta_b.file_index()
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The sorted unique namespace lane set for a rename/move
+/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.1):
+///
+/// - canonical source parent directory;
+/// - canonical destination parent directory;
+/// - the canonical source directory itself when the source is a directory, so
+///   mutations inside that directory cannot race moving the directory that
+///   contains them.
+///
+/// Same-parent operations collapse to a single lane. The returned order is
+/// the one deterministic acquisition order.
+fn namespace_lane_set(source: &Path, source_is_dir: bool, dest_parent: &Path) -> Vec<PathBuf> {
+    let mut lanes = BTreeSet::new();
+    lanes.insert(
+        source
+            .parent()
+            .unwrap_or(source)
+            .to_path_buf(),
+    );
+    lanes.insert(dest_parent.to_path_buf());
+    if source_is_dir {
+        lanes.insert(source.to_path_buf());
+    }
+    lanes.into_iter().collect()
+}
+
+/// Acquire every namespace lane in the given (sorted) order, then lock them
+/// in that same order. Called inline by the cores (the returned locks borrow
+/// the guards, so this helper only owns acquisition, not the combined
+/// hold).
+fn acquire_namespace_lanes(state: &AppState, lanes: &[PathBuf]) -> Vec<PathLaneGuard> {
+    lanes
+        .iter()
+        .map(|lane| state.path_lanes().acquire(lane))
+        .collect()
+}
+
+/// Classify a filesystem rename failure: EXDEV (and the Windows
+/// ERROR_NOT_SAME_DEVICE equivalent) is the typed recoverable
+/// `cross-device` failure; a destination that appeared externally on Windows
+/// is a collision (never an intentional overwrite); everything else is a
+/// plain mutation failure.
+fn map_rename_error(err: &io::Error) -> FilesMutationError {
+    // EXDEV on unix; ERROR_NOT_SAME_DEVICE (17) on Windows.
+    let cross_device = match err.raw_os_error() {
+        Some(code) if cfg!(unix) && code == libc_exdev() => true,
+        Some(17) if cfg!(windows) => true,
+        _ => false,
+    };
+    if cross_device {
+        return FilesMutationError::CrossDevice {
+            message: err.to_string(),
+        };
+    }
+    if err.kind() == io::ErrorKind::AlreadyExists {
+        return FilesMutationError::Collision {
+            entry_id: String::new(),
+        };
+    }
+    FilesMutationError::mutation_failed(err.to_string())
+}
+
+/// EXDEV is 18 on every unix platform Alizarin ships to.
+const fn libc_exdev() -> i32 {
+    18
+}
+
+// ---------------------------------------------------------------------------
+// Rename / drag-to-move core
+// ---------------------------------------------------------------------------
+
+/// What the short Documents prevalidation captured for the source
+/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.2, §1.4).
+#[derive(Debug, Clone, PartialEq)]
+enum MovePrevalidation {
+    /// No active `FileSession` on the source: mutate normally.
+    NotOwned,
+    /// The caller owns the source through this active session: mutate and
+    /// preserve the FileSession lineage.
+    OwnedByCaller { session_id: Uuid },
+    /// Another window owns the source: no filesystem mutation; the renderer
+    /// focuses the owner.
+    OwnedByOther { window: WindowLabel },
+}
+
+/// Pure in-memory prevalidation over a locked `Documents` (no I/O):
+/// owner-local rule for a Markdown file source, active-descendant rejection
+/// for a folder source.
+fn move_prevalidation(
+    documents: &Documents,
+    caller: &str,
+    source_canonical: &Path,
+    source_is_dir: bool,
+) -> Result<MovePrevalidation, FilesMutationError> {
+    let caller = caller.to_owned();
+    if source_is_dir {
+        // A folder whose subtree contains ANY active FileSession (any owner,
+        // including the caller itself) is rejected before mutation.
+        if let Some(path) = documents
+            .path_owners
+            .keys()
+            .find(|path| path.starts_with(source_canonical))
+        {
+            return Err(FilesMutationError::active_descendant(format!(
+                "folder subtree contains an active Alizarin document: {}",
+                path.display()
+            )));
+        }
+        return Ok(MovePrevalidation::NotOwned);
+    }
+
+    match documents.owner_of(source_canonical) {
+        Some(owner) if *owner != caller => Ok(MovePrevalidation::OwnedByOther {
+            window: owner.clone(),
+        }),
+        Some(_) => {
+            // owner == caller: the active session must coherently own the
+            // source path; an incoherent mapping is fail-closed.
+            let window = documents.window(&caller).ok_or_else(|| {
+                FilesMutationError::recovery_error("owning window is not registered")
+            })?;
+            window
+                .active
+                .as_ref()
+                .filter(|session| session.canonical_path == source_canonical)
+                .map(|session| MovePrevalidation::OwnedByCaller { session_id: session.id })
+                .ok_or_else(|| {
+                    FilesMutationError::recovery_error(
+                        "owning window's active session does not match the source path",
+                    )
+                })
+        }
+        None => Ok(MovePrevalidation::NotOwned),
+    }
+}
+
+/// The binding Rename / drag-to-move core
+/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.2).
+///
+/// `caller` is the real label of the invoking `WebviewWindow`. Source and
+/// destination are Rust-issued relative entry ids re-resolved under the
+/// caller's FolderContext; `destination_parent_entry_id` `None` means the
+/// FolderContext root; `requested_basename` `None` keeps the source's current
+/// basename (drag-to-move).
+pub fn rename_move_core(
+    state: &AppState,
+    caller: &str,
+    source_entry_id: &str,
+    destination_parent_entry_id: Option<&str>,
+    requested_basename: Option<&str>,
+) -> Result<MutationOutcome, FilesMutationError> {
+    if let Some(basename) = requested_basename {
+        validate_basename(basename)?;
+    }
+    let root = caller_root(state, caller)?;
+    crate::folder::validate_stored_root(&root).map_err(FilesMutationError::entry_unavailable)?;
+
+    // Candidate re-resolution before any lane (§1.2 step 1).
+    let (candidate_source, candidate_is_dir) = resolve_source(&root, source_entry_id)?;
+    let candidate_dest_parent =
+        resolve_destination_parent(&root, destination_parent_entry_id)?;
+
+    // Acquire + lock the sorted unique namespace lane set before any file lane.
+    let lanes = namespace_lane_set(&candidate_source, candidate_is_dir, &candidate_dest_parent);
+    let _lane_guards = acquire_namespace_lanes(state, &lanes);
+    let _lane_locks: Vec<std::sync::MutexGuard<'_, ()>> =
+        _lane_guards.iter().map(|guard| guard.lock()).collect();
+
+    // Post-acquisition revalidation while the namespace lanes are held; the
+    // lanes stay locked from here through the filesystem mutation and the
+    // final identity update.
+    let (source_canonical, source_is_dir) = resolve_source(&root, source_entry_id)?;
+    let dest_parent = resolve_destination_parent(&root, destination_parent_entry_id)?;
+    let basename = match requested_basename {
+        Some(name) => name.to_owned(),
+        None => source_canonical
+            .file_name()
+            .expect("a resolved source entry always has a file name")
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let destination_path = dest_parent.join(&basename);
+
+    // Exact same requested path after re-resolution: typed no-op, never a
+    // collision (§1.3).
+    if destination_path == source_canonical {
+        return Ok(MutationOutcome::Unchanged {
+            entry_id: crate::folder::relative_id(&root, &source_canonical),
+        });
+    }
+
+    // Self / descendant validation for folder sources.
+    if source_is_dir && dest_parent.starts_with(&source_canonical) {
+        return Err(FilesMutationError::invalid_move(format!(
+            "folder cannot be moved into itself or a descendant: {} -> {}",
+            source_canonical.display(),
+            dest_parent.display()
+        )));
+    }
+
+    // Collision / case-only validation: a destination that resolves to a
+    // DIFFERENT existing identity is a collision (never overwritten); one
+    // that resolves to the SAME identity under a different spelling is a
+    // case-only rename and proceeds (§1.3).
+    if fs::symlink_metadata(&destination_path).is_ok()
+        && !same_file_identity(&destination_path, &source_canonical)
+    {
+        let collision_id = crate::folder::relative_id(&root, &destination_path);
+        return Err(FilesMutationError::Collision {
+            entry_id: collision_id,
+        });
+    }
+
+    let source_is_markdown = !source_is_dir && crate::folder::is_markdown_file(&source_canonical);
+
+    // Markdown file sources take their source-file PathLane only after every
+    // namespace lane is held (§1.1). Folder sources have no file-content lane
+    // (folder mutation is already rejected when its subtree is active).
+    let _file_guard = source_is_markdown.then(|| state.path_lanes().acquire(&source_canonical));
+    let _file_lock = _file_guard.as_ref().map(|guard| guard.lock());
+
+    // Short Documents prevalidation; capture owner/session identity.
+    let prevalidation = {
+        let documents = lock_documents(state)?;
+        move_prevalidation(&documents, caller, &source_canonical, source_is_dir)?
+    }; // Documents released before filesystem I/O.
+
+    let captured_session = match prevalidation {
+        MovePrevalidation::OwnedByOther { window } => {
+            // owner != caller: no filesystem mutation; focus owner (§1.4).
+            let display_path = basename_of(&source_canonical);
+            return Ok(MutationOutcome::AlreadyOpen {
+                window,
+                display_path,
+            });
+        }
+        MovePrevalidation::NotOwned => None,
+        MovePrevalidation::OwnedByCaller { session_id } => Some(session_id),
+    };
+
+    // Filesystem rename/move while all required PathLanes remain held.
+    if let Err(err) = fs::rename(&source_canonical, &destination_path) {
+        let mut mapped = map_rename_error(&err);
+        if let FilesMutationError::Collision { entry_id } = &mut mapped {
+            // An external process raced a destination into existence between
+            // validation and the OS rename (documented TOCTOU stance, §1.6).
+            *entry_id = crate::folder::relative_id(&root, &destination_path);
+        }
+        return Err(mapped);
+    }
+
+    // Canonicalize the resulting target (the destination parent is already
+    // canonical, so the constructed spelling is the correct provisional
+    // identity if a re-read unexpectedly fails).
+    let new_canonical = canonicalize_existing(&destination_path).unwrap_or(destination_path);
+
+    // Owner-local identity update under a short Documents section. A failure
+    // here is recovery-error with NO filesystem rollback (§1.5).
+    let session_id = match captured_session {
+        Some(session_id) => Some(
+            apply_move_identity_under_documents(
+                state,
+                caller,
+                &source_canonical,
+                &new_canonical,
+                session_id,
+            )?,
+        ),
+        None => None,
+    };
+
+    Ok(MutationOutcome::Moved {
+        entry_id: crate::folder::relative_id(&root, &new_canonical),
+        session_id,
+    })
+}
+
+/// Post-move identity update for an owner-local active file
+/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.2 final identity step).
+///
+/// Revalidates that the caller's captured session still coherently owns the
+/// old canonical path, then updates `FileSession.canonical_path` and moves
+/// the `path_owners` key. Any mismatch or lock poisoning returns
+/// `recovery-error` and performs no filesystem rollback - the entry at the
+/// new path remains the valid filesystem copy (§1.5).
+pub(crate) fn apply_move_identity_under_documents(
+    state: &AppState,
+    caller: &str,
+    old_canonical: &Path,
+    new_canonical: &Path,
+    captured_session_id: Uuid,
+) -> Result<Uuid, FilesMutationError> {
+    let mut documents = lock_documents(state)?;
+    let label = caller.to_owned();
+    if documents.owner_of(old_canonical) != Some(&label) {
+        return Err(FilesMutationError::recovery_error(
+            "path ownership changed after the filesystem move",
+        ));
+    }
+    if let Some(other) = documents.owner_of(new_canonical) {
+        if *other != label {
+            return Err(FilesMutationError::recovery_error(format!(
+                "new canonical path is owned by another window after the move: {other}"
+            )));
+        }
+    }
+    let window = documents
+        .window_mut(&label)
+        .ok_or_else(|| FilesMutationError::recovery_error("owning window disappeared"))?;
+    let session = window
+        .active
+        .as_mut()
+        .filter(|session| session.id == captured_session_id && session.canonical_path == old_canonical)
+        .ok_or_else(|| {
+            FilesMutationError::recovery_error(
+                "active session identity changed after the filesystem move",
+            )
+        })?;
+    session.canonical_path = new_canonical.to_path_buf();
+    documents.path_owners.remove(old_canonical);
+    documents
+        .path_owners
+        .insert(new_canonical.to_path_buf(), label);
+    Ok(captured_session_id)
+}
+
+fn basename_of(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// Rename: same parent, new basename. The destination parent is derived
+/// from the source entry id - the renderer never supplies it.
+pub fn rename_entry_core(
+    state: &AppState,
+    caller: &str,
+    source_entry_id: &str,
+    new_basename: &str,
+) -> Result<MutationOutcome, FilesMutationError> {
+    let parent = parent_entry_id_of(source_entry_id);
+    rename_move_core(state, caller, source_entry_id, parent.as_deref(), Some(new_basename))
+}
+
+/// Drag-to-move: explicit destination parent/root, source basename kept.
+pub fn move_entry_core(
+    state: &AppState,
+    caller: &str,
+    source_entry_id: &str,
+    destination_parent_entry_id: Option<&str>,
+) -> Result<MutationOutcome, FilesMutationError> {
+    rename_move_core(state, caller, source_entry_id, destination_parent_entry_id, None)
+}
+
+/// The relative parent entry id of a relative entry id
+/// ("sub/a.md" -> "sub", "a.md" -> None). Pure string projection of the
+/// Rust-issued id.
+fn parent_entry_id_of(entry_id: &str) -> Option<String> {
+    let parent = Path::new(entry_id).parent()?;
+    if parent.as_os_str().is_empty() {
+        None
+    } else {
+        Some(parent.to_string_lossy().into_owned())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Create cores
+// ---------------------------------------------------------------------------
+
+/// New Markdown File: create an empty `.md` / `.markdown` file with
+/// no-clobber semantics under the destination parent namespace lane
+/// (R8_ARCHITECTURE.md §7.3).
+///
+/// The destination parent is revalidated after the lane is acquired. On
+/// success the new entry's Rust-issued relative id is returned; B1 performs
+/// no automatic Open of the created file.
+pub fn create_markdown_file_core(
+    state: &AppState,
+    caller: &str,
+    parent_entry_id: Option<&str>,
+    file_name: &str,
+) -> Result<CreateOutcome, FilesMutationError> {
+    validate_basename(file_name)?;
+    if !crate::folder::is_markdown_file(Path::new(file_name)) {
+        return Err(FilesMutationError::invalid_name(format!(
+            "not a .md / .markdown file name: {file_name:?}"
+        )));
+    }
+    let root = caller_root(state, caller)?;
+    crate::folder::validate_stored_root(&root).map_err(FilesMutationError::entry_unavailable)?;
+    let candidate = resolve_destination_parent(&root, parent_entry_id)?;
+
+    // The one canonical destination-parent namespace lane, acquired and then
+    // revalidated under the lock; it stays held through the no-clobber create.
+    let lane_guard = state.path_lanes().acquire(&candidate);
+    let _lane_lock = lane_guard.lock();
+    let parent_canonical = resolve_destination_parent(&root, parent_entry_id)?;
+
+    let target = parent_canonical.join(file_name);
+    match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+        Ok(file) => drop(file),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(FilesMutationError::Exists {
+                entry_id: crate::folder::relative_id(&root, &target),
+            });
+        }
+        Err(err) => {
+            return Err(FilesMutationError::mutation_failed(format!(
+                "cannot create markdown file {}: {err}",
+                target.display()
+            )));
+        }
+    }
+    let canonical = canonicalize_existing(&target).unwrap_or(target);
+    Ok(CreateOutcome::Created {
+        entry_id: crate::folder::relative_id(&root, &canonical),
+    })
+}
+
+/// New Folder: create a directory with no-clobber semantics under the
+/// destination parent namespace lane (R8_ARCHITECTURE.md §7.3).
+pub fn create_folder_core(
+    state: &AppState,
+    caller: &str,
+    parent_entry_id: Option<&str>,
+    folder_name: &str,
+) -> Result<CreateOutcome, FilesMutationError> {
+    validate_basename(folder_name)?;
+    let root = caller_root(state, caller)?;
+    crate::folder::validate_stored_root(&root).map_err(FilesMutationError::entry_unavailable)?;
+    let candidate = resolve_destination_parent(&root, parent_entry_id)?;
+
+    let lane_guard = state.path_lanes().acquire(&candidate);
+    let _lane_lock = lane_guard.lock();
+    let parent_canonical = resolve_destination_parent(&root, parent_entry_id)?;
+
+    let target = parent_canonical.join(folder_name);
+    match fs::create_dir(&target) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(FilesMutationError::Exists {
+                entry_id: crate::folder::relative_id(&root, &target),
+            });
+        }
+        Err(err) => {
+            return Err(FilesMutationError::mutation_failed(format!(
+                "cannot create folder {}: {err}",
+                target.display()
+            )));
+        }
+    }
+    let canonical = canonicalize_existing(&target).unwrap_or(target);
+    Ok(CreateOutcome::Created {
+        entry_id: crate::folder::relative_id(&root, &canonical),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Trash core
+// ---------------------------------------------------------------------------
+
+/// What the short Documents prevalidation captured for a trash source
+/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §5).
+#[derive(Debug, Clone, PartialEq)]
+enum TrashPrevalidation {
+    NotOwned,
+    OwnedByCaller { session_id: Uuid },
+    OwnedByOther { window: WindowLabel },
+}
+
+fn trash_prevalidation(
+    documents: &Documents,
+    caller: &str,
+    source_canonical: &Path,
+    source_is_dir: bool,
+) -> Result<TrashPrevalidation, FilesMutationError> {
+    // Same owner-local / active-descendant rules as rename/move.
+    match move_prevalidation(documents, caller, source_canonical, source_is_dir) {
+        Ok(MovePrevalidation::NotOwned) => Ok(TrashPrevalidation::NotOwned),
+        Ok(MovePrevalidation::OwnedByCaller { session_id }) => {
+            Ok(TrashPrevalidation::OwnedByCaller { session_id })
+        }
+        Ok(MovePrevalidation::OwnedByOther { window }) => {
+            Ok(TrashPrevalidation::OwnedByOther { window })
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Move to Trash / Recycle Bin (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §5).
+///
+/// System Trash only - the Rust `trash` crate, never a shell-out and never a
+/// permanent-delete fallback. An active Markdown file may be trashed only by
+/// its owning window, and only with `protected_session_id` equal to the
+/// owner's active session id: that is the invoking controller's proof the
+/// existing quiet-protection gate passed for the exact latest revision. A
+/// folder whose subtree contains any active `FileSession` is rejected before
+/// any filesystem mutation. Trash failure leaves identity unchanged. Trash
+/// success followed by an identity-cleanup failure returns `recovery-error`
+/// and never attempts to restore the trashed entry.
+pub fn trash_entry_core(
+    state: &AppState,
+    caller: &str,
+    entry_id: &str,
+    protected_session_id: Option<Uuid>,
+) -> Result<TrashOutcome, FilesMutationError> {
+    trash_entry_core_with(state, caller, entry_id, protected_session_id, delete_to_trash)
+}
+
+/// The production system-Trash mutation: the Rust `trash` crate only (system
+/// Trash / Recycle Bin) - never a shell-out and never a permanent-delete
+/// fallback (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §5).
+fn delete_to_trash(path: &Path) -> Result<(), FilesMutationError> {
+    trash::delete(path).map_err(|err| {
+        FilesMutationError::mutation_failed(format!(
+            "cannot move {} to the system trash: {err}",
+            path.display()
+        ))
+    })
+}
+
+/// The trash core with an explicit filesystem-mutation seam. The command
+/// layer always uses `trash_entry_core` (the real system-Trash mutation);
+/// the seam is the same category as `open_folder_flow`'s picker parameter -
+/// it lets tests drive typed trash-failure outcomes without weakening the
+/// production path.
+pub(crate) fn trash_entry_core_with(
+    state: &AppState,
+    caller: &str,
+    entry_id: &str,
+    protected_session_id: Option<Uuid>,
+    delete: fn(&Path) -> Result<(), FilesMutationError>,
+) -> Result<TrashOutcome, FilesMutationError> {
+    let root = caller_root(state, caller)?;
+    crate::folder::validate_stored_root(&root).map_err(FilesMutationError::entry_unavailable)?;
+
+    // Candidate re-resolution, then the namespace lane set for a trash is the
+    // same rule as rename/move with the destination parent being the source
+    // parent: { source parent, source dir when folder }.
+    let (candidate_source, candidate_is_dir) = resolve_source(&root, entry_id)?;
+    let candidate_parent = candidate_source
+        .parent()
+        .expect("a resolved entry always has a parent under the root")
+        .to_path_buf();
+    let lanes = namespace_lane_set(&candidate_source, candidate_is_dir, &candidate_parent);
+    let _lane_guards = acquire_namespace_lanes(state, &lanes);
+    let _lane_locks: Vec<std::sync::MutexGuard<'_, ()>> =
+        _lane_guards.iter().map(|guard| guard.lock()).collect();
+
+    // Post-acquisition revalidation while the lanes are held.
+    let (source_canonical, is_dir) = resolve_source(&root, entry_id)?;
+
+    let source_is_markdown = !is_dir && crate::folder::is_markdown_file(&source_canonical);
+    let _file_guard = source_is_markdown.then(|| state.path_lanes().acquire(&source_canonical));
+    let _file_lock = _file_guard.as_ref().map(|guard| guard.lock());
+
+    // Short Documents prevalidation: owner-local rule + protection gate.
+    let prevalidation = {
+        let documents = lock_documents(state)?;
+        trash_prevalidation(&documents, caller, &source_canonical, is_dir)?
+    };
+
+    let captured_session = match prevalidation {
+        TrashPrevalidation::OwnedByOther { window } => {
+            // owner != caller: no filesystem mutation; focus owner.
+            return Ok(TrashOutcome::AlreadyOpen {
+                window,
+                display_path: basename_of(&source_canonical),
+            });
+        }
+        TrashPrevalidation::NotOwned => None,
+        TrashPrevalidation::OwnedByCaller { session_id } => {
+            if protected_session_id != Some(session_id) {
+                return Err(FilesMutationError::ProtectionRequired {
+                    message: "active-file trash requires the quiet-protection gate to have \
+                              passed for the exact latest revision"
+                        .to_owned(),
+                });
+            }
+            Some(session_id)
+        }
+    };
+
+    // Filesystem mutation while the lanes remain held. A trash failure leaves
+    // document identity and editor state unchanged.
+    delete(&source_canonical)?;
+
+    // Owner-local identity cleanup. Failure is recovery-error; the trashed
+    // entry is never automatically restored (§5).
+    let follow_up = match captured_session {
+        Some(session_id) => {
+            trash_cleanup_identity_under_documents(state, caller, &source_canonical, session_id)?;
+            Some(if caller == "main" {
+                TrashFollowUp::EnterUntitled
+            } else {
+                TrashFollowUp::DestroyWindow
+            })
+        }
+        None => None,
+    };
+
+    Ok(TrashOutcome::Trashed { follow_up })
+}
+
+/// Post-trash identity cleanup for an owner-local active file
+/// (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §5).
+///
+/// Revalidates that the caller's captured session still coherently owns the
+/// trashed canonical path, then clears the active session and path ownership
+/// and advances the epoch - the same identity-commit semantics as the
+/// existing clear-active core. A failure returns `recovery-error` and never
+/// restores the trashed entry.
+pub(crate) fn trash_cleanup_identity_under_documents(
+    state: &AppState,
+    caller: &str,
+    trashed_canonical: &Path,
+    captured_session_id: Uuid,
+) -> Result<(), FilesMutationError> {
+    let mut documents = lock_documents(state)?;
+    let label = caller.to_owned();
+    if documents.owner_of(trashed_canonical) != Some(&label) {
+        return Err(FilesMutationError::recovery_error(
+            "path ownership changed after the trash mutation",
+        ));
+    }
+    let window = documents
+        .window_mut(&label)
+        .ok_or_else(|| FilesMutationError::recovery_error("owning window disappeared"))?;
+    let active_matches = window
+        .active
+        .as_ref()
+        .map(|session| session.id == captured_session_id && session.canonical_path == trashed_canonical)
+        .unwrap_or(false);
+    if !active_matches {
+        return Err(FilesMutationError::recovery_error(
+            "active session identity changed after the trash mutation",
+        ));
+    }
+    documents.detach_session(&label);
+    documents
+        .window_mut(&label)
+        .expect("window existed above")
+        .epoch += 1;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Reveal core
+// ---------------------------------------------------------------------------
+
+/// Resolve a Reveal target: re-resolve and validate the entry id under the
+/// caller's FolderContext at action time. Pure resolution - the system
+/// reveal side effect itself runs in the command layer through the official
+/// opener plugin, and no Documents / epoch / ownership / dirty state changes.
+pub fn reveal_entry_core(
+    state: &AppState,
+    caller: &str,
+    entry_id: &str,
+) -> Result<PathBuf, FilesMutationError> {
+    let root = caller_root(state, caller)?;
+    crate::folder::validate_stored_root(&root).map_err(FilesMutationError::entry_unavailable)?;
+    let (canonical, _is_dir) = resolve_source(&root, entry_id)?;
+    Ok(canonical)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::documents::FileSession;
+    use crate::files::{DiskSnapshot, TextEnvelope};
+    use crate::folder::open_folder_core;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, OnceLock};
+    use std::thread;
+    use std::time::Duration;
+
+    static SCRATCH: OnceLock<PathBuf> = OnceLock::new();
+
+    fn scratch_dir() -> &'static Path {
+        SCRATCH.get_or_init(|| {
+            let pid = std::process::id();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock before epoch")
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("alizarin-r8b1-mutation-{pid}-{nanos}"));
+            fs::create_dir_all(&dir).expect("create scratch dir");
+            dir
+        })
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = scratch_dir().join(format!(
+            "{name}-{}",
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).expect("create test dir");
+        dir
+    }
+
+    fn register(state: &AppState, label: &str) {
+        state
+            .lock_documents()
+            .expect("fresh Documents lock")
+            .register_window(label.to_owned())
+            .expect("register window");
+    }
+
+    /// Register the window and give it `dir` as its FolderContext.
+    fn register_with_folder(state: &AppState, label: &str, dir: &Path) -> PathBuf {
+        register(state, label);
+        open_folder_core(state, label, dir).expect("open folder context");
+        canonicalize_existing(dir).expect("canonical root")
+    }
+
+    fn attach_session(state: &AppState, label: &str, canonical: &Path) -> Uuid {
+        let session = FileSession {
+            id: Uuid::new_v4(),
+            canonical_path: canonical.to_path_buf(),
+            baseline: DiskSnapshot::from_path(canonical).expect("baseline"),
+            envelope: TextEnvelope::new_default(),
+        };
+        let id = session.id;
+        state
+            .lock_documents()
+            .expect("lock Documents")
+            .attach_session(&label.to_owned(), session)
+            .expect("attach session");
+        id
+    }
+
+    fn moved_entry_id(outcome: &MutationOutcome) -> &str {
+        match outcome {
+            MutationOutcome::Moved { entry_id, .. } => entry_id,
+            other => panic!("expected Moved, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn same_parent_rename_moves_file_without_session() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("rename"));
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+
+        let outcome = rename_move_core(&state, "main", "a.md", None, Some("b.md")).expect("rename");
+        assert_eq!(moved_entry_id(&outcome), "b.md");
+        match &outcome {
+            MutationOutcome::Moved { session_id, .. } => {
+                assert_eq!(*session_id, None, "unowned file has no session follow-up")
+            }
+            _ => unreachable!(),
+        }
+        assert!(!root.join("a.md").exists());
+        assert_eq!(fs::read_to_string(root.join("b.md")).unwrap(), "# a\n");
+        // No Documents identity was touched.
+        let documents = state.lock_documents().unwrap();
+        assert!(documents.path_owners.is_empty());
+    }
+
+    #[test]
+    fn same_parent_rename_moves_folder_with_contents() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("rename-folder"));
+        fs::create_dir_all(root.join("sub").join("inner")).unwrap();
+        fs::write(root.join("sub").join("inner").join("deep.md"), "# deep\n").unwrap();
+
+        let outcome =
+            rename_move_core(&state, "main", "sub", None, Some("renamed")).expect("rename folder");
+        assert_eq!(moved_entry_id(&outcome), "renamed");
+        assert!(root.join("renamed").join("inner").join("deep.md").is_file());
+        assert!(!root.join("sub").exists());
+    }
+
+    #[test]
+    fn cross_parent_move_file_and_folder() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("cross-parent"));
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("dst")).unwrap();
+        fs::write(root.join("src").join("a.md"), "# a\n").unwrap();
+        fs::create_dir_all(root.join("src").join("folder")).unwrap();
+        fs::write(root.join("src").join("folder").join("x.md"), "# x\n").unwrap();
+
+        // File -> folder.
+        let outcome =
+            rename_move_core(&state, "main", "src/a.md", Some("dst"), None).expect("move file");
+        assert_eq!(moved_entry_id(&outcome), "dst/a.md");
+        assert_eq!(fs::read_to_string(root.join("dst").join("a.md")).unwrap(), "# a\n");
+
+        // Folder -> root (None destination parent).
+        let outcome =
+            rename_move_core(&state, "main", "src/folder", None, None).expect("move folder");
+        assert_eq!(moved_entry_id(&outcome), "folder");
+        assert!(root.join("folder").join("x.md").is_file());
+        assert!(!root.join("src").join("folder").exists());
+    }
+
+    #[test]
+    fn exact_same_path_is_a_typed_no_op_not_a_collision() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("noop"));
+        fs::write(root.join("a.md"), "# keep\n").unwrap();
+
+        // Same parent, same basename.
+        assert_eq!(
+            rename_move_core(&state, "main", "a.md", None, Some("a.md")),
+            Ok(MutationOutcome::Unchanged {
+                entry_id: "a.md".to_owned()
+            })
+        );
+        // Cross-parent request that resolves to the same exact path.
+        assert_eq!(
+            rename_move_core(&state, "main", "a.md", None, None),
+            Ok(MutationOutcome::Unchanged {
+                entry_id: "a.md".to_owned()
+            })
+        );
+        assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "# keep\n");
+    }
+
+    #[test]
+    fn case_only_rename_is_not_a_false_collision() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("case-only"));
+        fs::write(root.join("Notes.md"), "# notes\n").unwrap();
+
+        // On a case-insensitive filesystem the requested destination resolves
+        // to the SAME identity: proceed (in-place spelling change), never a
+        // collision. On a case-sensitive filesystem this is a plain rename;
+        // both are Moved.
+        let outcome =
+            rename_move_core(&state, "main", "Notes.md", None, Some("notes.md")).expect("rename");
+        assert_eq!(moved_entry_id(&outcome), "notes.md");
+        // Exactly one entry remains, carrying the new spelling and content.
+        let found: Vec<String> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(found, vec!["notes.md".to_owned()]);
+        assert_eq!(fs::read_to_string(root.join("notes.md")).unwrap(), "# notes\n");
+    }
+
+    #[test]
+    fn collision_is_typed_and_never_overwrites() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("collision"));
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        fs::write(root.join("b.md"), "# b original\n").unwrap();
+
+        let err =
+            rename_move_core(&state, "main", "a.md", None, Some("b.md")).expect_err("collision");
+        assert_eq!(
+            err,
+            FilesMutationError::Collision {
+                entry_id: "b.md".to_owned()
+            }
+        );
+        // Both files are untouched.
+        assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "# a\n");
+        assert_eq!(
+            fs::read_to_string(root.join("b.md")).unwrap(),
+            "# b original\n"
+        );
+
+        // Cross-parent collision keeps the destination entry id relative to
+        // the root.
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("sub").join("a.md"), "# sub a\n").unwrap();
+        let err = rename_move_core(&state, "main", "a.md", Some("sub"), None).expect_err("collision");
+        assert_eq!(
+            err,
+            FilesMutationError::Collision {
+                entry_id: "sub/a.md".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn self_and_descendant_moves_are_rejected() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("descendant"));
+        fs::create_dir_all(root.join("sub").join("inner")).unwrap();
+        fs::write(root.join("sub").join("inner").join("x.md"), "# x\n").unwrap();
+
+        // Folder into itself.
+        let err = rename_move_core(&state, "main", "sub", Some("sub"), Some("sub"))
+            .expect_err("self move");
+        assert!(matches!(err, FilesMutationError::InvalidMove { .. }));
+
+        // Folder into a descendant.
+        let err = rename_move_core(&state, "main", "sub", Some("sub/inner"), None)
+            .expect_err("descendant move");
+        assert!(matches!(err, FilesMutationError::InvalidMove { .. }));
+
+        // Nothing moved.
+        assert!(root.join("sub").join("inner").join("x.md").is_file());
+        assert!(root.join("sub").join("inner").is_dir());
+    }
+
+    #[test]
+    fn namespace_lane_set_is_sorted_unique_and_minimal() {
+        let src_parent = PathBuf::from("/w/b");
+        let dst_parent = PathBuf::from("/w/a");
+        let source = src_parent.join("f.md");
+
+        // Cross-parent file move: exactly the two parents, sorted.
+        assert_eq!(
+            namespace_lane_set(&source, false, &dst_parent),
+            vec![PathBuf::from("/w/a"), PathBuf::from("/w/b")]
+        );
+
+        // Same-parent rename collapses to ONE lane.
+        assert_eq!(
+            namespace_lane_set(&source, false, &src_parent),
+            vec![PathBuf::from("/w/b")]
+        );
+
+        // Folder move adds the canonical source directory itself, still
+        // sorted and unique.
+        let folder = PathBuf::from("/w/b/sub");
+        assert_eq!(
+            namespace_lane_set(&folder, true, &dst_parent),
+            vec![
+                PathBuf::from("/w/a"),
+                PathBuf::from("/w/b"),
+                PathBuf::from("/w/b/sub"),
+            ]
+        );
+
+        // Folder rename in place: parent + source dir, deduplicated.
+        assert_eq!(
+            namespace_lane_set(&folder, true, &src_parent),
+            vec![PathBuf::from("/w/b"), PathBuf::from("/w/b/sub")]
+        );
+    }
+
+    #[test]
+    fn concurrent_opposite_direction_moves_do_not_deadlock() {
+        let state = Arc::new(AppState::new());
+        let root = register_with_folder(&state, "main", &test_dir("opposite"));
+        fs::create_dir_all(root.join("x")).unwrap();
+        fs::create_dir_all(root.join("y")).unwrap();
+        fs::write(root.join("x").join("f1.md"), "# f1\n").unwrap();
+        fs::write(root.join("y").join("f2.md"), "# f2\n").unwrap();
+
+        // Reversed source/destination relationships: move f1 x->y while
+        // moving f2 y->x. Both lane sets are {x, y}; the sorted acquisition
+        // order serializes them without deadlock.
+        let (tx1, rx1) = std::sync::mpsc::channel();
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let s1 = Arc::clone(&state);
+        thread::spawn(move || {
+            let result = rename_move_core(&s1, "main", "x/f1.md", Some("y"), None);
+            let _ = tx1.send(result);
+        });
+        let s2 = Arc::clone(&state);
+        thread::spawn(move || {
+            let result = rename_move_core(&s2, "main", "y/f2.md", Some("x"), None);
+            let _ = tx2.send(result);
+        });
+
+        let r1 = rx1
+            .recv_timeout(Duration::from_secs(10))
+            .expect("move 1 must not deadlock");
+        let r2 = rx2
+            .recv_timeout(Duration::from_secs(10))
+            .expect("move 2 must not deadlock");
+        assert!(matches!(r1, Ok(MutationOutcome::Moved { .. })), "{r1:?}");
+        assert!(matches!(r2, Ok(MutationOutcome::Moved { .. })), "{r2:?}");
+        assert!(root.join("y").join("f1.md").is_file());
+        assert!(root.join("x").join("f2.md").is_file());
+    }
+
+    #[test]
+    fn non_owner_gets_already_open_and_no_filesystem_mutation() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "editor-1", &test_dir("non-owner"));
+        register_with_folder(&state, "editor-2", &root);
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        attach_session(&state, "editor-2", &root.join("a.md"));
+
+        // editor-1 tries to rename editor-2's active file.
+        assert_eq!(
+            rename_move_core(&state, "editor-1", "a.md", None, Some("b.md")),
+            Ok(MutationOutcome::AlreadyOpen {
+                window: "editor-2".to_owned(),
+                display_path: "a.md".to_owned(),
+            })
+        );
+        // No filesystem mutation, no ownership change.
+        assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "# a\n");
+        assert!(!root.join("b.md").exists());
+        let documents = state.lock_documents().unwrap();
+        assert_eq!(
+            documents.owner_of(&root.join("a.md")),
+            Some(&"editor-2".to_owned())
+        );
+    }
+
+    #[test]
+    fn owner_move_preserves_the_same_session_lineage() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "editor-1", &test_dir("owner-move"));
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        let session_id = attach_session(&state, "editor-1", &root.join("a.md"));
+
+        let outcome =
+            rename_move_core(&state, "editor-1", "a.md", Some("sub"), None).expect("owner move");
+        match outcome {
+            MutationOutcome::Moved {
+                entry_id,
+                session_id: Some(moved_session),
+            } => {
+                assert_eq!(entry_id, "sub/a.md");
+                assert_eq!(moved_session, session_id, "same FileSession lineage");
+            }
+            other => panic!("expected Moved with session, got {other:?}"),
+        }
+
+        let documents = state.lock_documents().unwrap();
+        assert_eq!(documents.owner_of(&root.join("a.md")), None);
+        assert_eq!(
+            documents.owner_of(&root.join("sub").join("a.md")),
+            Some(&"editor-1".to_owned())
+        );
+        let session = documents
+            .window(&"editor-1".to_owned())
+            .unwrap()
+            .active
+            .as_ref()
+            .unwrap();
+        assert_eq!(session.id, session_id);
+        assert_eq!(session.canonical_path, root.join("sub").join("a.md"));
+    }
+
+    #[test]
+    fn active_descendant_folder_is_rejected_for_rename_move_and_trash() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "editor-1", &test_dir("active-descendant"));
+        fs::create_dir_all(root.join("sub").join("inner")).unwrap();
+        fs::write(root.join("sub").join("inner").join("deep.md"), "# deep\n").unwrap();
+        // The caller's OWN active document lives inside the folder.
+        attach_session(&state, "editor-1", &root.join("sub").join("inner").join("deep.md"));
+
+        let err = rename_move_core(&state, "editor-1", "sub", None, Some("renamed"))
+            .expect_err("rename rejected");
+        assert!(matches!(err, FilesMutationError::ActiveDescendant { .. }));
+
+        // Moving INTO a descendant hits the descendant rule first - the
+        // binding validation order (descendant before active-ownership rules).
+        let err = rename_move_core(&state, "editor-1", "sub", Some("sub/inner"), None)
+            .expect_err("move rejected");
+        assert!(matches!(err, FilesMutationError::InvalidMove { .. }));
+
+        // Moving INTO a sibling keeps the active-descendant rejection.
+        fs::create_dir(root.join("sibling")).unwrap();
+        let err = rename_move_core(&state, "editor-1", "sub", Some("sibling"), None)
+            .expect_err("sibling move rejected");
+        assert!(matches!(err, FilesMutationError::ActiveDescendant { .. }));
+
+        let err = trash_entry_core(&state, "editor-1", "sub", None).expect_err("trash rejected");
+        assert!(matches!(err, FilesMutationError::ActiveDescendant { .. }));
+
+        // Nothing was mutated on the filesystem.
+        assert!(root.join("sub").join("inner").join("deep.md").is_file());
+        assert!(!root.join("renamed").exists());
+        let documents = state.lock_documents().unwrap();
+        assert!(documents
+            .owner_of(&root.join("sub").join("inner").join("deep.md"))
+            .is_some());
+    }
+
+    #[test]
+    fn exdev_maps_to_the_typed_cross_device_failure() {
+        // EXDEV (18) on unix / ERROR_NOT_SAME_DEVICE (17) on Windows is the
+        // typed recoverable cross-device failure; no copy+delete fallback
+        // exists anywhere in this core.
+        let exdev = io::Error::from_raw_os_error(if cfg!(unix) { 18 } else { 17 });
+        assert!(matches!(
+            map_rename_error(&exdev),
+            FilesMutationError::CrossDevice { .. }
+        ));
+
+        let other = io::Error::from_raw_os_error(13); // EACCES
+        assert!(matches!(
+            map_rename_error(&other),
+            FilesMutationError::MutationFailed { .. }
+        ));
+    }
+
+    #[test]
+    fn filesystem_success_with_stale_identity_is_recovery_error_without_rollback() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "editor-1", &test_dir("identity-failure"));
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        let session_id = attach_session(&state, "editor-1", &root.join("a.md"));
+
+        // The filesystem move succeeds first (simulate the exact core step)...
+        let old = root.join("a.md");
+        let new = root.join("moved.md");
+        fs::rename(&old, &new).expect("filesystem move");
+
+        // ...then the identity is invalidated before the update step (e.g. a
+        // racing lifecycle transition won).
+        {
+            let mut documents = state.lock_documents().unwrap();
+            documents.detach_session(&"editor-1".to_owned());
+        }
+
+        let err = apply_move_identity_under_documents(&state, "editor-1", &old, &new, session_id)
+            .expect_err("identity update must fail closed");
+        assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
+
+        // No rollback: the moved entry remains the valid filesystem copy, and
+        // no new ownership was fabricated.
+        assert!(new.is_file());
+        assert!(!old.exists());
+        let documents = state.lock_documents().unwrap();
+        assert!(documents.owner_of(&new).is_none());
+        assert!(documents
+            .window(&"editor-1".to_owned())
+            .unwrap()
+            .active
+            .is_none());
+    }
+
+    #[test]
+    fn poisoned_documents_at_identity_update_is_recovery_error() {
+        let state = Arc::new(AppState::new());
+        let root = register_with_folder(&state, "editor-1", &test_dir("poison-identity"));
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        let session_id = attach_session(&state, "editor-1", &root.join("a.md"));
+        let old = root.join("a.md");
+        let new = root.join("moved.md");
+        fs::rename(&old, &new).expect("filesystem move");
+
+        let state_for_panic = Arc::clone(&state);
+        let handle = thread::spawn(move || {
+            let _guard = state_for_panic
+                .lock_documents()
+                .expect("fresh Documents lock");
+            panic!("holder dies while holding Documents");
+        });
+        assert!(handle.join().is_err(), "holder must panic");
+
+        let err = apply_move_identity_under_documents(&state, "editor-1", &old, &new, session_id)
+            .expect_err("poisoned Documents must fail closed");
+        assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
+        // The filesystem result is still not rolled back.
+        assert!(new.is_file());
+    }
+
+    #[test]
+    fn create_markdown_file_is_no_clobber_and_returns_relative_entry_id() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("create-md"));
+        fs::write(root.join("Untitled.md"), "# original\n").unwrap();
+
+        // No-clobber: an existing name is a typed Exists, never overwritten.
+        let err = create_markdown_file_core(&state, "main", None, "Untitled.md")
+            .expect_err("must not clobber");
+        assert_eq!(
+            err,
+            FilesMutationError::Exists {
+                entry_id: "Untitled.md".to_owned()
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("Untitled.md")).unwrap(),
+            "# original\n"
+        );
+
+        // Success returns the Rust-issued relative entry id.
+        let outcome =
+            create_markdown_file_core(&state, "main", Some("sub"), "New.md");
+        // sub does not exist yet: destination parent unavailable.
+        assert!(matches!(outcome, Err(FilesMutationError::EntryUnavailable { .. })));
+        fs::create_dir(root.join("sub")).unwrap();
+        let outcome =
+            create_markdown_file_core(&state, "main", Some("sub"), "New.md").expect("create");
+        assert_eq!(
+            outcome,
+            CreateOutcome::Created {
+                entry_id: "sub/New.md".to_owned()
+            }
+        );
+        assert!(root.join("sub").join("New.md").is_file());
+
+        // A non-Markdown name is rejected up front.
+        assert!(matches!(
+            create_markdown_file_core(&state, "main", None, "notes.txt"),
+            Err(FilesMutationError::InvalidName { .. })
+        ));
+    }
+
+    #[test]
+    fn create_folder_is_no_clobber_and_returns_relative_entry_id() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("create-dir"));
+        fs::create_dir(root.join("existing")).unwrap();
+
+        assert_eq!(
+            create_folder_core(&state, "main", None, "existing"),
+            Err(FilesMutationError::Exists {
+                entry_id: "existing".to_owned()
+            })
+        );
+        assert_eq!(
+            create_folder_core(&state, "main", None, "fresh"),
+            Ok(CreateOutcome::Created {
+                entry_id: "fresh".to_owned()
+            })
+        );
+        assert!(root.join("fresh").is_dir());
+    }
+
+    #[test]
+    fn trash_active_file_without_protection_attestation_is_rejected() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "editor-1", &test_dir("trash-protect"));
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        let session_id = attach_session(&state, "editor-1", &root.join("a.md"));
+
+        // No attestation and a wrong-session attestation are both rejected
+        // with no filesystem mutation (the controller runs the
+        // quiet-protection gate and retries only after it passed).
+        for bad in [None, Some(Uuid::new_v4())] {
+            let err = trash_entry_core(&state, "editor-1", "a.md", bad)
+                .expect_err("protection gate must be required");
+            assert!(matches!(err, FilesMutationError::ProtectionRequired { .. }));
+        }
+        assert!(root.join("a.md").is_file());
+        let documents = state.lock_documents().unwrap();
+        assert_eq!(
+            documents.owner_of(&root.join("a.md")),
+            Some(&"editor-1".to_owned())
+        );
+        assert_eq!(
+            documents
+                .window(&"editor-1".to_owned())
+                .unwrap()
+                .active
+                .as_ref()
+                .unwrap()
+                .id,
+            session_id
+        );
+    }
+
+    #[test]
+    fn trash_failure_leaves_identity_unchanged() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "editor-1", &test_dir("trash-fail"));
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        let session_id = attach_session(&state, "editor-1", &root.join("a.md"));
+
+        // The system-Trash mutation itself fails after every validation
+        // passed (injected through the internal seam; the production path is
+        // the real `trash` crate exercised by the other trash tests).
+        let failing_delete = |path: &Path| {
+            assert!(path.ends_with("a.md"));
+            Err(FilesMutationError::mutation_failed(
+                "simulated system-trash failure",
+            ))
+        };
+        let err = trash_entry_core_with(
+            &state,
+            "editor-1",
+            "a.md",
+            Some(session_id),
+            failing_delete,
+        )
+        .expect_err("trash must fail");
+        assert!(matches!(err, FilesMutationError::MutationFailed { .. }));
+
+        // Identity and editor state are unchanged.
+        assert!(root.join("a.md").is_file());
+        let documents = state.lock_documents().unwrap();
+        assert_eq!(
+            documents.owner_of(&root.join("a.md")),
+            Some(&"editor-1".to_owned())
+        );
+        assert_eq!(
+            documents
+                .window(&"editor-1".to_owned())
+                .unwrap()
+                .active
+                .as_ref()
+                .unwrap()
+                .id,
+            session_id
+        );
+    }
+
+    #[test]
+    fn trash_success_with_cleanup_failure_is_recovery_error_and_never_restores() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "editor-1", &test_dir("trash-cleanup-fail"));
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        let session_id = attach_session(&state, "editor-1", &root.join("a.md"));
+
+        // Filesystem trash succeeded (entry gone); before the cleanup step a
+        // racing transition replaced the window's active session.
+        fs::remove_file(root.join("a.md")).expect("simulate the trashed entry");
+        {
+            let mut documents = state.lock_documents().unwrap();
+            documents.detach_session(&"editor-1".to_owned());
+        }
+
+        let err = trash_cleanup_identity_under_documents(
+            &state,
+            "editor-1",
+            &root.join("a.md"),
+            session_id,
+        )
+        .expect_err("cleanup must fail closed");
+        assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
+
+        // No ownership was fabricated for the trashed path.
+        let documents = state.lock_documents().unwrap();
+        assert!(documents.owner_of(&root.join("a.md")).is_none());
+    }
+
+    #[test]
+    fn active_file_trash_outcomes_differ_for_main_and_editor_windows() {
+        let shared = test_dir("trash-outcomes");
+        fs::create_dir_all(shared.join("ws")).unwrap();
+        fs::create_dir_all(shared.join("ext")).unwrap();
+        let state = AppState::new();
+        let main_root = register_with_folder(&state, "main", &shared.join("ws"));
+        fs::write(main_root.join("home.md"), "# home\n").unwrap();
+        let main_session = attach_session(&state, "main", &main_root.join("home.md"));
+
+        let editor_root = register_with_folder(&state, "editor-1", &shared.join("ext"));
+        fs::write(editor_root.join("doc.md"), "# doc\n").unwrap();
+        let editor_session = attach_session(&state, "editor-1", &editor_root.join("doc.md"));
+
+        // main: owner + protection passed -> trashed with EnterUntitled
+        // follow-up, identity cleared with clear-active semantics.
+        assert_eq!(
+            trash_entry_core(&state, "main", "home.md", Some(main_session)).expect("trash"),
+            TrashOutcome::Trashed {
+                follow_up: Some(TrashFollowUp::EnterUntitled)
+            }
+        );
+        {
+            let documents = state.lock_documents().unwrap();
+            assert!(documents.owner_of(&main_root.join("home.md")).is_none());
+            let window = documents.window(&"main".to_owned()).unwrap();
+            assert!(window.active.is_none());
+            assert_eq!(window.epoch, 1, "identity commit advances the epoch");
+            // FolderContext is kept: main stays the Workspace Home.
+            assert!(window.folder.is_some());
+        }
+
+        // editor-*: owner + protection passed -> trashed with the typed
+        // DestroyWindow follow-up; no secondary Untitled is produced here.
+        assert_eq!(
+            trash_entry_core(&state, "editor-1", "doc.md", Some(editor_session)).expect("trash"),
+            TrashOutcome::Trashed {
+                follow_up: Some(TrashFollowUp::DestroyWindow)
+            }
+        );
+        {
+            let documents = state.lock_documents().unwrap();
+            assert!(documents.owner_of(&editor_root.join("doc.md")).is_none());
+            assert!(documents
+                .window(&"editor-1".to_owned())
+                .unwrap()
+                .active
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn unopened_entry_trash_has_no_follow_up_and_touches_no_documents_identity() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("trash-plain"));
+        fs::write(root.join("loose.md"), "# loose\n").unwrap();
+
+        assert_eq!(
+            trash_entry_core(&state, "main", "loose.md", None).expect("trash"),
+            TrashOutcome::Trashed { follow_up: None }
+        );
+        assert!(!root.join("loose.md").exists());
+        let documents = state.lock_documents().unwrap();
+        assert!(documents.path_owners.is_empty());
+    }
+
+    #[test]
+    fn non_owner_trash_gets_already_open_without_filesystem_mutation() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "editor-1", &test_dir("trash-non-owner"));
+        register_with_folder(&state, "editor-2", &root);
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        attach_session(&state, "editor-2", &root.join("a.md"));
+
+        assert_eq!(
+            trash_entry_core(&state, "editor-1", "a.md", None),
+            Ok(TrashOutcome::AlreadyOpen {
+                window: "editor-2".to_owned(),
+                display_path: "a.md".to_owned(),
+            })
+        );
+        assert!(root.join("a.md").is_file());
+    }
+
+    #[test]
+    fn reveal_resolves_only_and_touches_no_identity() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("reveal"));
+        fs::write(root.join("a.md"), "# a\n").unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+
+        let resolved = reveal_entry_core(&state, "main", "a.md").expect("resolve");
+        assert_eq!(resolved, root.join("a.md"));
+        let resolved = reveal_entry_core(&state, "main", "sub").expect("resolve folder");
+        assert_eq!(resolved, root.join("sub"));
+
+        // Invalid / escaping ids are rejected; the resolved path is a
+        // Rust-side value only - the reveal side effect runs in the command
+        // layer through the opener plugin.
+        assert!(matches!(
+            reveal_entry_core(&state, "main", "../escape.md"),
+            Err(FilesMutationError::EntryUnavailable { .. })
+        ));
+        let epoch_before = state
+            .lock_documents()
+            .unwrap()
+            .window(&"main".to_owned())
+            .unwrap()
+            .epoch;
+        let _ = reveal_entry_core(&state, "main", "a.md").unwrap();
+        assert_eq!(
+            state
+                .lock_documents()
+                .unwrap()
+                .window(&"main".to_owned())
+                .unwrap()
+                .epoch,
+            epoch_before,
+            "reveal never advances identity state"
+        );
+    }
+
+    #[test]
+    fn malformed_names_entries_and_missing_context_fail_typed() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("typed-failures"));
+
+        for bad_name in ["", "..", "a/b.md", "/abs.md", "."] {
+            assert!(
+                matches!(
+                    rename_move_core(&state, "main", "a.md", None, Some(bad_name)),
+                    Err(FilesMutationError::InvalidName { .. })
+                ),
+                "basename {bad_name:?} must be invalid"
+            );
+        }
+        for bad_entry in ["", "..", "missing.md", "sub/../a.md"] {
+            assert!(
+                matches!(
+                    rename_move_core(&state, "main", bad_entry, None, Some("b.md")),
+                    Err(FilesMutationError::EntryUnavailable { .. })
+                ),
+                "entry {bad_entry:?} must be unavailable"
+            );
+        }
+        // No FolderContext.
+        register(&state, "editor-9");
+        assert_eq!(
+            rename_move_core(&state, "editor-9", "a.md", None, Some("b.md")),
+            Err(FilesMutationError::NoFolderContext)
+        );
+        // Unregistered caller fails closed.
+        assert!(matches!(
+            rename_move_core(&state, "editor-99", "a.md", None, Some("b.md")),
+            Err(FilesMutationError::RecoveryError { .. })
+        ));
+    }
+
+    #[test]
+    fn outcomes_and_errors_serialize_with_stable_kinds() {
+        assert_eq!(
+            serde_json::to_string(&MutationOutcome::Unchanged {
+                entry_id: "a.md".to_owned()
+            })
+            .unwrap(),
+            r#"{"kind":"unchanged","entryId":"a.md"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&MutationOutcome::Moved {
+                entry_id: "sub/b.md".to_owned(),
+                session_id: None,
+            })
+            .unwrap(),
+            r#"{"kind":"moved","entryId":"sub/b.md","sessionId":null}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&MutationOutcome::AlreadyOpen {
+                window: "editor-2".to_owned(),
+                display_path: "a.md".to_owned(),
+            })
+            .unwrap(),
+            r#"{"kind":"already-open","window":"editor-2","displayPath":"a.md"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&TrashOutcome::Trashed {
+                follow_up: Some(TrashFollowUp::EnterUntitled)
+            })
+            .unwrap(),
+            r#"{"kind":"trashed","followUp":"enter-untitled"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&TrashOutcome::Trashed { follow_up: None }).unwrap(),
+            r#"{"kind":"trashed","followUp":null}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&CreateOutcome::Created {
+                entry_id: "New.md".to_owned()
+            })
+            .unwrap(),
+            r#"{"kind":"created","entryId":"New.md"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&FilesMutationError::NoFolderContext).unwrap(),
+            r#"{"kind":"no-folder-context"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&FilesMutationError::Collision {
+                entry_id: "b.md".to_owned()
+            })
+            .unwrap(),
+            r#"{"kind":"collision","entryId":"b.md"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&FilesMutationError::CrossDevice {
+                message: "exdev".to_owned()
+            })
+            .unwrap(),
+            r#"{"kind":"cross-device","message":"exdev"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&FilesMutationError::ProtectionRequired {
+                message: "gate".to_owned()
+            })
+            .unwrap(),
+            r#"{"kind":"protection-required","message":"gate"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&FilesMutationError::ActiveDescendant {
+                message: "active".to_owned()
+            })
+            .unwrap(),
+            r#"{"kind":"active-descendant","message":"active"}"#
+        );
+    }
+}
