@@ -37,6 +37,8 @@ For current R8 work, start with:
 
 If binding documents conflict, do not guess. Report the conflict.
 
+For high-risk async/concurrency/lifecycle work, including reused identities/generations, cancellation/retry, or native callbacks, a frozen transition/ownership contract must exist in the binding plan or task before coding. It must identify the relevant states/events, the unique transition owner, identity/generation scope, stale-event behavior, partial-failure/cancellation behavior, and what counts as completed success. If that contract is missing or incomplete, do not invent the transition semantics; report the gap to ChatGPT.
+
 ## 3. Implementation rules
 
 - Work only on the requested slice/checkpoint.
@@ -55,6 +57,14 @@ Core authority rules:
 - Do not create a second Markdown store, FileSession registry, path-owner registry, lifecycle controller, command bus, service layer, or generic renderer filesystem bridge.
 - Do not change lifecycle/file-safety algorithms as a side effect of UI work.
 - No platform/WebView workaround without a reproduced supported-platform defect and review.
+
+High-risk async/concurrency invariants:
+
+- An async callback may mutate only the identity/generation/token it belongs to.
+- A stale callback/event must not retarget or mutate newer state.
+- One semantic state transition has one owner.
+- Authoritative cleanup already completed by another owner must not be replayed by a stale owner.
+- Success may be returned only after the complete semantic transition has finished, not after an intermediate readiness step.
 
 ## 4. UI rules
 
