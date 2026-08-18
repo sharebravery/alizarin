@@ -51,12 +51,14 @@ function renderTitlebar(
       TitlebarProps,
       | 'onNewDocument'
       | 'onOpenFile'
-      | 'onOpenFolder'
       | 'onSave'
       | 'onSaveAs'
       | 'hasRecoveryCandidates'
       | 'onRecoverChanges'
       | 'onGoToWorkspace'
+      | 'onOpenSettings'
+      | 'showWordCount'
+      | 'wordCount'
       | 'isMain'
       | 'onOpenError'
     >
@@ -72,6 +74,9 @@ function renderTitlebar(
     hasRecoveryCandidates: false,
     onRecoverChanges: vi.fn(),
     onGoToWorkspace: vi.fn(),
+    onOpenSettings: undefined,
+    showWordCount: false,
+    wordCount: null,
     onOpenError: vi.fn(),
     ...handlers,
   }
@@ -346,6 +351,42 @@ describe('Titlebar overflow menu (R4F)', () => {
 
     expect(menuItem('document-menu-recover-changes')).toBeNull()
     expect(menuItem('document-menu')?.querySelectorAll('[role="menuitem"]')).toHaveLength(4)
+  })
+
+  it('renders Settings… menu item and routes to onOpenSettings', () => {
+    const onOpenSettings = vi.fn()
+    renderTitlebar(state(), { onOpenSettings })
+    openMenu()
+
+    const settingsItem = menuItem('document-menu-settings')
+    expect(settingsItem).not.toBeNull()
+    expect(settingsItem?.textContent).toContain('Settings…')
+
+    act(() => {
+      ;(settingsItem as HTMLButtonElement).click()
+    })
+
+    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+    expect(menuItem('document-menu')).toBeNull()
+  })
+
+  it('renders word count when showWordCount is true and wordCount is provided', () => {
+    renderTitlebar(state(), { showWordCount: true, wordCount: 1 })
+    const countEl = container.querySelector('[data-testid="titlebar-word-count"]')
+    expect(countEl).not.toBeNull()
+    expect(countEl?.textContent).toBe('1 word')
+
+    renderTitlebar(state(), { showWordCount: true, wordCount: 42 })
+    const countEl2 = container.querySelector('[data-testid="titlebar-word-count"]')
+    expect(countEl2?.textContent).toBe('42 words')
+  })
+
+  it('hides word count when showWordCount is false or wordCount is null', () => {
+    renderTitlebar(state(), { showWordCount: false, wordCount: 42 })
+    expect(container.querySelector('[data-testid="titlebar-word-count"]')).toBeNull()
+
+    renderTitlebar(state(), { showWordCount: true, wordCount: null })
+    expect(container.querySelector('[data-testid="titlebar-word-count"]')).toBeNull()
   })
 })
 

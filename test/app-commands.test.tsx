@@ -99,17 +99,19 @@ vi.mock('@/platform', () => ({
     preferences: {
       getPreferences: vi.fn().mockResolvedValue({
         theme: 'pure',
-        editorTextSize: 'medium',
-        sidebarView: 'files',
-        sidebarSeed: 1,
-        sidebarPreferredWidth: 260,
+        editorTextSize: 16,
+        showWordCount: false,
+        rememberSidebarState: true,
+        sidebarSeed: { open: false, preferredWidth: 232, view: 'files' },
+        workspaceFolder: null,
       }),
       updatePreferences: vi.fn().mockResolvedValue({
         theme: 'pure',
-        editorTextSize: 'medium',
-        sidebarView: 'files',
-        sidebarSeed: 1,
-        sidebarPreferredWidth: 260,
+        editorTextSize: 16,
+        showWordCount: false,
+        rememberSidebarState: true,
+        sidebarSeed: { open: false, preferredWidth: 232, view: 'files' },
+        workspaceFolder: null,
       }),
       getWorkspaceRuntime: vi.fn().mockResolvedValue({
         configuredWorkspace: '/workspace',

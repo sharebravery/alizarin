@@ -24,7 +24,7 @@
   background: var(--paper);
   color: var(--ink-2);
   font-family: var(--editor-font);
-  font-size: 16px;
+  font-size: var(--editor-size, 16px);
   line-height: 1.78;
   letter-spacing: -0.006em;
   caret-color: var(--accent);
@@ -55,7 +55,7 @@
 /* ---- Headings (DESIGN_HANDOFF §5) ---- */
 .alizarin-editor .milkdown h1 {
   margin: 0 0 28px;
-  font-size: 35px;
+  font-size: 2.1875em;
   line-height: 1.15;
   font-weight: 720;
   letter-spacing: -0.045em;
@@ -63,7 +63,7 @@
 }
 .alizarin-editor .milkdown h2 {
   margin: 42px 0 13px;
-  font-size: 23px;
+  font-size: 1.4375em;
   line-height: 1.3;
   font-weight: 680;
   letter-spacing: -0.03em;
@@ -71,7 +71,7 @@
 }
 .alizarin-editor .milkdown h3 {
   margin: 31px 0 10px;
-  font-size: 18px;
+  font-size: 1.125em;
   line-height: 1.35;
   font-weight: 660;
   color: var(--ink);
@@ -80,7 +80,7 @@
 .alizarin-editor .milkdown h5,
 .alizarin-editor .milkdown h6 {
   margin: 26px 0 9px;
-  font-size: 16px;
+  font-size: 1em;
   font-weight: 640;
   color: var(--ink);
 }

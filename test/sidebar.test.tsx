@@ -153,4 +153,32 @@ describe('Sidebar shell', () => {
         .length,
     ).toBe(listCallsBeforeSwitch)
   })
+
+  it('renders settings footer button and invokes onOpenSettings on click', async () => {
+    const onOpenSettings = vi.fn()
+    act(() => {
+      root.render(
+        <SidebarProvider>
+          <Sidebar
+            sessionId={null}
+            onOpenFolderEntry={() => Promise.resolve({ kind: 'canceled' })}
+            onRecoveryError={vi.fn()}
+            onOpenSettings={onOpenSettings}
+          />
+        </SidebarProvider>,
+      )
+    })
+    await flush()
+
+    const settingsBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-settings-button"]',
+    )
+    expect(settingsBtn).not.toBeNull()
+    expect(settingsBtn?.textContent).toContain('Settings')
+
+    act(() => {
+      settingsBtn?.click()
+    })
+    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+  })
 })

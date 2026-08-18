@@ -11,7 +11,15 @@ import { RecoveryNoticeBanner } from '@/components/RecoveryNoticeBanner'
 import { RecoveryCandidatesDialog } from '@/components/RecoveryCandidatesDialog'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { platform, type RecoveryCandidate } from '@/platform'
+import { SettingsDialog } from '@/components/SettingsDialog'
+import { countWords } from '@/editor'
+import {
+  platform,
+  type PreferencesUpdate,
+  type PreferencesV1,
+  type RecoveryCandidate,
+  type WorkspaceRuntimeSnapshot,
+} from '@/platform'
 import type {
   DocumentLifecycleState,
   FolderEntryOpenOutcome,
@@ -184,6 +192,130 @@ function App() {
   const [lifecycleState, setLifecycleState] = useState<DocumentLifecycleState | null>(null)
   const [recoveryCandidates, setRecoveryCandidates] = useState<RecoveryCandidate[]>([])
   const [recoveryDialogOpen, setRecoveryDialogOpen] = useState(false)
+  const [preferences, setPreferences] = useState<PreferencesV1 | null>(null)
+  const [workspaceRuntime, setWorkspaceRuntime] = useState<WorkspaceRuntimeSnapshot | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [workspaceChangedThisSession, setWorkspaceChangedThisSession] = useState(false)
+  const [wordCount, setWordCount] = useState<number | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    if (typeof platform.preferences?.getPreferences === 'function') {
+      void platform.preferences
+        .getPreferences()
+        .then((prefs) => {
+          if (cancelled) return
+          setPreferences(prefs)
+          document.documentElement.dataset.theme = prefs.theme
+          document.documentElement.style.setProperty(
+            '--editor-size',
+            `${prefs.editorTextSize}px`,
+          )
+        })
+        .catch(() => {})
+    }
+    if (typeof platform.preferences?.getWorkspaceRuntime === 'function') {
+      void platform.preferences
+        .getWorkspaceRuntime()
+        .then((runtime) => {
+          if (cancelled) return
+          setWorkspaceRuntime(runtime)
+        })
+        .catch(() => {})
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (typeof platform.preferences?.onPreferencesChanged !== 'function') {
+      return
+    }
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    void platform.preferences
+      .onPreferencesChanged((newPrefs) => {
+        if (cancelled) return
+        setPreferences(newPrefs)
+        document.documentElement.dataset.theme = newPrefs.theme
+        document.documentElement.style.setProperty(
+          '--editor-size',
+          `${newPrefs.editorTextSize}px`,
+        )
+      })
+      .then((cleanup) => {
+        if (cancelled) cleanup()
+        else unlisten = cleanup
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [])
+
+  const updateWordCount = useCallback(() => {
+    const host = editorHostRef.current
+    if (!host || host.isDestroyed()) {
+      return
+    }
+    const res = host.getMarkdown()
+    if (res && res.ok) {
+      setWordCount(countWords(res.markdown))
+    }
+  }, [])
+
+  useEffect(() => {
+    if (preferences?.showWordCount) {
+      updateWordCount()
+    }
+  }, [preferences?.showWordCount, updateWordCount, lifecycleState?.editRevision])
+
+  useEffect(() => {
+    const host = editorHostRef.current
+    if (!host) return
+    return host.onUserEdit(() => {
+      if (preferences?.showWordCount) {
+        updateWordCount()
+      }
+    })
+  }, [preferences?.showWordCount, updateWordCount])
+
+  const handleUpdatePreferences = useCallback((update: PreferencesUpdate) => {
+    if (typeof platform.preferences?.updatePreferences === 'function') {
+      void platform.preferences
+        .updatePreferences(update)
+        .then((newPrefs) => {
+          setPreferences(newPrefs)
+          document.documentElement.dataset.theme = newPrefs.theme
+          document.documentElement.style.setProperty(
+            '--editor-size',
+            `${newPrefs.editorTextSize}px`,
+          )
+        })
+        .catch(() => {})
+    }
+  }, [])
+
+  const handleChooseWorkspaceFolder = useCallback(async () => {
+    if (typeof platform.preferences?.chooseWorkspaceFolder === 'function') {
+      try {
+        const result = await platform.preferences.chooseWorkspaceFolder()
+        if (result.kind === 'selected') {
+          setPreferences(result.preferences)
+          setWorkspaceChangedThisSession(true)
+        }
+      } catch {
+        // Picker errors handled gracefully
+      }
+    }
+  }, [])
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true)
+  }, [])
+
   const blockingDialogOpen =
     lifecycleError !== null || recoveryDialogOpen
   // Read live at keydown time so the single registered listener always sees
@@ -501,6 +633,9 @@ function App() {
         } else if (key === '/' || event.code === 'Slash') {
           event.preventDefault()
           handleToggleSourceMode()
+        } else if (key === ',' || event.code === 'Comma') {
+          event.preventDefault()
+          handleOpenSettings()
         }
       }
     }
@@ -514,6 +649,7 @@ function App() {
     handleSave,
     handleSaveAs,
     handleToggleSourceMode,
+    handleOpenSettings,
   ])
 
   const bindDocumentPort = useCallback((port: DocumentPort) => {
@@ -544,6 +680,7 @@ function App() {
           onOpenFolderEntry={handleOpenFolderEntry}
           onRecoveryError={handleReportRecoveryError}
           outlinePort={outlinePort}
+          onOpenSettings={handleOpenSettings}
         />
         <div className="flex min-w-0 flex-1 flex-col">
           <Titlebar
@@ -558,6 +695,9 @@ function App() {
             onRecoverChanges={handleOpenRecoveryDialog}
             onToggleSourceMode={handleToggleSourceMode}
             onGoToWorkspace={handleGoToWorkspace}
+            onOpenSettings={handleOpenSettings}
+            showWordCount={preferences?.showWordCount ?? false}
+            wordCount={wordCount}
             onOpenError={handleOpenError}
           />
           {/* min-h-0 keeps the editor pane height-constrained inside the
@@ -609,6 +749,15 @@ function App() {
           candidates={recoveryCandidates}
           onOpenCandidate={handleRestoreRecovery}
           onClose={() => setRecoveryDialogOpen(false)}
+        />
+        <SettingsDialog
+          open={settingsOpen}
+          preferences={preferences}
+          effectiveWorkspaceRoot={workspaceRuntime?.effectiveRoot ?? null}
+          workspaceChangedThisSession={workspaceChangedThisSession}
+          onClose={() => setSettingsOpen(false)}
+          onUpdatePreferences={handleUpdatePreferences}
+          onChooseWorkspaceFolder={handleChooseWorkspaceFolder}
         />
       </SidebarProvider>
     </TooltipProvider>

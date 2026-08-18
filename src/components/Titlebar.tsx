@@ -77,6 +77,9 @@ export type TitlebarProps = {
   onRecoverChanges?: () => void
   onToggleSourceMode?: () => void
   onGoToWorkspace?: () => void
+  onOpenSettings?: () => void
+  showWordCount?: boolean
+  wordCount?: number | null
   /** Reopen the existing recoverable conflict/error dialog, when active. */
   onOpenError: () => void
 }
@@ -93,6 +96,9 @@ export function Titlebar({
   onRecoverChanges,
   onToggleSourceMode,
   onGoToWorkspace,
+  onOpenSettings,
+  showWordCount = false,
+  wordCount = null,
   onOpenError,
 }: TitlebarProps) {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
@@ -114,6 +120,7 @@ export function Titlebar({
     save: isMac ? '⌘S' : 'Ctrl+S',
     saveAs: isMac ? '⇧⌘S' : 'Ctrl+Shift+S',
     toggleSourceMode: isMac ? '⌘/' : 'Ctrl+/',
+    settings: isMac ? '⌘,' : 'Ctrl+,',
   }
   const warningLabel =
     state?.saveState === 'conflict'
@@ -210,6 +217,15 @@ export function Titlebar({
 
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <div className="flex items-center justify-self-end" data-tauri-drag-region>
+          {showWordCount && wordCount != null && (
+            <span
+              className="mr-2 select-none truncate text-[10px] text-faint max-[900px]:hidden"
+              data-tauri-drag-region
+              data-testid="titlebar-word-count"
+            >
+              {wordCount === 1 ? '1 word' : `${wordCount.toLocaleString()} words`}
+            </span>
+          )}
           <Tooltip>
             <TooltipTrigger
               render={
@@ -308,6 +324,19 @@ export function Titlebar({
                 onClick={() => run(onGoToWorkspace)}
               >
                 <span>{lifecycleCopy.documentMenu.goToWorkspace}</span>
+              </DropdownMenuItem>
+            </>
+          )}
+          {onOpenSettings && (
+            <>
+              <DropdownMenuSeparator className="mx-0.5 my-1 bg-hairline" />
+              <DropdownMenuItem
+                className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+                data-testid="document-menu-settings"
+                onClick={() => run(onOpenSettings)}
+              >
+                <span>{lifecycleCopy.documentMenu.settings}</span>
+                <span className="text-[9px] text-faint">{shortcut.settings}</span>
               </DropdownMenuItem>
             </>
           )}

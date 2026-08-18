@@ -68,7 +68,7 @@ export const sourceTheme = EditorView.theme({
     backgroundColor: 'var(--paper, #ffffff)',
     color: 'var(--ink-2, #323235)',
     fontFamily: 'var(--mono-font, ui-monospace, monospace)',
-    fontSize: '14px',
+    fontSize: 'var(--editor-size, 16px)',
     lineHeight: '1.7',
   },
   '.cm-scroller': {
