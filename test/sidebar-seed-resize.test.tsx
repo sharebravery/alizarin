@@ -659,7 +659,7 @@ describe('R8A4: Sidebar Seed and Resize', () => {
       })
     })
 
-    it('pointercancel cleanly terminates drag without saving corrupted width', async () => {
+    it('divider click without drag does not change preferred width and does not write seed', async () => {
       Object.assign(mockPreferences, {
         rememberSidebarState: true,
         sidebarSeed: {
@@ -677,22 +677,88 @@ describe('R8A4: Sidebar Seed and Resize', () => {
       const handle = document.querySelector<HTMLDivElement>('[data-testid="sidebar-resize-handle"]')
       updatePreferencesCalls = []
 
+      // Click: pointerdown then pointerup at same clientX without moving
       act(() => {
         handle?.dispatchEvent(
           new PointerEvent('pointerdown', { clientX: 240, button: 0, bubbles: true }),
         )
       })
-      expect(useUiStore.getState().isResizing).toBe(true)
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(240)
 
       act(() => {
         handle?.dispatchEvent(
-          new PointerEvent('pointercancel', { clientX: 350, button: 0, bubbles: true }),
+          new PointerEvent('pointerup', { clientX: 240, button: 0, bubbles: true }),
         )
       })
       await flush()
 
-      expect(useUiStore.getState().isResizing).toBe(false)
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(240)
+      // Exactly 0 persistence calls when clicked without drag
       expect(updatePreferencesCalls).toHaveLength(0)
+    })
+
+    it('pointercancel cleanly terminates drag, restores original width, and subsequent actions do not leak canceled width', async () => {
+      Object.assign(mockPreferences, {
+        rememberSidebarState: true,
+        sidebarSeed: {
+          open: true,
+          preferredWidth: 250,
+          view: 'files',
+        },
+      })
+
+      act(() => {
+        root.render(<App />)
+      })
+      await flush()
+
+      const handle = document.querySelector<HTMLDivElement>('[data-testid="sidebar-resize-handle"]')
+      updatePreferencesCalls = []
+
+      // 1. Pointer down at 250
+      act(() => {
+        handle?.dispatchEvent(
+          new PointerEvent('pointerdown', { clientX: 250, button: 0, bubbles: true }),
+        )
+      })
+      expect(useUiStore.getState().isResizing).toBe(true)
+
+      // 2. Drag to 330
+      act(() => {
+        handle?.dispatchEvent(
+          new PointerEvent('pointermove', { clientX: 330, button: 0, bubbles: true }),
+        )
+      })
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(330)
+
+      // 3. Pointer cancel fires (e.g. system gesture / blur)
+      act(() => {
+        handle?.dispatchEvent(
+          new PointerEvent('pointercancel', { clientX: 330, button: 0, bubbles: true }),
+        )
+      })
+      await flush()
+
+      // Width is cleanly restored to 250, no persistence
+      expect(useUiStore.getState().isResizing).toBe(false)
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(250)
+      expect(updatePreferencesCalls).toHaveLength(0)
+
+      // 4. Now toggle sidebar tab to Outline - must persist the restored 250 width, NOT the cancelled 330 width!
+      const outlineTab = document.querySelector<HTMLButtonElement>('[data-testid="sidebar-tab-outline"]')
+      act(() => {
+        outlineTab?.click()
+      })
+      await flush()
+
+      expect(updatePreferencesCalls).toHaveLength(1)
+      expect(updatePreferencesCalls[0]).toEqual({
+        sidebarSeed: {
+          open: true,
+          preferredWidth: 250,
+          view: 'outline',
+        },
+      })
     })
   })
 
@@ -757,6 +823,67 @@ describe('R8A4: Sidebar Seed and Resize', () => {
       expect(useUiStore.getState().sidebarOpen).toBe(true)
       expect(useUiStore.getState().sidebarPreferredWidth).toBe(295)
       expect(useUiStore.getState().sidebarView).toBe('outline')
+    })
+  })
+
+  describe('6. Responsive effective width invariants', () => {
+    it('preserves preferred=200 without widening and preserves preferred=300 without overwriting seed', async () => {
+      // 1. Preferred width 200
+      Object.assign(mockPreferences, {
+        rememberSidebarState: true,
+        sidebarSeed: {
+          open: true,
+          preferredWidth: 200,
+          view: 'files',
+        },
+      })
+
+      act(() => {
+        root.render(<App />)
+      })
+      await flush()
+
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(200)
+      const shell = document.querySelector('[data-testid="alizarin-shell"]') as HTMLElement
+      expect(shell.style.getPropertyValue('--sidebar-width')).toBe('200px')
+      expect(mockPreferences.sidebarSeed.preferredWidth).toBe(200)
+
+      // Unmount
+      act(() => {
+        root.unmount()
+      })
+      container.remove()
+
+      // 2. Preferred width 300
+      Object.assign(mockPreferences, {
+        rememberSidebarState: true,
+        sidebarSeed: {
+          open: true,
+          preferredWidth: 300,
+          view: 'files',
+        },
+      })
+      useUiStore.setState({
+        sidebarOpen: false,
+        sidebarView: 'files',
+        sidebarPreferredWidth: DEFAULT_SIDEBAR_WIDTH,
+        sidebarInitialized: false,
+        isResizing: false,
+      })
+
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      root = createRoot(container)
+
+      act(() => {
+        root.render(<App />)
+      })
+      await flush()
+
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(300)
+      const shell300 = document.querySelector('[data-testid="alizarin-shell"]') as HTMLElement
+      expect(shell300.style.getPropertyValue('--sidebar-width')).toBe('300px')
+      expect(mockPreferences.sidebarSeed.preferredWidth).toBe(300)
     })
   })
 })

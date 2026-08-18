@@ -21,7 +21,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
-import { useUiStore, clampSidebarWidth } from "@/stores/ui-store"
+import { useUiStore, clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH } from "@/stores/ui-store"
 import { PanelLeftIcon } from "lucide-react"
 
 // Alizarin adaptation (R6B_SHADCN_SIDEBAR.md §4.5): desktop width comes from
@@ -208,7 +208,7 @@ function Sidebar({
       <div
         data-slot="sidebar-gap"
         className={cn(
-          "relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear max-lg:w-(--sidebar-width-compact)",
+          "relative w-(--sidebar-width-effective) bg-transparent transition-[width] duration-200 ease-linear",
           "group-data-[resizing=true]/sidebar-wrapper:transition-none",
           "group-data-[collapsible=offcanvas]:w-0",
           "group-data-[side=right]:rotate-180",
@@ -221,10 +221,10 @@ function Sidebar({
         data-slot="sidebar-container"
         data-side={side}
         className={cn(
-          "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear max-lg:w-(--sidebar-width-compact)",
+          "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width-effective) transition-[left,right,width] duration-200 ease-linear",
           "group-data-[resizing=true]/sidebar-wrapper:transition-none",
-          "data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] max-lg:data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width-compact)*-1)]",
-          "data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] max-lg:data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width-compact)*-1)]",
+          "data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width-effective)*-1)]",
+          "data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width-effective)*-1)]",
           "min-[720px]:flex",
           // Adjust the padding for floating and inset variants.
           variant === "floating" || variant === "inset"
@@ -308,66 +308,95 @@ function SidebarResizeHandle({
   const setIsResizing = useUiStore((s) => s.setIsResizing)
   const setSidebarPreferredWidth = useUiStore((s) => s.setSidebarPreferredWidth)
   const isDraggingRef = React.useRef(false)
+  const startClientXRef = React.useRef(0)
+  const startPreferredWidthRef = React.useRef(DEFAULT_SIDEBAR_WIDTH)
   const onResizeRef = React.useRef(onResize)
   onResizeRef.current = onResize
   const onResizeEndRef = React.useRef(onResizeEnd)
   onResizeEndRef.current = onResizeEnd
 
-  const handlePointerDown = React.useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleRef = React.useRef<HTMLDivElement>(null)
+  const cleanupListenersRef = React.useRef<(() => void) | null>(null)
+
+  const handleDragStart = React.useCallback(
+    (e: PointerEvent | MouseEvent | React.PointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>) => {
       if (e.button !== 0) return
       e.preventDefault()
       e.stopPropagation()
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId)
-      } catch {}
+      if ("pointerId" in e && handleRef.current) {
+        try {
+          handleRef.current.setPointerCapture((e as PointerEvent).pointerId)
+        } catch {}
+      }
+
       isDraggingRef.current = true
+      startClientXRef.current = e.clientX
+      startPreferredWidthRef.current = useUiStore.getState().sidebarPreferredWidth
       setIsResizing(true)
-      const width = clampSidebarWidth(e.clientX)
-      setSidebarPreferredWidth(width)
-      onResizeRef.current?.(width)
+
+      const handleMove = (moveEvt: MouseEvent | PointerEvent) => {
+        if (!isDraggingRef.current) return
+        const delta = moveEvt.clientX - startClientXRef.current
+        const width = clampSidebarWidth(startPreferredWidthRef.current + delta)
+        setSidebarPreferredWidth(width)
+        onResizeRef.current?.(width)
+      }
+
+      const handleUp = (upEvt: MouseEvent | PointerEvent) => {
+        if (!isDraggingRef.current) return
+        isDraggingRef.current = false
+        cleanup()
+        setIsResizing(false)
+        const delta = upEvt.clientX - startClientXRef.current
+        const finalWidth = clampSidebarWidth(startPreferredWidthRef.current + delta)
+        setSidebarPreferredWidth(finalWidth)
+        if (finalWidth !== startPreferredWidthRef.current) {
+          onResizeEndRef.current?.(finalWidth)
+        }
+      }
+
+      const handleCancel = () => {
+        if (!isDraggingRef.current) return
+        isDraggingRef.current = false
+        cleanup()
+        setIsResizing(false)
+        const originalWidth = startPreferredWidthRef.current
+        setSidebarPreferredWidth(originalWidth)
+        onResizeRef.current?.(originalWidth)
+      }
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", handleMove)
+        window.removeEventListener("mousemove", handleMove)
+        window.removeEventListener("pointerup", handleUp)
+        window.removeEventListener("mouseup", handleUp)
+        window.removeEventListener("pointercancel", handleCancel)
+        cleanupListenersRef.current = null
+      }
+
+      cleanupListenersRef.current = cleanup
+      window.addEventListener("pointermove", handleMove)
+      window.addEventListener("mousemove", handleMove)
+      window.addEventListener("pointerup", handleUp)
+      window.addEventListener("mouseup", handleUp)
+      window.addEventListener("pointercancel", handleCancel)
     },
     [setIsResizing, setSidebarPreferredWidth],
   )
 
-  const handlePointerMove = React.useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isDraggingRef.current) return
-      e.preventDefault()
-      const width = clampSidebarWidth(e.clientX)
-      setSidebarPreferredWidth(width)
-      onResizeRef.current?.(width)
-    },
-    [setSidebarPreferredWidth],
-  )
-
-  const handlePointerUp = React.useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isDraggingRef.current) return
-      e.preventDefault()
-      isDraggingRef.current = false
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId)
-      } catch {}
-      setIsResizing(false)
-      const finalWidth = clampSidebarWidth(e.clientX)
-      setSidebarPreferredWidth(finalWidth)
-      onResizeEndRef.current?.(finalWidth)
-    },
-    [setIsResizing, setSidebarPreferredWidth],
-  )
-
-  const handlePointerCancel = React.useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isDraggingRef.current) return
-      isDraggingRef.current = false
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId)
-      } catch {}
-      setIsResizing(false)
-    },
-    [setIsResizing],
-  )
+  React.useEffect(() => {
+    const el = handleRef.current
+    if (!el) return
+    const onPointerDownNative = (e: PointerEvent) => handleDragStart(e)
+    const onMouseDownNative = (e: MouseEvent) => handleDragStart(e)
+    el.addEventListener("pointerdown", onPointerDownNative)
+    el.addEventListener("mousedown", onMouseDownNative)
+    return () => {
+      el.removeEventListener("pointerdown", onPointerDownNative)
+      el.removeEventListener("mousedown", onMouseDownNative)
+      cleanupListenersRef.current?.()
+    }
+  }, [handleDragStart])
 
   const isResizing = useUiStore((s) => s.isResizing)
 
@@ -377,6 +406,7 @@ function SidebarResizeHandle({
 
   return (
     <div
+      ref={handleRef}
       role="separator"
       aria-orientation="vertical"
       aria-label="Resize sidebar"
@@ -384,10 +414,8 @@ function SidebarResizeHandle({
       data-slot="sidebar-resize-handle"
       data-sidebar="resize-handle"
       data-testid="sidebar-resize-handle"
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerCancel}
+      onPointerDown={handleDragStart}
+      onMouseDown={handleDragStart}
       className={cn(
         "absolute inset-y-0 -right-1 z-30 w-2 cursor-col-resize select-none touch-none",
         "hover:bg-sidebar-border/50 active:bg-signal/30",

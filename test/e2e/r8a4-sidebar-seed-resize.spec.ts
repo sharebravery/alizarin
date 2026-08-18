@@ -1,16 +1,21 @@
 // R8A4 Real-Tauri macOS WDIO Verification Spec.
 //
 // Verifies the frozen A4 invariants against the real compiled Tauri binary on macOS:
-//   1. open Sidebar via toggle
-//   2. drag direct divider resize handle with pointer actions and verify clamping (200–360px)
-//   3. verify pointer-up persists updated sidebarSeed to Rust preferences
-//   4. verify responsive clamp (<1024px) temporarily clamps rendered width without overwriting preferred width or seed
-//   5. verify Remember OFF keeps current window as is, while fresh window uses baseline collapsed/232/Files
-//   6. verify Remember ON applies latest seed to fresh window
+//   1. Real mouse pointer drag on sidebar divider changes rendered width
+//   2. Clamping to 200px (min) and 360px (max)
+//   3. Pointer release persists updated seed to Rust preferences
+//   4. Responsive effective width:
+//      - preferred=200 is NOT widened on narrow viewport (<1024px)
+//      - preferred=300 is clamped to 205px on narrow viewport, and restores to 300px on wide viewport
+//      - persisted seed in Rust preferences is never overwritten by responsive compact clamp
+//   5. Complete sidebarSeed verification:
+//      - Remember OFF fresh window: collapsed / 232px / Files
+//      - Remember OFF -> ON atomically captures main window state (open, non-default width, Outline)
+//      - Remember ON fresh window: open / non-default width / Outline verified in second renderer
 
 import assert from 'node:assert'
 import { withExecuteOptions } from '@wdio/tauri-service'
-import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
+import { setLogicalViewport } from './viewport'
 import { normalizeMainWindow } from './state'
 
 interface SidebarSeed {
@@ -63,32 +68,61 @@ async function getSidebarRenderedWidth(windowLabel = 'main'): Promise<number> {
   )
 }
 
-async function dragResizeHandleTo(targetX: number, windowLabel = 'main'): Promise<void> {
-  await browser.tauri.execute(
-    (_tauri: unknown, x: number) => {
-      const handle = document.querySelector('[data-testid="sidebar-resize-handle"]') as HTMLElement | null
-      if (!handle) return
-      handle.dispatchEvent(new PointerEvent('pointerdown', { clientX: handle.getBoundingClientRect().right, button: 0, bubbles: true }))
-      handle.dispatchEvent(new PointerEvent('pointermove', { clientX: x, button: 0, bubbles: true }))
-      handle.dispatchEvent(new PointerEvent('pointerup', { clientX: x, button: 0, bubbles: true }))
+async function dragResizeHandleTo(targetX: number): Promise<void> {
+  const handle = await $('[data-testid="sidebar-resize-handle"]')
+  await handle.waitForExist({ timeout: 5000 })
+  const loc = await handle.getLocation()
+  const size = await handle.getSize()
+  const startX = Math.round(loc.x + size.width / 2)
+  const startY = Math.round(loc.y + size.height / 2)
+  const currentWidth = await getSidebarRenderedWidth('main')
+  const deltaX = Math.round(targetX - currentWidth)
+  const endX = startX + deltaX
+
+  await browser.performActions([
+    {
+      type: 'pointer',
+      id: 'mouse1',
+      parameters: { pointerType: 'mouse' },
+      actions: [
+        { type: 'pointerMove', duration: 50, origin: 'viewport', x: startX, y: startY },
+        { type: 'pointerDown', button: 0 },
+        { type: 'pause', duration: 50 },
+        { type: 'pointerMove', duration: 200, origin: 'viewport', x: endX, y: startY },
+        { type: 'pause', duration: 50 },
+        { type: 'pointerUp', button: 0 },
+      ],
     },
-    withExecuteOptions({ windowLabel }),
-    targetX,
-  )
+  ])
+  await browser.releaseActions()
   await browser.pause(400)
 }
 
 describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
   before(async () => {
+    await browser.tauri.switchWindow('main')
     await setLogicalViewport(1200, 800)
     await normalizeMainWindow()
   })
 
-  it('verifies divider drag resize, clamping (200–360), responsive clamp isolation, and fresh window seed', async () => {
+  it('verifies real divider pointer drag, 200..360 clamping, responsive clamp, and full sidebarSeed propagation', async () => {
+    // Reset preferences to known baseline before test
+    await browser.tauri.execute(
+      (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }) =>
+        tauri.core.invoke('update_preferences', {
+          update: {
+            rememberSidebarState: true,
+            sidebarSeed: { open: false, preferredWidth: 232, view: 'files' },
+          },
+        }),
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    await browser.pause(200)
+
     // 1. Open Sidebar
     const toggle = await $('[data-testid="sidebar-toggle"]')
     const sidebar = await $('[data-testid="sidebar"]')
-    const isExpanded = await sidebar.getAttribute('data-state') === 'expanded'
+    const isExpanded = (await sidebar.getAttribute('data-state')) === 'expanded'
     if (!isExpanded) {
       await toggle.click()
       await browser.pause(300)
@@ -96,17 +130,20 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
 
     const handle = await $('[data-testid="sidebar-resize-handle"]')
     await handle.waitForExist({ timeout: 5000 })
+    const loc = await handle.getLocation()
+    const size = await handle.getSize()
+    const startX = Math.round(loc.x + size.width / 2)
+    const startY = Math.round(loc.y + size.height / 2)
 
-    // 2. Drag to 290px
     await dragResizeHandleTo(290)
     let renderedWidth = await getSidebarRenderedWidth('main')
-    assert.equal(renderedWidth, 290, 'Sidebar width should resize to 290px')
+    assert.equal(renderedWidth, 290, 'Sidebar width should resize to 290px via real mouse drag')
 
     let prefs = await invokeGetPreferences('main')
     assert.equal(prefs.sidebarSeed.preferredWidth, 290, 'Persisted seed preferredWidth should be 290')
     assert.equal(prefs.sidebarSeed.open, true, 'Persisted seed open should be true')
 
-    // 3. Drag to 120px -> clamped to 200px
+    // 3. Real mouse drag to 120px -> clamped to 200px
     await dragResizeHandleTo(120)
     renderedWidth = await getSidebarRenderedWidth('main')
     assert.equal(renderedWidth, 200, 'Sidebar width should clamp to minimum 200px')
@@ -114,7 +151,7 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
     prefs = await invokeGetPreferences('main')
     assert.equal(prefs.sidebarSeed.preferredWidth, 200, 'Persisted seed preferredWidth should clamp to 200')
 
-    // 4. Drag to 450px -> clamped to 360px
+    // 4. Real mouse drag to 450px -> clamped to 360px
     await dragResizeHandleTo(450)
     renderedWidth = await getSidebarRenderedWidth('main')
     assert.equal(renderedWidth, 360, 'Sidebar width should clamp to maximum 360px')
@@ -122,19 +159,28 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
     prefs = await invokeGetPreferences('main')
     assert.equal(prefs.sidebarSeed.preferredWidth, 360, 'Persisted seed preferredWidth should clamp to 360')
 
-    // Set to 300px for remaining tests
-    await dragResizeHandleTo(300)
-
-    // 5. Responsive clamp: resize viewport below 1024px (e.g. 800x600)
+    // 5. Responsive effective width:
+    // Case A: preferred=200 on narrow viewport is NOT widened to 205
+    await dragResizeHandleTo(200)
     await setLogicalViewport(800, 600)
     await browser.pause(300)
 
     renderedWidth = await getSidebarRenderedWidth('main')
-    assert.equal(renderedWidth, 205, 'Narrow viewport should clamp rendered width to compact 205px')
+    assert.equal(renderedWidth, 200, 'Preferred width 200px must not be widened on narrow viewport')
 
-    // Preferred width and persisted seed must NOT be overwritten by responsive clamp
+    // Case B: preferred=300 on narrow viewport clamps to 205, and restores to 300 on wide viewport
+    await setLogicalViewport(1200, 800)
+    await browser.pause(300)
+    await dragResizeHandleTo(300)
+
+    await setLogicalViewport(800, 600)
+    await browser.pause(300)
+
+    renderedWidth = await getSidebarRenderedWidth('main')
+    assert.equal(renderedWidth, 205, 'Narrow viewport should clamp rendered width to compact 205px when preferred is 300px')
+
     prefs = await invokeGetPreferences('main')
-    assert.equal(prefs.sidebarSeed.preferredWidth, 300, 'persisted seed must NOT be overwritten by responsive clamp')
+    assert.equal(prefs.sidebarSeed.preferredWidth, 300, 'Persisted seed must NOT be overwritten by responsive compact clamp')
 
     // Restore viewport to 1200x800
     await setLogicalViewport(1200, 800)
@@ -143,7 +189,8 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
     renderedWidth = await getSidebarRenderedWidth('main')
     assert.equal(renderedWidth, 300, 'Rendered width must restore to preferred 300px when window widens')
 
-    // 6. Remember OFF: open Settings, toggle OFF, verify current window kept, fresh window uses baseline
+    // 6. Complete sidebarSeed verification:
+    // Turn Remember OFF
     await browser.keys(['Meta', ','])
     const settingsDialog = await $('[data-testid="settings-dialog"]')
     await settingsDialog.waitForExist({ timeout: 5000 })
@@ -163,29 +210,47 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
     renderedWidth = await getSidebarRenderedWidth('main')
     assert.equal(renderedWidth, 300, 'Main window must remain open at 300px after Remember is turned OFF')
 
-    // Create fresh secondary window
+    // Create fresh secondary window with Remember OFF
     const secondLabel = await createEditorWindow('main')
     await browser.pause(600)
 
-    // Second window must start with baseline collapsed / 232px / files
+    // Second window must start with baseline collapsed / 232px / Files
     const secondSidebarState = await browser.tauri.execute(
       () => {
         const sidebar = document.querySelector('[data-testid="sidebar"]') as HTMLElement | null
         const shell = document.querySelector('[data-testid="alizarin-shell"]') as HTMLElement | null
+        const filesTab = document.querySelector('[data-testid="sidebar-tab-files"]') as HTMLElement | null
+        const outlineTab = document.querySelector('[data-testid="sidebar-tab-outline"]') as HTMLElement | null
+        const isFilesActive =
+          filesTab?.getAttribute('aria-selected') === 'true' ||
+          filesTab?.hasAttribute('data-composite-item-active') ||
+          filesTab?.hasAttribute('data-selected')
+        const isOutlineActive =
+          outlineTab?.getAttribute('aria-selected') === 'true' ||
+          outlineTab?.hasAttribute('data-composite-item-active') ||
+          outlineTab?.hasAttribute('data-selected')
         return {
           isExpanded: sidebar?.getAttribute('data-state') === 'expanded',
           styleWidth: shell?.style.getPropertyValue('--sidebar-width') ?? '',
+          activeTab: isFilesActive ? 'files' : (isOutlineActive ? 'outline' : 'unknown'),
         }
       },
       withExecuteOptions({ windowLabel: secondLabel }),
     )
     assert.equal(secondSidebarState.isExpanded, false, 'Fresh window with Remember OFF must start collapsed')
     assert.equal(secondSidebarState.styleWidth, '232px', 'Fresh window with Remember OFF must start at 232px')
+    assert.equal(secondSidebarState.activeTab, 'files', 'Fresh window with Remember OFF must start on Files tab')
 
     await destroyEditorWindow(secondLabel, 'main')
     await browser.pause(300)
 
-    // 7. Remember ON: open Settings in main window, toggle ON -> atomically captures main window's current state (open, 300px)
+    // In Main: set to open, adjust to 290px, switch to Outline
+    await dragResizeHandleTo(290)
+    const outlineTab = await $('[data-testid="sidebar-tab-outline"]')
+    await outlineTab.click()
+    await browser.pause(200)
+
+    // Now turn Remember OFF -> ON in Settings (atomically seeds main window state)
     await browser.keys(['Meta', ','])
     await settingsDialog.waitForExist({ timeout: 5000 })
     await rememberSwitch.click()
@@ -196,25 +261,39 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
     prefs = await invokeGetPreferences('main')
     assert.equal(prefs.rememberSidebarState, true, 'Remember should now be ON')
     assert.equal(prefs.sidebarSeed.open, true, 'Seed open should be true')
-    assert.equal(prefs.sidebarSeed.preferredWidth, 300, 'Seed preferredWidth should be 300')
+    assert.equal(prefs.sidebarSeed.preferredWidth, 290, 'Seed preferredWidth should be 290')
+    assert.equal(prefs.sidebarSeed.view, 'outline', 'Seed view should be outline')
 
     // Create fresh secondary window with Remember ON
     const thirdLabel = await createEditorWindow('main')
     await browser.pause(600)
 
+    // Second renderer must directly show: open: true, 290px, Outline tab!
     const thirdSidebarState = await browser.tauri.execute(
       () => {
         const sidebar = document.querySelector('[data-testid="sidebar"]') as HTMLElement | null
         const shell = document.querySelector('[data-testid="alizarin-shell"]') as HTMLElement | null
+        const filesTab = document.querySelector('[data-testid="sidebar-tab-files"]') as HTMLElement | null
+        const outlineTab = document.querySelector('[data-testid="sidebar-tab-outline"]') as HTMLElement | null
+        const isOutlineActive =
+          outlineTab?.getAttribute('aria-selected') === 'true' ||
+          outlineTab?.hasAttribute('data-composite-item-active') ||
+          outlineTab?.hasAttribute('data-selected')
+        const isFilesActive =
+          filesTab?.getAttribute('aria-selected') === 'true' ||
+          filesTab?.hasAttribute('data-composite-item-active') ||
+          filesTab?.hasAttribute('data-selected')
         return {
           isExpanded: sidebar?.getAttribute('data-state') === 'expanded',
           styleWidth: shell?.style.getPropertyValue('--sidebar-width') ?? '',
+          activeTab: isOutlineActive ? 'outline' : (isFilesActive ? 'files' : 'unknown'),
         }
       },
       withExecuteOptions({ windowLabel: thirdLabel }),
     )
     assert.equal(thirdSidebarState.isExpanded, true, 'Fresh window with Remember ON must start open')
-    assert.equal(thirdSidebarState.styleWidth, '300px', 'Fresh window with Remember ON must start at 300px')
+    assert.equal(thirdSidebarState.styleWidth, '290px', 'Fresh window with Remember ON must start at 290px')
+    assert.equal(thirdSidebarState.activeTab, 'outline', 'Fresh window with Remember ON must start on Outline tab')
 
     await destroyEditorWindow(thirdLabel, 'main')
   })
