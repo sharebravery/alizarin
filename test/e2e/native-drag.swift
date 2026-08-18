@@ -1,6 +1,22 @@
 import Foundation
 import CoreGraphics
 import AppKit
+import ApplicationServices
+
+// 1. Verify macOS Accessibility / PostEvent permission
+let hasPostEventAccess: Bool
+if #available(macOS 10.15, *) {
+    hasPostEventAccess = CGPreflightPostEventAccess()
+} else {
+    hasPostEventAccess = AXIsProcessTrusted()
+}
+
+if !hasPostEventAccess {
+    fputs("ERROR: macOS Accessibility/PostEvent permission is not granted for this process.\n", stderr)
+    fputs("Grant Accessibility permission to the terminal/test runner in:\n", stderr)
+    fputs("  System Settings > Privacy & Security > Accessibility\n", stderr)
+    exit(2)
+}
 
 guard CommandLine.arguments.count >= 5 else {
     fputs("Usage: native-drag <relStartX> <relStartY> <relEndX> <relEndY> [steps] [stepDelayMs]\n", stderr)
@@ -18,18 +34,22 @@ guard let relStartX = Double(CommandLine.arguments[1]),
 let steps = CommandLine.arguments.count >= 6 ? (Int(CommandLine.arguments[5]) ?? 20) : 20
 let stepDelayMs = CommandLine.arguments.count >= 7 ? (UInt32(CommandLine.arguments[6]) ?? 15) : 15
 
-// Bring Alizarin to foreground
+// 2. Bring Alizarin to foreground
 let apps = NSWorkspace.shared.runningApplications.filter {
     $0.localizedName?.lowercased().contains("alizarin") == true ||
     $0.bundleIdentifier?.lowercased().contains("alizarin") == true
+}
+if apps.isEmpty {
+    fputs("ERROR: No running Alizarin application process found.\n", stderr)
+    exit(3)
 }
 for app in apps {
     app.activate()
 }
 usleep(80_000)
 
-// Query exact window bounds from Quartz WindowServer
-var windowOrigin = CGPoint.zero
+// 3. Query exact window bounds from Quartz WindowServer
+var windowOrigin: CGPoint?
 if let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
     for w in windowList {
         let owner = w[kCGWindowOwnerName as String] as? String ?? ""
@@ -47,16 +67,21 @@ if let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDes
     }
 }
 
-let startX = windowOrigin.x + relStartX
-let startY = windowOrigin.y + relStartY
-let endX = windowOrigin.x + relEndX
-let endY = windowOrigin.y + relEndY
+guard let origin = windowOrigin else {
+    fputs("ERROR: Could not find running Alizarin window bounds in Quartz WindowServer.\n", stderr)
+    exit(4)
+}
+
+let startX = origin.x + relStartX
+let startY = origin.y + relStartY
+let endX = origin.x + relEndX
+let endY = origin.y + relEndY
 
 let source = CGEventSource(stateID: .hidSystemState)
 
+// Exactly ONE event tap path: .cghidEventTap
 func postEvent(_ evt: CGEvent?) {
     guard let evt = evt else { return }
-    evt.post(tap: .cgSessionEventTap)
     evt.post(tap: .cghidEventTap)
 }
 

@@ -153,6 +153,41 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
     )
   })
 
+  it('diagnoses native macOS CGEvent input: posts system-level events that produce trusted PointerEvents (isTrusted=true) in WKWebView', async () => {
+    // 1. Listen for trusted pointer events on window
+    await browser.execute(() => {
+      const w = window as unknown as Record<string, unknown>
+      w.__NATIVE_DIAG_EVENTS__ = []
+      const log = (e: Event) => {
+        ;(w.__NATIVE_DIAG_EVENTS__ as string[]).push(`${e.type}:isTrusted=${e.isTrusted}`)
+      }
+      window.addEventListener('pointerdown', log, { capture: true, once: true })
+      window.addEventListener('pointermove', log, { capture: true, once: true })
+      window.addEventListener('pointerup', log, { capture: true, once: true })
+    })
+
+    // 2. Perform a tiny native drag on workspace area
+    execFileSync(NATIVE_DRAG_BIN, ['500', '400', '510', '400', '5', '10'])
+    await browser.pause(200)
+
+    const nativeEvents = await browser.execute(() => {
+      return (window as unknown as Record<string, unknown>).__NATIVE_DIAG_EVENTS__ as string[]
+    })
+    // Real CGEvent input under Accessibility permission emits trusted PointerEvents into WKWebView:
+    assert.ok(
+      nativeEvents.some((ev) => ev === 'pointerdown:isTrusted=true'),
+      'Native CGEvent emits trusted pointerdown (isTrusted=true)',
+    )
+    assert.ok(
+      nativeEvents.some((ev) => ev === 'pointermove:isTrusted=true'),
+      'Native CGEvent emits trusted pointermove (isTrusted=true)',
+    )
+    assert.ok(
+      nativeEvents.some((ev) => ev === 'pointerup:isTrusted=true'),
+      'Native CGEvent emits trusted pointerup (isTrusted=true)',
+    )
+  })
+
   it('verifies real divider pointer drag, 200..360 clamping, responsive clamp, and full sidebarSeed propagation', async () => {
     // Reset preferences to known baseline before test
     await browser.tauri.execute(
