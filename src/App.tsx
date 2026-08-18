@@ -88,11 +88,13 @@ function App() {
   }
   const [windowLabel, setWindowLabel] = useState<string | null>(null)
   const [editorReady, setEditorReady] = useState(false)
+  const [preferencesReady, setPreferencesReady] = useState(false)
   const [newDocumentListenerReady, setNewDocumentListenerReady] = useState(false)
   const isMain = windowLabel === 'main'
   const isReady =
     windowLabel !== null &&
     editorReady &&
+    preferencesReady &&
     (!isMain || newDocumentListenerReady)
   const isReadyRef = useRef(isReady)
   isReadyRef.current = isReady
@@ -198,59 +200,83 @@ function App() {
   const [workspaceChangedThisSession, setWorkspaceChangedThisSession] = useState(false)
   const [wordCount, setWordCount] = useState<number | null>(null)
 
+  // Single authoritative preferences bootstrap and live event projection
   useEffect(() => {
-    let cancelled = false
-    if (typeof platform.preferences?.getPreferences === 'function') {
-      void platform.preferences
-        .getPreferences()
-        .then((prefs) => {
-          if (cancelled) return
-          setPreferences(prefs)
-          document.documentElement.dataset.theme = prefs.theme
-          document.documentElement.style.setProperty(
-            '--editor-size',
-            `${prefs.editorTextSize}px`,
-          )
-        })
-        .catch(() => {})
-    }
-    if (typeof platform.preferences?.getWorkspaceRuntime === 'function') {
-      void platform.preferences
-        .getWorkspaceRuntime()
-        .then((runtime) => {
-          if (cancelled) return
-          setWorkspaceRuntime(runtime)
-        })
-        .catch(() => {})
-    }
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
-  useEffect(() => {
-    if (typeof platform.preferences?.onPreferencesChanged !== 'function') {
-      return
-    }
     let cancelled = false
     let unlisten: (() => void) | null = null
-    void platform.preferences
-      .onPreferencesChanged((newPrefs) => {
+    let initialized = false
+    let bufferedEvent: PreferencesV1 | null = null
+
+    const applyDomTheme = (p: PreferencesV1) => {
+      document.documentElement.dataset.theme = p.theme
+      document.documentElement.style.setProperty(
+        '--editor-size',
+        `${p.editorTextSize}px`,
+      )
+    }
+
+    const setup = async () => {
+      if (
+        typeof platform.preferences?.onPreferencesChanged !== 'function' ||
+        typeof platform.preferences?.getPreferences !== 'function'
+      ) {
+        void platform.windows?.reportBootstrapFailure?.('preferences seam unavailable')
+        return
+      }
+
+      try {
+        // 1. Install preferences-changed listener first to capture in-flight updates
+        unlisten = await platform.preferences.onPreferencesChanged((event) => {
+          if (cancelled) return
+          if (!initialized) {
+            bufferedEvent = event
+          } else {
+            applyDomTheme(event)
+            setPreferences(event)
+          }
+        })
+
+        if (cancelled) {
+          unlisten?.()
+          return
+        }
+
+        // 2. Fetch initial preferences snapshot
+        const snapshot = await platform.preferences.getPreferences()
         if (cancelled) return
-        setPreferences(newPrefs)
-        document.documentElement.dataset.theme = newPrefs.theme
-        document.documentElement.style.setProperty(
-          '--editor-size',
-          `${newPrefs.editorTextSize}px`,
+
+        // 3. Reconcile buffered event (if any arrived during snapshot request)
+        const authoritative = bufferedEvent ?? snapshot
+        initialized = true
+        applyDomTheme(authoritative)
+        setPreferences(authoritative)
+        setPreferencesReady(true)
+
+        // 4. Also fetch workspace runtime for settings dialog
+        if (typeof platform.preferences?.getWorkspaceRuntime === 'function') {
+          void platform.preferences
+            .getWorkspaceRuntime()
+            .then((runtime) => {
+              if (!cancelled) {
+                setWorkspaceRuntime(runtime)
+              }
+            })
+            .catch(() => {})
+        }
+      } catch (err: unknown) {
+        if (cancelled) return
+        const msg = err instanceof Error ? err.message : String(err)
+        void platform.windows?.reportBootstrapFailure?.(
+          `preferences initialization failed: ${msg}`,
         )
-      })
-      .then((cleanup) => {
-        if (cancelled) cleanup()
-        else unlisten = cleanup
-      })
-      .catch(() => {})
+      }
+    }
+
+    void setup()
+
     return () => {
       cancelled = true
+      setPreferencesReady(false)
       unlisten?.()
     }
   }, [])
@@ -267,34 +293,23 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (preferences?.showWordCount) {
+    if (preferences?.showWordCount && editorReady) {
       updateWordCount()
     }
-  }, [preferences?.showWordCount, updateWordCount, lifecycleState?.editRevision])
-
-  useEffect(() => {
-    const host = editorHostRef.current
-    if (!host) return
-    return host.onUserEdit(() => {
-      if (preferences?.showWordCount) {
-        updateWordCount()
-      }
-    })
-  }, [preferences?.showWordCount, updateWordCount])
+  }, [
+    preferences?.showWordCount,
+    editorReady,
+    lifecycleState?.sessionId,
+    lifecycleState?.displayPath,
+    lifecycleState?.editRevision,
+    updateWordCount,
+  ])
 
   const handleUpdatePreferences = useCallback((update: PreferencesUpdate) => {
     if (typeof platform.preferences?.updatePreferences === 'function') {
-      void platform.preferences
-        .updatePreferences(update)
-        .then((newPrefs) => {
-          setPreferences(newPrefs)
-          document.documentElement.dataset.theme = newPrefs.theme
-          document.documentElement.style.setProperty(
-            '--editor-size',
-            `${newPrefs.editorTextSize}px`,
-          )
-        })
-        .catch(() => {})
+      void platform.preferences.updatePreferences(update).catch((err: unknown) => {
+        console.error('Failed to update preferences', err)
+      })
     }
   }, [])
 
@@ -303,7 +318,6 @@ function App() {
       try {
         const result = await platform.preferences.chooseWorkspaceFolder()
         if (result.kind === 'selected') {
-          setPreferences(result.preferences)
           setWorkspaceChangedThisSession(true)
         }
       } catch {
@@ -317,7 +331,7 @@ function App() {
   }, [])
 
   const blockingDialogOpen =
-    lifecycleError !== null || recoveryDialogOpen
+    lifecycleError !== null || recoveryDialogOpen || settingsOpen
   // Read live at keydown time so the single registered listener always sees
   // the current blocking-dialog state without re-subscribing on every toggle.
   const blockingDialogOpenRef = useRef(blockingDialogOpen)

@@ -53,6 +53,25 @@
     'Microsoft YaHei', ui-sans-serif, system-ui, sans-serif;
   --mono-font: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
   --editor-size: 16px;
+
+  /* Theme preview swatch tokens for Settings dialog (R8A3) */
+  --theme-swatch-pure: #ffffff;
+  --theme-swatch-paper: #faf8f3;
+  --theme-swatch-dark: #151618;
+  --theme-swatch-pompon: #f4c400;
+}
+
+.theme-swatch-pure {
+  background-color: var(--theme-swatch-pure);
+}
+.theme-swatch-paper {
+  background-color: var(--theme-swatch-paper);
+}
+.theme-swatch-dark {
+  background-color: var(--theme-swatch-dark);
+}
+.theme-swatch-pompon {
+  background-color: var(--theme-swatch-pompon);
 }
 
 [data-theme='paper'] {

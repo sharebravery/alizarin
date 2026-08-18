@@ -26,10 +26,15 @@ const mockPreferences: PreferencesV1 = {
 }
 
 let preferencesChangeListener: ((prefs: PreferencesV1) => void) | null = null
+let userEditListener: (() => void) | null = null
+let currentMarkdown = '# Hello World\nThis is Alizarin.'
 
 const fakePort: DocumentPort = {
-  getMarkdown: vi.fn((): EditorResult<string> => ({ ok: true, markdown: '# Hello World\nThis is Alizarin.' })),
-  replaceMarkdown: vi.fn((): EditorResult => ({ ok: true })),
+  getMarkdown: vi.fn((): EditorResult<string> => ({ ok: true, markdown: currentMarkdown })),
+  replaceMarkdown: vi.fn((md: string): EditorResult => {
+    currentMarkdown = md
+    return { ok: true }
+  }),
   setMarkdown: vi.fn((): EditorResult<void> => ({ ok: true, markdown: '' })),
   focus: vi.fn((): EditorResult => ({ ok: true })),
   setEditable: vi.fn((): EditorResult => ({ ok: true })),
@@ -37,18 +42,28 @@ const fakePort: DocumentPort = {
   onCompositionEnd: vi.fn(() => () => {}),
   getMode: vi.fn(() => 'wysiwyg'),
   isDestroyed: vi.fn(() => false),
-  onUserEdit: vi.fn((_cb: () => void) => () => {}),
+  onUserEdit: vi.fn((cb: () => void) => {
+    userEditListener = cb
+    return () => {
+      userEditListener = null
+    }
+  }),
 }
+
+const mockedReportWindowReady = vi.fn().mockResolvedValue(undefined)
+const mockedReportBootstrapFailure = vi.fn().mockResolvedValue(undefined)
+const mockedRouteNewDocument = vi.fn().mockResolvedValue(undefined)
+let windowIdentity = { label: 'main', isMain: true }
 
 vi.mock('@/platform', () => ({
   platform: {
     windows: {
-      identity: vi.fn().mockResolvedValue({ label: 'main', isMain: true }),
+      identity: vi.fn().mockImplementation(() => Promise.resolve(windowIdentity)),
       ensureMain: vi.fn().mockResolvedValue(true),
       goToWorkspace: vi.fn().mockResolvedValue(true),
-      routeNewDocument: vi.fn().mockResolvedValue(undefined),
-      reportWindowReady: vi.fn().mockResolvedValue(undefined),
-      reportBootstrapFailure: vi.fn().mockResolvedValue(undefined),
+      routeNewDocument: (...args: unknown[]) => mockedRouteNewDocument(...args),
+      reportWindowReady: (...args: unknown[]) => mockedReportWindowReady(...args),
+      reportBootstrapFailure: (...args: unknown[]) => mockedReportBootstrapFailure(...args),
       onCloseRequested: vi.fn().mockResolvedValue(() => {}),
       onNewDocumentRequested: vi.fn().mockResolvedValue(() => {}),
     },
@@ -95,8 +110,9 @@ vi.mock('@/components/EditorPane', () => ({
 }))
 
 import App from '@/App'
+import { platform } from '@/platform'
 
-async function flush(count = 6): Promise<void> {
+async function flush(count = 8): Promise<void> {
   for (let i = 0; i < count; i += 1) {
     await act(async () => {
       await Promise.resolve()
@@ -106,6 +122,17 @@ async function flush(count = 6): Promise<void> {
 
 describe('Preferences live appearance and cross-window sync (R8A3)', () => {
   beforeEach(() => {
+    windowIdentity = { label: 'main', isMain: true }
+    currentMarkdown = '# Hello World\nThis is Alizarin.'
+    mockedReportWindowReady.mockClear()
+    mockedReportBootstrapFailure.mockClear()
+    mockedRouteNewDocument.mockClear()
+    vi.mocked(fakePort.getMarkdown).mockClear()
+    vi.mocked(platform.preferences.getPreferences).mockReset()
+    vi.mocked(platform.preferences.getPreferences).mockImplementation(() =>
+      Promise.resolve({ ...mockPreferences }),
+    )
+
     Object.assign(mockPreferences, {
       theme: 'pure',
       editorTextSize: 16,
@@ -146,15 +173,76 @@ describe('Preferences live appearance and cross-window sync (R8A3)', () => {
     container.remove()
   })
 
-  it('loads preferences on mount and sets data-theme and --editor-size', async () => {
-    document.documentElement.dataset.platform = 'darwin'
+  it('loads preferences on mount and sets data-theme and --editor-size before reporting window ready', async () => {
+    Object.assign(mockPreferences, {
+      theme: 'dark',
+      editorTextSize: 22,
+    })
+
     act(() => {
       root.render(<App />)
     })
     await flush()
 
-    expect(document.documentElement.dataset.theme).toBe('pure')
-    expect(document.documentElement.style.getPropertyValue('--editor-size')).toBe('16px')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(document.documentElement.style.getPropertyValue('--editor-size')).toBe('22px')
+    expect(mockedReportWindowReady).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles getPreferences vs onPreferencesChanged race by buffering event and applying over stale snapshot', async () => {
+    let resolveGetPreferences: ((p: PreferencesV1) => void) | null = null
+    vi.mocked(platform.preferences.getPreferences).mockImplementation(
+      () =>
+        new Promise<PreferencesV1>((resolve) => {
+          resolveGetPreferences = resolve
+        }),
+    )
+
+    act(() => {
+      root.render(<App />)
+    })
+    await flush(2)
+
+    // Listener is installed first; an event arrives while getPreferences is in-flight
+    expect(preferencesChangeListener).not.toBeNull()
+    act(() => {
+      preferencesChangeListener?.({
+        ...mockPreferences,
+        theme: 'pompon',
+        editorTextSize: 18,
+      })
+    })
+
+    // Now stale getPreferences snapshot resolves with older data
+    act(() => {
+      resolveGetPreferences?.({
+        ...mockPreferences,
+        theme: 'paper',
+        editorTextSize: 14,
+      })
+    })
+    await flush()
+
+    // The newer buffered event wins over the stale getPreferences snapshot
+    expect(document.documentElement.dataset.theme).toBe('pompon')
+    expect(document.documentElement.style.getPropertyValue('--editor-size')).toBe('18px')
+    expect(mockedReportWindowReady).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails bootstrap closed when preferences retrieval fails', async () => {
+    vi.mocked(platform.preferences.getPreferences).mockRejectedValue(
+      new Error('Disk read failure'),
+    )
+
+    act(() => {
+      root.render(<App />)
+    })
+    await flush()
+
+    expect(mockedReportBootstrapFailure).toHaveBeenCalledWith(
+      expect.stringContaining('preferences initialization failed: Disk read failure'),
+    )
+    expect(mockedReportWindowReady).not.toHaveBeenCalled()
   })
 
   it('updates live DOM appearance when preferences-changed event is emitted', async () => {
@@ -203,6 +291,75 @@ describe('Preferences live appearance and cross-window sync (R8A3)', () => {
     expect(wordCountEl?.textContent).toBe('5 words')
   })
 
+  it('recalculates word count across edits without double-reading markdown', async () => {
+    Object.assign(mockPreferences, { showWordCount: true })
+    currentMarkdown = 'Document Alpha with four words'
+
+    act(() => {
+      root.render(<App />)
+    })
+    await flush()
+
+    const wordCountEl = document.querySelector('[data-testid="titlebar-word-count"]')
+    expect(wordCountEl?.textContent).toBe('5 words')
+
+    const readCallsBefore = vi.mocked(fakePort.getMarkdown).mock.calls.length
+
+    // Simulate single user edit
+    currentMarkdown = 'SingleWord'
+    act(() => {
+      userEditListener?.()
+    })
+    await flush()
+
+    expect(document.querySelector('[data-testid="titlebar-word-count"]')?.textContent).toBe('1 word')
+    // Proves exact single recount for word count (+ 1 from autosave checkpoint)
+    expect(vi.mocked(fakePort.getMarkdown).mock.calls.length).toBe(readCallsBefore + 2)
+  })
+
+  it('blocks background document/editor shortcuts while Settings dialog is open', async () => {
+    windowIdentity = { label: 'secondary', isMain: false }
+
+    act(() => {
+      root.render(<App />)
+    })
+    await flush()
+
+    // Open Settings dialog
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true }))
+    })
+    await flush()
+
+    expect(document.querySelector('[data-testid="settings-dialog"]')).not.toBeNull()
+
+    // Try sending Cmd+N while Settings dialog is open
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, bubbles: true }))
+    })
+    await flush()
+
+    // Cmd+N was blocked by Settings dialog modal guard
+    expect(mockedRouteNewDocument).not.toHaveBeenCalled()
+
+    // Close Settings dialog
+    const closeBtn = document.querySelector<HTMLButtonElement>('[data-testid="settings-close-button"]')
+    act(() => {
+      closeBtn?.click()
+    })
+    await flush()
+
+    expect(document.querySelector('[data-testid="settings-dialog"]')).toBeNull()
+
+    // Now Cmd+N should execute normally
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, bubbles: true }))
+    })
+    await flush()
+
+    expect(mockedRouteNewDocument).toHaveBeenCalledTimes(1)
+  })
+
   it('opens Settings dialog via sidebar settings button', async () => {
     act(() => {
       root.render(<App />)
@@ -216,22 +373,6 @@ describe('Preferences live appearance and cross-window sync (R8A3)', () => {
 
     act(() => {
       sidebarSettingsBtn?.click()
-    })
-    await flush()
-
-    expect(document.querySelector('[data-testid="settings-dialog"]')).not.toBeNull()
-  })
-
-  it('opens Settings dialog via Cmd+, shortcut', async () => {
-    act(() => {
-      root.render(<App />)
-    })
-    await flush()
-
-    expect(document.querySelector('[data-testid="settings-dialog"]')).toBeNull()
-
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true }))
     })
     await flush()
 

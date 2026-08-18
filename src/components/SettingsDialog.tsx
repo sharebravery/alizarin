@@ -36,6 +36,13 @@ const THEMES: Theme[] = ['pure', 'paper', 'dark', 'pompon']
  * - No Apply / Save / Reset buttons.
  * - Selecting a new Workspace Folder persists for next launch only; current effective root is untouched.
  */
+const SWATCH_CLASSES: Record<Theme, string> = {
+  pure: 'theme-swatch-pure',
+  paper: 'theme-swatch-paper',
+  dark: 'theme-swatch-dark',
+  pompon: 'theme-swatch-pompon',
+}
+
 export function SettingsDialog({
   open,
   preferences,
@@ -127,10 +134,7 @@ export function SettingsDialog({
                       <span
                         className={cn(
                           'size-2.5 rounded-full border border-black/10',
-                          t === 'pure' && 'bg-[#FFFFFF]',
-                          t === 'paper' && 'bg-[#FAF8F3]',
-                          t === 'dark' && 'bg-[#151618]',
-                          t === 'pompon' && 'bg-[#F4C400]',
+                          SWATCH_CLASSES[t],
                         )}
                       />
                     </div>

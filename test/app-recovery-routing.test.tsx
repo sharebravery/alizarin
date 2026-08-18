@@ -98,6 +98,31 @@ vi.mock('@/platform', () => ({
       listCandidates: vi.fn(),
       read: vi.fn(),
     },
+    preferences: {
+      getPreferences: vi.fn().mockResolvedValue({
+        theme: 'pure',
+        editorTextSize: 16,
+        showWordCount: false,
+        rememberSidebarState: true,
+        sidebarSeed: { open: false, preferredWidth: 232, view: 'files' },
+        workspaceFolder: null,
+      }),
+      updatePreferences: vi.fn().mockResolvedValue({
+        theme: 'pure',
+        editorTextSize: 16,
+        showWordCount: false,
+        rememberSidebarState: true,
+        sidebarSeed: { open: false, preferredWidth: 232, view: 'files' },
+        workspaceFolder: null,
+      }),
+      getWorkspaceRuntime: vi.fn().mockResolvedValue({
+        configuredWorkspace: null,
+        effectiveRoot: '/workspace',
+        fallbackNotice: null,
+      }),
+      chooseWorkspaceFolder: vi.fn().mockResolvedValue({ kind: 'canceled' }),
+      onPreferencesChanged: vi.fn().mockImplementation(() => Promise.resolve(() => {})),
+    },
   },
 }))
 
