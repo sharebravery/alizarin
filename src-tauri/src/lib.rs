@@ -113,9 +113,11 @@ pub fn run() {
                 if label == "main" {
                     let failed_waiters = state.main_coordinator().on_main_destroyed();
                     for tx in failed_waiters {
-                        let _ = tx.try_send(Err(crate::error::CommandError::window_create(
-                            "main window was destroyed before becoming ready",
-                        )));
+                        let _ = tx.try_send(crate::bootstrap::BootstrapSignal::WindowDestroyed(
+                            crate::error::CommandError::window_create(
+                                "main window was destroyed before becoming ready",
+                            ),
+                        ));
                     }
                     cleanup_destroyed_window(&state, "main");
                     state.main_coordinator().finish_main_destruction();

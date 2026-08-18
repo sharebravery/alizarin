@@ -12,13 +12,24 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
 
-/// Result of `ensure_main` / `go_to_workspace` / `route_new_document`: the label of the
+///// Result of `ensure_main` / `go_to_workspace` / `route_new_document`: the label of the
 /// `main` window and whether it was recreated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnsureMainResult {
     pub label: String,
     pub recreated: bool,
+}
+
+/// Internal bootstrap signal sent to waiters.
+#[derive(Debug, Clone)]
+pub enum BootstrapSignal {
+    /// Window reported ready successfully.
+    Ready,
+    /// Bootstrap failed in renderer; owner must destroy the live hidden window.
+    BootstrapFailed(CommandError),
+    /// Window was already destroyed natively before becoming ready; do NOT destroy again.
+    WindowDestroyed(CommandError),
 }
 
 /// Status of the `main` window in the bootstrap coordinator.
@@ -44,7 +55,7 @@ pub enum EnsureMainDecision {
     /// `main` is bootstrapping; caller should await readiness.
     WaitForBootstrap {
         generation: u64,
-        rx: Receiver<Result<(), CommandError>>,
+        rx: Receiver<BootstrapSignal>,
     },
     /// `main` is being destroyed; caller should wait for destruction to finish.
     WaitForDestroy {
@@ -53,7 +64,7 @@ pub enum EnsureMainDecision {
     /// `main` is absent; caller is the designated creator for `generation`.
     BeginBootstrap {
         generation: u64,
-        ready_rx: Receiver<Result<(), CommandError>>,
+        ready_rx: Receiver<BootstrapSignal>,
     },
 }
 
@@ -65,9 +76,9 @@ pub struct MainBootstrapCoordinator {
 struct CoordinatorInner {
     generation: u64,
     status: MainBootstrapStatus,
-    ready_waiters: Vec<(u64, Sender<Result<(), CommandError>>)>,
+    ready_waiters: Vec<(u64, Sender<BootstrapSignal>)>,
     destroy_waiters: Vec<Sender<()>>,
-    initial_ready_rx: Option<Receiver<Result<(), CommandError>>>,
+    initial_ready_rx: Option<Receiver<BootstrapSignal>>,
 }
 
 impl MainBootstrapCoordinator {
@@ -97,7 +108,7 @@ impl MainBootstrapCoordinator {
     }
 
     /// Take the initial cold-start readiness receiver for generation 1.
-    pub fn take_initial_ready_rx(&self) -> Option<Receiver<Result<(), CommandError>>> {
+    pub fn take_initial_ready_rx(&self) -> Option<Receiver<BootstrapSignal>> {
         self.inner.lock().unwrap().initial_ready_rx.take()
     }
 
@@ -151,44 +162,33 @@ impl MainBootstrapCoordinator {
     /// Report that the `main` window is ready with an explicit generation ticket.
     ///
     /// Transitions status to `Ready` and notifies all waiters for `generation`.
-    /// Returns `true` if this call completed the bootstrap.
+    /// Returns `true` if this call was accepted (initial or idempotent).
     pub fn report_ready(&self, expected_generation: Option<u64>) -> bool {
-        let mut inner = self.inner.lock().unwrap();
         let expected = match expected_generation {
             Some(gen) => gen,
             None => return false, // main window MUST supply a valid bootstrap ticket
         };
-        let should_transition = match inner.status {
-            MainBootstrapStatus::Bootstrapping { generation } => {
-                if expected != generation {
-                    return false;
+        let mut inner = self.inner.lock().unwrap();
+        match inner.status {
+            MainBootstrapStatus::Bootstrapping { generation } if generation == expected => {
+                inner.status = MainBootstrapStatus::Ready { generation: expected };
+                let waiters = std::mem::take(&mut inner.ready_waiters);
+                for (gen, tx) in waiters {
+                    if gen == expected {
+                        let _ = tx.try_send(BootstrapSignal::Ready);
+                    } else {
+                        let _ = tx.try_send(BootstrapSignal::BootstrapFailed(
+                            CommandError::window_create("bootstrap generation mismatch"),
+                        ));
+                    }
                 }
                 true
             }
-            MainBootstrapStatus::Ready { generation } => {
-                if expected != generation {
-                    return false;
-                }
-                false
+            MainBootstrapStatus::Ready { generation } if generation == expected => {
+                // Idempotent success: already ready for this generation.
+                true
             }
-            _ => return false,
-        };
-
-        if should_transition {
-            inner.status = MainBootstrapStatus::Ready { generation: expected };
-            let waiters = std::mem::take(&mut inner.ready_waiters);
-            for (gen, tx) in waiters {
-                if gen == expected {
-                    let _ = tx.try_send(Ok(()));
-                } else {
-                    let _ = tx.try_send(Err(CommandError::window_create(
-                        "bootstrap generation mismatch",
-                    )));
-                }
-            }
-            true
-        } else {
-            false
+            _ => false,
         }
     }
 
@@ -217,7 +217,7 @@ impl MainBootstrapCoordinator {
             let waiters = std::mem::take(&mut inner.ready_waiters);
             for (gen, tx) in waiters {
                 if gen == current_gen {
-                    let _ = tx.try_send(Err(error.clone()));
+                    let _ = tx.try_send(BootstrapSignal::BootstrapFailed(error.clone()));
                 }
             }
             true
@@ -227,7 +227,7 @@ impl MainBootstrapCoordinator {
     }
 
     /// Mark that `main` is being destroyed. Fails any pending ready waiters for the current generation.
-    pub fn on_main_destroyed(&self) -> Vec<Sender<Result<(), CommandError>>> {
+    pub fn on_main_destroyed(&self) -> Vec<Sender<BootstrapSignal>> {
         let mut inner = self.inner.lock().unwrap();
         let current_gen = inner.generation;
         if inner.status == (MainBootstrapStatus::Destroying { generation: current_gen })
@@ -272,7 +272,7 @@ impl MainBootstrapCoordinator {
         // Fail any remaining ready waiters
         let ready_waiters = std::mem::take(&mut inner.ready_waiters);
         for (_, tx) in ready_waiters {
-            let _ = tx.try_send(Err(CommandError::window_create(format!(
+            let _ = tx.try_send(BootstrapSignal::BootstrapFailed(CommandError::window_create(format!(
                 "destroy failed for main window: {error}"
             ))));
         }
@@ -330,7 +330,7 @@ impl MainBootstrapCoordinator {
             let waiters = std::mem::take(&mut inner.ready_waiters);
             for (gen, tx) in waiters {
                 if gen == generation {
-                    let _ = tx.try_send(Err(error.clone()));
+                    let _ = tx.try_send(BootstrapSignal::BootstrapFailed(error.clone()));
                 }
             }
             let destroy_waiters = std::mem::take(&mut inner.destroy_waiters);
@@ -347,7 +347,7 @@ impl MainBootstrapCoordinator {
 /// `ensure_main_core` does for recreated windows.
 pub async fn drive_initial_main_bootstrap<W, FShowFocus, FDestroy>(
     state: &AppState,
-    mut ready_rx: Receiver<Result<(), CommandError>>,
+    mut ready_rx: Receiver<BootstrapSignal>,
     window: W,
     show_and_focus: FShowFocus,
     destroy_window: FDestroy,
@@ -356,26 +356,32 @@ where
     FShowFocus: Fn(&W) -> CommandResult<()>,
     FDestroy: Fn(W) -> CommandResult<()>,
 {
-    let failure_err = match ready_rx.recv().await {
-        Some(Ok(())) => {
-            return show_and_focus(&window);
-        }
-        Some(Err(err)) => err,
-        None => CommandError::window_create("initial main window closed before reporting ready"),
+    let (failure_err, needs_destroy) = match ready_rx.recv().await {
+        Some(BootstrapSignal::Ready) => match show_and_focus(&window) {
+            Ok(()) => return Ok(()),
+            Err(err) => (err, true),
+        },
+        Some(BootstrapSignal::BootstrapFailed(err)) => (err, true),
+        Some(BootstrapSignal::WindowDestroyed(err)) => (err, false),
+        None => (
+            CommandError::window_create("initial main window closed before reporting ready"),
+            false,
+        ),
     };
 
     // Mark coordinator destroying and fail any remaining in-flight waiters for generation 1
     let failed_waiters = state.main_coordinator().on_main_destroyed();
     for tx in failed_waiters {
-        let _ = tx.try_send(Err(failure_err.clone()));
+        let _ = tx.try_send(BootstrapSignal::BootstrapFailed(failure_err.clone()));
     }
 
-    // Attempt to destroy the initial window
-    if let Err(destroy_err) = destroy_window(window) {
-        state
-            .main_coordinator()
-            .on_destroy_failed(1, format!("{destroy_err:?}"));
-        return Err(destroy_err);
+    if needs_destroy {
+        if let Err(destroy_err) = destroy_window(window) {
+            state
+                .main_coordinator()
+                .on_destroy_failed(1, format!("{destroy_err:?}"));
+            return Err(destroy_err);
+        }
     }
 
     Err(failure_err)
@@ -384,7 +390,7 @@ where
 /// Spawns the initial cold launch bootstrap driver for `main`.
 pub fn spawn_initial_main_bootstrap(
     app: AppHandle,
-    ready_rx: Receiver<Result<(), CommandError>>,
+    ready_rx: Receiver<BootstrapSignal>,
 ) {
     tauri::async_runtime::spawn(async move {
         let window = match app.get_webview_window("main") {
@@ -442,7 +448,7 @@ where
             }
             EnsureMainDecision::WaitForBootstrap { generation: _, mut rx } => {
                 match rx.recv().await {
-                    Some(Ok(())) => {
+                    Some(BootstrapSignal::Ready) => {
                         if focus_existing()? {
                             return Ok(EnsureMainResult {
                                 label: "main".to_string(),
@@ -453,7 +459,8 @@ where
                             "main window completed bootstrap but could not be focused",
                         ));
                     }
-                    Some(Err(err)) => return Err(err),
+                    Some(BootstrapSignal::BootstrapFailed(err))
+                    | Some(BootstrapSignal::WindowDestroyed(err)) => return Err(err),
                     None => {
                         return Err(CommandError::window_create(
                             "bootstrap readiness channel closed unexpectedly",
@@ -498,37 +505,39 @@ where
                     }
                 };
 
-                // Real window exists from here. Post-build failure must trigger window destruction
-                // and allow WindowEvent::Destroyed to execute authoritative Documents cleanup and Absent transition.
-                let failure_err = match ready_rx.recv().await {
-                    Some(Ok(())) => {
-                        match show_and_focus(&window) {
-                            Ok(()) => {
-                                return Ok(EnsureMainResult {
-                                    label: "main".to_string(),
-                                    recreated: true,
-                                });
-                            }
-                            Err(err) => err,
+                // Real window exists from here.
+                let (failure_err, needs_destroy) = match ready_rx.recv().await {
+                    Some(BootstrapSignal::Ready) => match show_and_focus(&window) {
+                        Ok(()) => {
+                            return Ok(EnsureMainResult {
+                                label: "main".to_string(),
+                                recreated: true,
+                            });
                         }
-                    }
-                    Some(Err(err)) => err,
-                    None => CommandError::window_create("main window closed before reporting ready"),
+                        Err(err) => (err, true),
+                    },
+                    Some(BootstrapSignal::BootstrapFailed(err)) => (err, true),
+                    Some(BootstrapSignal::WindowDestroyed(err)) => (err, false),
+                    None => (
+                        CommandError::window_create("main window closed before reporting ready"),
+                        false,
+                    ),
                 };
 
                 // Fail any remaining in-flight waiters for this generation
                 let failed_waiters = state.main_coordinator().on_main_destroyed();
                 for tx in failed_waiters {
-                    let _ = tx.try_send(Err(failure_err.clone()));
+                    let _ = tx.try_send(BootstrapSignal::BootstrapFailed(failure_err.clone()));
                 }
 
-                // Attempt to destroy the live window
-                if let Err(destroy_err) = destroy_window(window) {
-                    // Destroy failed: record failure state, preserve Documents authority
-                    state
-                        .main_coordinator()
-                        .on_destroy_failed(generation, format!("{destroy_err:?}"));
-                    return Err(destroy_err);
+                if needs_destroy {
+                    if let Err(destroy_err) = destroy_window(window) {
+                        // Destroy failed: record failure state, preserve Documents authority
+                        state
+                            .main_coordinator()
+                            .on_destroy_failed(generation, format!("{destroy_err:?}"));
+                        return Err(destroy_err);
+                    }
                 }
 
                 return Err(failure_err);
@@ -567,7 +576,7 @@ mod tests {
             let completed = coordinator.report_ready(Some(1));
             assert!(completed, "report_ready should complete bootstrap");
             assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
-            assert!(rx.recv().await.unwrap().is_ok(), "waiter should receive Ok");
+            assert!(matches!(rx.recv().await.unwrap(), BootstrapSignal::Ready));
 
             // 3. Further prepare_ensure_main receives FocusReady
             match coordinator.prepare_ensure_main().unwrap() {
@@ -750,6 +759,8 @@ mod tests {
 
             let (tx_built, mut rx_built) = channel(1);
             let state_clone = std::sync::Arc::clone(&state);
+            let destroy_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let destroy_called_clone = std::sync::Arc::clone(&destroy_called);
             let handle = tauri::async_runtime::spawn(async move {
                 ensure_main_core(
                     &state_clone,
@@ -759,7 +770,10 @@ mod tests {
                     },
                     |_| Ok(()),
                     || Ok(true),
-                    |_| Ok(()),
+                    |_| {
+                        destroy_called_clone.store(true, Ordering::SeqCst);
+                        Ok(())
+                    },
                 )
                 .await
             });
@@ -770,7 +784,7 @@ mod tests {
             // Simulate window destroyed before ready (lib.rs WindowEvent::Destroyed flow)
             let failed_waiters = state.main_coordinator().on_main_destroyed();
             for tx in failed_waiters {
-                let _ = tx.try_send(Err(CommandError::window_create(
+                let _ = tx.try_send(BootstrapSignal::WindowDestroyed(CommandError::window_create(
                     "main window was destroyed before becoming ready",
                 )));
             }
@@ -779,6 +793,9 @@ mod tests {
 
             let res = handle.await.unwrap();
             assert!(res.is_err(), "ensure_main must fail when window destroyed before ready");
+
+            // Distinction check: ensure_main_core must NOT invoke its destroy callback when window was already destroyed
+            assert!(!destroy_called.load(Ordering::SeqCst), "must not issue a second native destroy on already destroyed window");
 
             // Documents is left completely clean (no ghost WindowState)
             assert_eq!(state.lock_documents().unwrap().windows.len(), 0);
@@ -898,7 +915,7 @@ mod tests {
             // 3. Valid ready ticket (generation 2) completes the bootstrap
             assert!(state.main_coordinator().report_ready(Some(2)));
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 2 });
-            assert!(rx.recv().await.unwrap().is_ok());
+            assert!(matches!(rx.recv().await.unwrap(), BootstrapSignal::Ready));
 
             let _ = std::fs::remove_dir_all(&temp_dir);
         });
@@ -1161,6 +1178,131 @@ mod tests {
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
 
             let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn initial_main_bootstrap_driver_show_focus_failure_destroys_and_fails_cleanly() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-initial-show-fail-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+
+            let ready_rx = state.main_coordinator().take_initial_ready_rx().expect("initial ready rx");
+            let destroyed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let destroyed_clone = std::sync::Arc::clone(&destroyed);
+
+            let state_clone = std::sync::Arc::clone(&state);
+            let handle = tauri::async_runtime::spawn(async move {
+                drive_initial_main_bootstrap(
+                    &state_clone,
+                    ready_rx,
+                    "mock-static-main",
+                    |_| Err(CommandError::window_create("native window show failed")),
+                    |_| {
+                        destroyed_clone.store(true, Ordering::SeqCst);
+                        // Simulate WindowEvent::Destroyed flow
+                        cleanup_destroyed_window(&state_clone, "main");
+                        state_clone.main_coordinator().finish_main_destruction();
+                        Ok(())
+                    },
+                )
+                .await
+            });
+
+            // Renderer reports ready successfully with ticket 1
+            assert!(state.main_coordinator().report_ready(Some(1)));
+
+            // Driver fails on show/focus, destroys the live window, and returns Err
+            let res = handle.await.unwrap();
+            assert!(res.is_err());
+            assert_eq!(res.unwrap_err(), CommandError::window_create("native window show failed"));
+            assert!(destroyed.load(Ordering::SeqCst), "driver must destroy window when show/focus fails");
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn destroyed_before_ready_does_not_invoke_destroy_callback() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-no-double-destroy-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+
+            let ready_rx = state.main_coordinator().take_initial_ready_rx().expect("initial ready rx");
+            let destroy_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let destroy_called_clone = std::sync::Arc::clone(&destroy_called);
+
+            let state_clone = std::sync::Arc::clone(&state);
+            let handle = tauri::async_runtime::spawn(async move {
+                drive_initial_main_bootstrap(
+                    &state_clone,
+                    ready_rx,
+                    "mock-static-main",
+                    |_| Ok(()),
+                    |_| {
+                        destroy_called_clone.store(true, Ordering::SeqCst);
+                        Ok(())
+                    },
+                )
+                .await
+            });
+
+            // Window destroyed before ready: lib.rs WindowEvent::Destroyed flow
+            let failed_waiters = state.main_coordinator().on_main_destroyed();
+            for tx in failed_waiters {
+                let _ = tx.try_send(BootstrapSignal::WindowDestroyed(CommandError::window_create(
+                    "main window was destroyed before becoming ready",
+                )));
+            }
+            cleanup_destroyed_window(&state, "main");
+            state.main_coordinator().finish_main_destruction();
+
+            let res = handle.await.unwrap();
+            assert!(res.is_err());
+            assert!(!destroy_called.load(Ordering::SeqCst), "initial driver must NOT call destroy callback when window was already destroyed");
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn report_ready_same_generation_is_idempotent_and_does_not_destroy_ready_main() {
+        tauri::async_runtime::block_on(async {
+            let coordinator = MainBootstrapCoordinator::new(true);
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
+
+            // First report_ready transitions to Ready
+            assert!(coordinator.report_ready(Some(1)));
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
+
+            // Second duplicate report_ready with same generation is accepted idempotently
+            assert!(coordinator.report_ready(Some(1)), "duplicate same-generation report_ready must return true");
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
+
+            // Mismatched or stale generation report_ready is rejected
+            assert!(!coordinator.report_ready(Some(0)));
+            assert!(!coordinator.report_ready(Some(2)));
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
+
+            // fail_bootstrap on an already Ready main returns false without altering status
+            assert!(!coordinator.fail_bootstrap(Some(1), CommandError::window_create("stale error")));
+            assert_eq!(coordinator.status(), MainBootstrapStatus::Ready { generation: 1 });
         });
     }
 

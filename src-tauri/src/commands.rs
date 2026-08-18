@@ -143,15 +143,13 @@ pub async fn report_bootstrap_failure(
     let label = window.label();
     let error_msg = reason.unwrap_or_else(|| "renderer bootstrap failed".to_string());
     if label == "main" {
-        // Report failure to coordinator to unblock ensure_main_core/driver which will destroy the window.
-        let failed = state.main_coordinator().fail_bootstrap(
+        // Report failure to coordinator. If in active Bootstrapping state for this ticket,
+        // fail_bootstrap unblocks the active bootstrap driver/core which will destroy the window.
+        // If not in active Bootstrapping (e.g. stale ticket or already Ready), do NOT destroy healthy main.
+        let _ = state.main_coordinator().fail_bootstrap(
             bootstrap_ticket,
             CommandError::window_create(error_msg),
         );
-        if !failed {
-            // Coordinator was not in active bootstrap (e.g. stale ticket); destroy directly.
-            window.destroy().map_err(to_command_error)?;
-        }
     } else {
         // Secondary window has no coordinator waiter; destroy directly.
         window.destroy().map_err(to_command_error)?;
