@@ -1,4 +1,4 @@
-// R1 Tauri commands: multi-window creation + caller identity. R4B adds the
+// R1 Tauri commands: caller identity. R4B adds the
 // Normal Save command (`save_document`) on top of the approved save core.
 // R4C adds the Open + New identity commands (`open_document`, `commit_open`,
 // `abort_open`, `clear_active`) on top of `open.rs` / `new.rs`.
@@ -6,11 +6,8 @@
 // ARCHITECTURE.md §4 / §8: privileged commands derive the caller from the
 // Tauri `WebviewWindow` context. `identity` takes no window id/label argument -
 // it returns the label of the `WebviewWindow` that invoked it, which is the
-// only proof of caller identity the renderer can never forge. `new_window`
-// is an async Tauri command that allocates a fresh editor label from
-// `AppState`, builds a new Alizarin `WebviewWindow` from the configured `main`
-// window config (ARCHITECTURE.md §12) and registers the label as a document
-// window. `save_document` derives its caller the same way and never accepts a
+// only proof of caller identity the renderer can never forge.
+// `save_document` derives its caller the same way and never accepts a
 // renderer-supplied label/path/baseline (FILE_SAFETY.md §9). The Open/New
 // commands derive caller identity from the invoking `WebviewWindow` too; the
 // native Open dialog runs here on the privileged side and the renderer never
@@ -20,12 +17,14 @@
 // is parented to the invoking `WebviewWindow` and the renderer sends ONLY
 // Markdown - never a writable path (DOCUMENT_LIFECYCLE.md §9). A canceled
 // dialog returns the typed `canceled` outcome without changing identity.
-// R6A adds the narrow folder commands (`open_folder`,
+// R6A adds the folder inspection commands (`folder_snapshot`,
 // `list_folder_children`, `prepare_open_folder_entry`) on top of `folder.rs`:
-// the native Open Folder picker runs here on the privileged side and the
-// renderer never supplies a path; entry ids are relative navigation ids that
+// entry ids are relative navigation ids that
 // Rust re-resolves and re-validates under the caller window's canonical
 // FolderContext at action time (R6_FOLDER_SIDEBAR.md §4-6).
+// R8A2 adds the unified bootstrap and window navigation commands
+// (`ensure_main`, `go_to_workspace`, `route_new_document`, `report_window_ready`,
+// `report_bootstrap_failure`) on top of `bootstrap.rs`.
 
 use std::path::PathBuf;
 

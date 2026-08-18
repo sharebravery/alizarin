@@ -462,7 +462,12 @@ where
                 .main_coordinator()
                 .fail_bootstrap(Some(1), err.clone())
             {
-                let _ = destroy_window(window);
+                if let Err(destroy_err) = destroy_window(window) {
+                    state
+                        .main_coordinator()
+                        .on_destroy_failed(1, format!("{destroy_err:?}"));
+                    return Err(destroy_err);
+                }
             }
             Err(err)
         }
@@ -636,7 +641,12 @@ where
                             .main_coordinator()
                             .fail_bootstrap(Some(generation), err.clone())
                         {
-                            let _ = destroy_window(window);
+                            if let Err(destroy_err) = destroy_window(window) {
+                                state
+                                    .main_coordinator()
+                                    .on_destroy_failed(generation, format!("{destroy_err:?}"));
+                                return Err(destroy_err);
+                            }
                         }
                         return Err(err);
                     }
@@ -1973,6 +1983,76 @@ mod tests {
                 assert_eq!(docs.windows.len(), 1);
                 assert!(docs.contains_window(&"main".to_string()));
             }
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn channel_closed_with_destroy_failure_records_destroy_failed_and_does_not_hang() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-channel-closed-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+            state.main_coordinator().on_main_destroyed();
+            state.main_coordinator().finish_main_destruction();
+
+            let (tx_built, mut rx_built) = channel(1);
+
+            // Recreated main whose ready channel is dropped without reporting, and destroy fails
+            let state_clone = std::sync::Arc::clone(&state);
+            let handle = tauri::async_runtime::spawn(async move {
+                ensure_main_core(
+                    &state_clone,
+                    || {
+                        let _ = tx_built.try_send(());
+                        Ok("mock-window")
+                    },
+                    |_| Ok(()),
+                    || Ok(true),
+                    |_| Err(CommandError::window_create("mock native destroy failed")),
+                )
+                .await
+            });
+
+            rx_built.recv().await.expect("built signal");
+
+            // Drop the owner's ready sender to trigger ready_rx.recv() == None
+            {
+                let mut inner = state.main_coordinator().inner.lock().unwrap();
+                inner.owner_ready_tx = None;
+            }
+
+            let res = handle.await.unwrap();
+            assert!(res.is_err(), "owner must return Err when destroy fails on channel closed");
+            assert_eq!(res.unwrap_err(), CommandError::window_create("mock native destroy failed"));
+
+            // Coordinator must be in DestroyFailed state
+            match state.main_coordinator().status() {
+                MainBootstrapStatus::DestroyFailed { generation, error } => {
+                    assert_eq!(generation, 2);
+                    assert!(error.contains("mock native destroy failed"));
+                }
+                status => panic!("expected DestroyFailed status, got {:?}", status),
+            }
+
+            // Subsequent ensure_main call must fail immediately with a typed error without hanging
+            let follow_up = ensure_main_core(
+                &state,
+                || -> CommandResult<&'static str> { panic!("should not try to build window in DestroyFailed") },
+                |_| Ok(()),
+                || Ok(true),
+                |_| Ok(()),
+            )
+            .await;
+            assert!(follow_up.is_err());
+            assert!(format!("{:?}", follow_up.unwrap_err()).contains("destroy-failed state"));
 
             let _ = std::fs::remove_dir_all(&temp_dir);
         });
