@@ -319,6 +319,17 @@ function SidebarResizeHandle({
   const onResizeEndRef = React.useRef(onResizeEnd)
   onResizeEndRef.current = onResizeEnd
 
+  const abortDrag = React.useCallback(() => {
+    if (!isDraggingRef.current) return
+    isDraggingRef.current = false
+    cleanupRef.current?.()
+    setIsResizing(false)
+
+    const originalWidth = startPreferredWidthRef.current
+    setSidebarPreferredWidth(originalWidth)
+    onResizeRef.current?.(originalWidth)
+  }, [setIsResizing, setSidebarPreferredWidth])
+
   const handlePointerDown = React.useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0 || isDraggingRef.current) return
@@ -359,14 +370,7 @@ function SidebarResizeHandle({
       }
 
       const handlePointerCancel = () => {
-        if (!isDraggingRef.current) return
-        isDraggingRef.current = false
-        cleanup()
-        setIsResizing(false)
-
-        const originalWidth = startPreferredWidthRef.current
-        setSidebarPreferredWidth(originalWidth)
-        onResizeRef.current?.(originalWidth)
+        abortDrag()
       }
 
       const cleanup = () => {
@@ -381,18 +385,20 @@ function SidebarResizeHandle({
       window.addEventListener("pointerup", handlePointerUp)
       window.addEventListener("pointercancel", handlePointerCancel)
     },
-    [setIsResizing, setSidebarPreferredWidth],
+    [abortDrag, setIsResizing, setSidebarPreferredWidth],
   )
 
   React.useEffect(() => {
-    return () => {
-      cleanupRef.current?.()
-      if (isDraggingRef.current) {
-        isDraggingRef.current = false
-        setIsResizing(false)
-      }
+    if (state !== "expanded" && isDraggingRef.current) {
+      abortDrag()
     }
-  }, [setIsResizing])
+  }, [state, abortDrag])
+
+  React.useEffect(() => {
+    return () => {
+      abortDrag()
+    }
+  }, [abortDrag])
 
   if (state !== "expanded") {
     return null

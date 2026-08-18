@@ -760,6 +760,77 @@ describe('R8A4: Sidebar Seed and Resize', () => {
         },
       })
     })
+
+    it('unmounting or collapsing the handle mid-drag restores startPreferredWidth and prevents leaking uncommitted width into later persistence', async () => {
+      Object.assign(mockPreferences, {
+        rememberSidebarState: true,
+        sidebarSeed: {
+          open: true,
+          preferredWidth: 260,
+          view: 'files',
+        },
+      })
+
+      act(() => {
+        root.render(<App />)
+      })
+      await flush()
+
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(260)
+      updatePreferencesCalls.length = 0
+
+      const handle = document.querySelector<HTMLDivElement>('[data-testid="sidebar-resize-handle"]')
+      expect(handle).not.toBeNull()
+
+      // 1. Pointerdown at 260
+      act(() => {
+        handle?.dispatchEvent(
+          new PointerEvent('pointerdown', { clientX: 260, button: 0, bubbles: true }),
+        )
+      })
+      expect(useUiStore.getState().isResizing).toBe(true)
+
+      // 2. Pointermove to 340 (temporary uncommitted width)
+      act(() => {
+        window.dispatchEvent(
+          new PointerEvent('pointermove', { clientX: 340, button: 0, bubbles: true }),
+        )
+      })
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(340)
+
+      // 3. Sidebar toggle / collapse collapses sidebar mid-drag, unmounting the handle before pointerup
+      act(() => {
+        useUiStore.getState().setSidebarOpen(false)
+      })
+      await flush()
+
+      // Component unmount must restore startPreferredWidth 260 and clear isResizing
+      expect(useUiStore.getState().isResizing).toBe(false)
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(260)
+      expect(updatePreferencesCalls).toHaveLength(0)
+
+      // 4. Re-open sidebar and switch tab to Outline
+      act(() => {
+        useUiStore.getState().setSidebarOpen(true)
+      })
+      await flush()
+
+      const outlineTab = document.querySelector<HTMLButtonElement>('[data-testid="sidebar-tab-outline"]')
+      act(() => {
+        outlineTab?.click()
+      })
+      await flush()
+
+      // Must persist the restored 260 width, NOT the aborted 340 width!
+      expect(updatePreferencesCalls).toHaveLength(1)
+      expect(updatePreferencesCalls[0]).toEqual({
+        sidebarSeed: {
+          open: true,
+          preferredWidth: 260,
+          view: 'outline',
+        },
+      })
+    })
   })
 
   describe('5. Future window birth and multi-window isolation', () => {
