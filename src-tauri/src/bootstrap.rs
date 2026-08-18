@@ -410,8 +410,15 @@ where
     let (failure_err, needs_destroy) = match ready_rx.recv().await {
         Some(BootstrapSignal::Ready) => match show_and_focus(&window) {
             Ok(()) => {
-                state.main_coordinator().complete_bootstrap(1);
-                return Ok(());
+                if state.main_coordinator().complete_bootstrap(1) {
+                    return Ok(());
+                }
+                (
+                    CommandError::window_create(
+                        "main window bootstrap completed native show but coordinator was no longer bootstrapping",
+                    ),
+                    false,
+                )
             }
             Err(err) => (err, true),
         },
@@ -563,11 +570,18 @@ where
                 let (failure_err, needs_destroy) = match ready_rx.recv().await {
                     Some(BootstrapSignal::Ready) => match show_and_focus(&window) {
                         Ok(()) => {
-                            state.main_coordinator().complete_bootstrap(generation);
-                            return Ok(EnsureMainResult {
-                                label: "main".to_string(),
-                                recreated: true,
-                            });
+                            if state.main_coordinator().complete_bootstrap(generation) {
+                                return Ok(EnsureMainResult {
+                                    label: "main".to_string(),
+                                    recreated: true,
+                                });
+                            }
+                            (
+                                CommandError::window_create(
+                                    "main window bootstrap completed native show but coordinator was no longer bootstrapping",
+                                ),
+                                false,
+                            )
                         }
                         Err(err) => (err, true),
                     },
@@ -1627,6 +1641,157 @@ mod tests {
             let res = handle.await.unwrap().expect("recreation after destruction must succeed");
             assert_eq!(res, EnsureMainResult { label: "main".to_string(), recreated: true });
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 2 });
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn recreated_main_owner_fails_cleanly_if_destroyed_before_complete_bootstrap() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-complete-fail-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+            state.main_coordinator().on_main_destroyed();
+            state.main_coordinator().finish_main_destruction();
+
+            let (tx_built, mut rx_built) = channel(1);
+            let destroy_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let destroy_called_clone = std::sync::Arc::clone(&destroy_called);
+            let waiter_focus_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            let state_clone = std::sync::Arc::clone(&state);
+            let owner_handle = tauri::async_runtime::spawn(async move {
+                ensure_main_core(
+                    &state_clone,
+                    || {
+                        let _ = tx_built.try_send(());
+                        Ok("mock-window")
+                    },
+                    |_| {
+                        // Native show/focus succeeded, but window was immediately destroyed before complete_bootstrap
+                        let failed_waiters = state_clone.main_coordinator().on_main_destroyed();
+                        for tx in failed_waiters {
+                            let _ = tx.try_send(BootstrapSignal::WindowDestroyed(CommandError::window_create(
+                                "main window was destroyed before becoming ready",
+                            )));
+                        }
+                        cleanup_destroyed_window(&state_clone, "main");
+                        state_clone.main_coordinator().finish_main_destruction();
+                        Ok(())
+                    },
+                    || Ok(true),
+                    |_| {
+                        destroy_called_clone.store(true, Ordering::SeqCst);
+                        Ok(())
+                    },
+                )
+                .await
+            });
+
+            rx_built.recv().await.expect("built signal");
+
+            // Spawn 3 concurrent waiters
+            let mut waiter_handles = Vec::new();
+            for _ in 0..3 {
+                let state_w = std::sync::Arc::clone(&state);
+                let count = std::sync::Arc::clone(&waiter_focus_count);
+                waiter_handles.push(tauri::async_runtime::spawn(async move {
+                    ensure_main_core(
+                        &state_w,
+                        || -> CommandResult<&'static str> { panic!("waiters must not build window") },
+                        |_: &&'static str| Ok(()),
+                        || {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            Ok(true)
+                        },
+                        |_: &'static str| Ok(()),
+                    )
+                    .await
+                }));
+            }
+
+            while state.main_coordinator().ready_waiter_count() < 3 {
+                std::thread::yield_now();
+            }
+
+            // Renderer reports ready for generation 2
+            let ticket = state.main_coordinator().generation();
+            assert!(state.main_coordinator().report_ready(Some(ticket)));
+
+            // Owner must return Err (cannot return success since complete_bootstrap returned false)
+            let owner_res = owner_handle.await.unwrap();
+            assert!(owner_res.is_err(), "owner must return Err when complete_bootstrap returns false");
+
+            // Waiters also receive error fail-closed; none reports success or calls focus_existing
+            for h in waiter_handles {
+                let res = h.await.unwrap();
+                assert!(res.is_err(), "waiters must fail closed");
+            }
+            assert_eq!(waiter_focus_count.load(Ordering::SeqCst), 0);
+
+            // Double-destroy check: native destroy callback was NOT invoked a second time
+            assert!(!destroy_called.load(Ordering::SeqCst), "must not issue second native destroy when completion fails");
+
+            // Documents authority is clean and coordinator status is Absent
+            assert_eq!(state.lock_documents().unwrap().windows.len(), 0);
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn initial_cold_launch_driver_fails_cleanly_if_destroyed_before_complete_bootstrap() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-init-comp-fail-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+
+            let ready_rx = state.main_coordinator().take_initial_ready_rx().expect("initial ready rx");
+            let destroy_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let destroy_called_clone = std::sync::Arc::clone(&destroy_called);
+
+            let state_clone = std::sync::Arc::clone(&state);
+            let handle = tauri::async_runtime::spawn(async move {
+                drive_initial_main_bootstrap(
+                    &state_clone,
+                    ready_rx,
+                    "mock-static-main",
+                    |_| {
+                        // Native show/focus succeeded, but window destroyed before complete_bootstrap
+                        let _failed = state_clone.main_coordinator().on_main_destroyed();
+                        cleanup_destroyed_window(&state_clone, "main");
+                        state_clone.main_coordinator().finish_main_destruction();
+                        Ok(())
+                    },
+                    |_| {
+                        destroy_called_clone.store(true, Ordering::SeqCst);
+                        Ok(())
+                    },
+                )
+                .await
+            });
+
+            // Renderer reports ready for generation 1
+            assert!(state.main_coordinator().report_ready(Some(1)));
+
+            let res = handle.await.unwrap();
+            assert!(res.is_err(), "initial driver must return Err when complete_bootstrap returns false");
+            assert!(!destroy_called.load(Ordering::SeqCst), "initial driver must not double destroy");
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
 
             let _ = std::fs::remove_dir_all(&temp_dir);
         });
