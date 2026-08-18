@@ -761,7 +761,7 @@ describe('R8A4: Sidebar Seed and Resize', () => {
       })
     })
 
-    it('unmounting or collapsing the handle mid-drag restores startPreferredWidth and prevents leaking uncommitted width into later persistence', async () => {
+    it('collapsing sidebar via production titlebar toggle mid-drag persists stable pre-drag width and never leaks uncommitted width', async () => {
       Object.assign(mockPreferences, {
         rememberSidebarState: true,
         sidebarSeed: {
@@ -780,7 +780,9 @@ describe('R8A4: Sidebar Seed and Resize', () => {
       updatePreferencesCalls.length = 0
 
       const handle = document.querySelector<HTMLDivElement>('[data-testid="sidebar-resize-handle"]')
+      const toggleBtn = document.querySelector<HTMLButtonElement>('[data-testid="sidebar-toggle"]')
       expect(handle).not.toBeNull()
+      expect(toggleBtn).not.toBeNull()
 
       // 1. Pointerdown at 260
       act(() => {
@@ -789,6 +791,7 @@ describe('R8A4: Sidebar Seed and Resize', () => {
         )
       })
       expect(useUiStore.getState().isResizing).toBe(true)
+      expect(useUiStore.getState().sidebarResizeStartWidth).toBe(260)
 
       // 2. Pointermove to 340 (temporary uncommitted width)
       act(() => {
@@ -798,38 +801,66 @@ describe('R8A4: Sidebar Seed and Resize', () => {
       })
       expect(useUiStore.getState().sidebarPreferredWidth).toBe(340)
 
-      // 3. Sidebar toggle / collapse collapses sidebar mid-drag, unmounting the handle before pointerup
+      // 3. Real titlebar toggle button click collapses sidebar mid-drag
       act(() => {
-        useUiStore.getState().setSidebarOpen(false)
+        toggleBtn?.click()
       })
       await flush()
 
-      // Component unmount must restore startPreferredWidth 260 and clear isResizing
+      // Persistence on collapse MUST use stable pre-drag width 260, NEVER 340!
+      expect(updatePreferencesCalls).toHaveLength(1)
+      expect(updatePreferencesCalls[0]).toEqual({
+        sidebarSeed: {
+          open: false,
+          preferredWidth: 260,
+          view: 'files',
+        },
+      })
+
+      // Store must have restored 260 and cleared isResizing and sidebarResizeStartWidth
       expect(useUiStore.getState().isResizing).toBe(false)
+      expect(useUiStore.getState().sidebarResizeStartWidth).toBeNull()
       expect(useUiStore.getState().sidebarPreferredWidth).toBe(260)
-      expect(updatePreferencesCalls).toHaveLength(0)
+      expect(useUiStore.getState().sidebarOpen).toBe(false)
 
-      // 4. Re-open sidebar and switch tab to Outline
+      // 4. Re-open sidebar via titlebar toggle button
       act(() => {
-        useUiStore.getState().setSidebarOpen(true)
+        toggleBtn?.click()
       })
       await flush()
 
+      expect(updatePreferencesCalls).toHaveLength(2)
+      expect(updatePreferencesCalls[1]).toEqual({
+        sidebarSeed: {
+          open: true,
+          preferredWidth: 260,
+          view: 'files',
+        },
+      })
+
+      // 5. Switch tab to Outline
       const outlineTab = document.querySelector<HTMLButtonElement>('[data-testid="sidebar-tab-outline"]')
       act(() => {
         outlineTab?.click()
       })
       await flush()
 
-      // Must persist the restored 260 width, NOT the aborted 340 width!
-      expect(updatePreferencesCalls).toHaveLength(1)
-      expect(updatePreferencesCalls[0]).toEqual({
+      expect(updatePreferencesCalls).toHaveLength(3)
+      expect(updatePreferencesCalls[2]).toEqual({
         sidebarSeed: {
           open: true,
           preferredWidth: 260,
           view: 'outline',
         },
       })
+
+      // Verify that 340 was never persisted in any update
+      for (const call of updatePreferencesCalls) {
+        if (call.sidebarSeed) {
+          expect(call.sidebarSeed.preferredWidth).not.toBe(340)
+          expect(call.sidebarSeed.preferredWidth).toBe(260)
+        }
+      }
     })
   })
 

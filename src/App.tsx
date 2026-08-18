@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { EditorDocumentHost, type DocumentPort, type OutlinePort } from '@/editor'
-import { useUiStore, type SidebarView } from '@/stores/ui-store'
+import {
+  useUiStore,
+  getSidebarSeedSnapshot,
+  type SidebarView,
+  type SidebarStateSnapshot,
+} from '@/stores/ui-store'
 import { Titlebar } from '@/components/Titlebar'
 import { Sidebar } from '@/components/Sidebar'
 import { EditorPane, type EditorPaneHandle } from '@/components/EditorPane'
@@ -331,15 +336,12 @@ function App() {
   }, [])
 
   const persistSidebarSeedIfEnabled = useCallback(
-    (partial?: { open?: boolean; preferredWidth?: number; view?: SidebarView }) => {
+    (partial?: Partial<SidebarStateSnapshot>) => {
       if (!preferences?.rememberSidebarState) return
       const current = useUiStore.getState()
+      const seedSnapshot = getSidebarSeedSnapshot(current, partial)
       handleUpdatePreferences({
-        sidebarSeed: {
-          open: partial?.open ?? current.sidebarOpen,
-          preferredWidth: partial?.preferredWidth ?? current.sidebarPreferredWidth,
-          view: partial?.view ?? current.sidebarView,
-        },
+        sidebarSeed: seedSnapshot,
       })
     },
     [preferences?.rememberSidebarState, handleUpdatePreferences],

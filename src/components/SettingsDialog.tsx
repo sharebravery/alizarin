@@ -8,7 +8,7 @@ import {
   DialogContent,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { useUiStore } from '@/stores/ui-store'
+import { useUiStore, getSidebarSeedSnapshot } from '@/stores/ui-store'
 import { cn } from '@/lib/utils'
 
 export interface SettingsDialogProps {
@@ -301,13 +301,10 @@ export function SettingsDialog({
                   const nextRemember = !currentRememberSidebar
                   if (nextRemember) {
                     const current = useUiStore.getState()
+                    const seedSnapshot = getSidebarSeedSnapshot(current)
                     onUpdatePreferences({
                       rememberSidebarState: true,
-                      sidebarSeed: {
-                        open: current.sidebarOpen,
-                        preferredWidth: current.sidebarPreferredWidth,
-                        view: current.sidebarView,
-                      },
+                      sidebarSeed: seedSnapshot,
                     })
                   } else {
                     onUpdatePreferences({

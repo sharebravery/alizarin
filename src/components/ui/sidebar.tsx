@@ -308,10 +308,10 @@ function SidebarResizeHandle({
   const isResizing = useUiStore((s) => s.isResizing)
   const setIsResizing = useUiStore((s) => s.setIsResizing)
   const setSidebarPreferredWidth = useUiStore((s) => s.setSidebarPreferredWidth)
+  const setSidebarResizeStartWidth = useUiStore((s) => s.setSidebarResizeStartWidth)
 
   const isDraggingRef = React.useRef(false)
   const startClientXRef = React.useRef(0)
-  const startPreferredWidthRef = React.useRef(DEFAULT_SIDEBAR_WIDTH)
   const cleanupRef = React.useRef<(() => void) | null>(null)
 
   const onResizeRef = React.useRef(onResize)
@@ -325,10 +325,14 @@ function SidebarResizeHandle({
     cleanupRef.current?.()
     setIsResizing(false)
 
-    const originalWidth = startPreferredWidthRef.current
-    setSidebarPreferredWidth(originalWidth)
-    onResizeRef.current?.(originalWidth)
-  }, [setIsResizing, setSidebarPreferredWidth])
+    const startWidth = useUiStore.getState().sidebarResizeStartWidth
+    setSidebarResizeStartWidth(null)
+
+    if (startWidth !== null) {
+      setSidebarPreferredWidth(startWidth)
+      onResizeRef.current?.(startWidth)
+    }
+  }, [setIsResizing, setSidebarPreferredWidth, setSidebarResizeStartWidth])
 
   const handlePointerDown = React.useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -342,15 +346,17 @@ function SidebarResizeHandle({
         } catch {}
       }
 
+      const initialWidth = useUiStore.getState().sidebarPreferredWidth
       isDraggingRef.current = true
       startClientXRef.current = e.clientX
-      startPreferredWidthRef.current = useUiStore.getState().sidebarPreferredWidth
+      setSidebarResizeStartWidth(initialWidth)
       setIsResizing(true)
 
       const handlePointerMove = (moveEvt: PointerEvent) => {
         if (!isDraggingRef.current) return
+        const startWidth = useUiStore.getState().sidebarResizeStartWidth ?? initialWidth
         const delta = moveEvt.clientX - startClientXRef.current
-        const width = clampSidebarWidth(startPreferredWidthRef.current + delta)
+        const width = clampSidebarWidth(startWidth + delta)
         setSidebarPreferredWidth(width)
         onResizeRef.current?.(width)
       }
@@ -361,10 +367,13 @@ function SidebarResizeHandle({
         cleanup()
         setIsResizing(false)
 
+        const startWidth = useUiStore.getState().sidebarResizeStartWidth ?? initialWidth
+        setSidebarResizeStartWidth(null)
+
         const delta = upEvt.clientX - startClientXRef.current
-        const finalWidth = clampSidebarWidth(startPreferredWidthRef.current + delta)
+        const finalWidth = clampSidebarWidth(startWidth + delta)
         setSidebarPreferredWidth(finalWidth)
-        if (finalWidth !== startPreferredWidthRef.current) {
+        if (finalWidth !== startWidth) {
           onResizeEndRef.current?.(finalWidth)
         }
       }
@@ -385,7 +394,7 @@ function SidebarResizeHandle({
       window.addEventListener("pointerup", handlePointerUp)
       window.addEventListener("pointercancel", handlePointerCancel)
     },
-    [abortDrag, setIsResizing, setSidebarPreferredWidth],
+    [abortDrag, setIsResizing, setSidebarPreferredWidth, setSidebarResizeStartWidth],
   )
 
   React.useEffect(() => {
