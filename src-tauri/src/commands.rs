@@ -469,6 +469,40 @@ pub fn open_folder_for_e2e(
     open_folder_core(&state, window.label(), &PathBuf::from(path))
 }
 
+/// E2E-only window creation: creates a secondary `editor-*` window to drive multi-window acceptance tests.
+#[cfg(feature = "e2e")]
+#[tauri::command]
+pub fn create_editor_window_for_e2e(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let label = state.next_editor_label();
+    state
+        .lock_documents()
+        .map_err(|_| "documents lock poisoned".to_string())?
+        .register_window(label.clone())
+        .map_err(|e| format!("window registration failed: {e:?}"))?;
+
+    if let Err(e) = build_editor_window(&app, &label, None) {
+        let _ = state.lock_documents().map(|mut docs| docs.remove_window(&label));
+        return Err(format!("{e:?}"));
+    }
+    Ok(label)
+}
+
+/// E2E-only window destruction: cleanly destroys the specified window.
+#[cfg(feature = "e2e")]
+#[tauri::command]
+pub fn destroy_window_for_e2e(
+    app: AppHandle,
+    label: String,
+) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window(&label) {
+        w.destroy().map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(())
+}
+
 /// Save As for the caller's document through the native Save dialog.
 ///
 /// The dialog runs on the privileged Rust side and is parented to the

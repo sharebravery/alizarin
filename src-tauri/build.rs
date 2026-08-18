@@ -26,6 +26,6 @@ const E2E_CAPABILITY: &str = r#"{
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "e2e",
   "description": "E2E-only capability for the WebdriverIO test harness. Not present in normal builds.",
-  "windows": ["main"],
+  "windows": ["main", "editor-*"],
   "permissions": ["wdio:default"]
 }"#;
