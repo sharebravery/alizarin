@@ -48,6 +48,7 @@ mod error;
 mod folder;
 pub mod files;
 mod materialize;
+mod mutation;
 mod new;
 mod open;
 pub mod preferences;
@@ -62,11 +63,12 @@ use tauri::Manager;
 
 use commands::{
     abort_open, abort_save_as, checkpoint_recovery, choose_workspace_folder, clear_active,
-    clear_recovery, commit_open, commit_save_as, ensure_main, folder_snapshot, get_preferences,
-    get_workspace_runtime, go_to_workspace, identity, list_folder_children,
-    list_recovery_candidates, materialize_untitled, open_document, prepare_open_folder_entry,
-    read_recovery, report_bootstrap_failure, report_window_ready, route_new_document,
-    save_as_document, save_document, update_preferences,
+    clear_recovery, commit_open, commit_save_as, create_folder, create_markdown_file,
+    ensure_main, folder_snapshot, get_preferences, get_workspace_runtime, go_to_workspace,
+    identity, list_folder_children, list_recovery_candidates, materialize_untitled,
+    move_entry, open_document, prepare_open_folder_entry, read_recovery, rename_entry,
+    report_bootstrap_failure, report_window_ready, reveal_entry, route_new_document,
+    save_as_document, save_document, trash_entry, update_preferences,
 };
 #[cfg(feature = "e2e")]
 use commands::{create_editor_window_for_e2e, destroy_window_for_e2e, get_window_epoch_for_e2e, open_file_for_e2e, open_folder_for_e2e, poison_documents};
@@ -106,6 +108,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 let label = window.label().to_owned();
@@ -188,6 +191,12 @@ pub fn run() {
             list_folder_children,
             folder_snapshot,
             prepare_open_folder_entry,
+            create_markdown_file,
+            create_folder,
+            rename_entry,
+            move_entry,
+            trash_entry,
+            reveal_entry,
             get_preferences,
             update_preferences,
             get_workspace_runtime,
@@ -227,6 +236,12 @@ pub fn run() {
             list_folder_children,
             folder_snapshot,
             prepare_open_folder_entry,
+            create_markdown_file,
+            create_folder,
+            rename_entry,
+            move_entry,
+            trash_entry,
+            reveal_entry,
             get_preferences,
             update_preferences,
             get_workspace_runtime,
