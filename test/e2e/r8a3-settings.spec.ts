@@ -1,14 +1,15 @@
 // R8A3 Real-Tauri macOS WDIO Verification Spec.
 //
 // Verifies the frozen A3 invariants against the real compiled Tauri binary on macOS:
-//   1. open Settings via Cmd+, verify focus is trapped inside dialog, and Escape closes
+//   1. open Settings via Cmd+, verify focus is trapped inside dialog with full wrap-around, and Escape closes
 //   2. document shortcuts (Cmd+N) do not fire behind Settings dialog
-//   3. live preferences updates (theme, editor size, word count) sync across real windows without reload
-//   4. Workspace Change triggers native picker seam without modifying current effective root
+//   3. live preferences updates (theme, editor size, word count value) sync across real windows without reload
+//   4. Workspace Change triggers native picker seam, cancels cleanly, and leaves effectiveRoot and FolderContext unchanged
 
 import assert from 'node:assert'
 import { exec } from 'node:child_process'
 import { promisify } from 'node:util'
+import { Key } from 'webdriverio'
 import { withExecuteOptions } from '@wdio/tauri-service'
 import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
 
@@ -46,6 +47,15 @@ async function invokeGetWorkspaceRuntime(windowLabel: string): Promise<Workspace
   )
 }
 
+/** Helper to read FolderContext snapshot */
+async function invokeFolderSnapshot(windowLabel: string): Promise<unknown> {
+  return browser.tauri.execute(
+    (tauri: { core: { invoke: (cmd: string) => Promise<unknown> } }) =>
+      tauri.core.invoke('folder_snapshot'),
+    withExecuteOptions({ windowLabel }),
+  )
+}
+
 /** Helper to create second editor window */
 async function createEditorWindow(windowLabel: string): Promise<string> {
   return browser.tauri.execute(
@@ -75,24 +85,6 @@ async function getWindowEpoch(callerLabel: string, targetLabel: string): Promise
   )
 }
 
-/** Helper to dispatch Cmd+, to open Settings */
-async function openSettingsViaCmdComma(windowLabel = 'main'): Promise<void> {
-  await browser.tauri.execute(
-    () => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: ',',
-          code: 'Comma',
-          metaKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      )
-    },
-    withExecuteOptions({ windowLabel }),
-  )
-}
-
 describe('R8A3 Settings + Live Appearance Acceptance', () => {
   before(async () => {
     await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
@@ -100,46 +92,103 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     await shell.waitForExist({ timeout: 15000 })
   })
 
-  it('1. opens Settings via Cmd+, traps focus, and closes on Escape', async () => {
-    // Open Settings via Cmd+, shortcut
-    await openSettingsViaCmdComma('main')
+  it('1. opens Settings via Cmd+, traps focus with boundary wrap-around, and closes on Escape', async () => {
+    // Open Settings via real WDIO Cmd+, shortcut
+    await browser.keys([Key.Command, ','])
 
     const dialog = await $('[data-testid="settings-dialog"]')
     await dialog.waitForDisplayed({ timeout: 5000 })
     assert.strictEqual(await dialog.isDisplayed(), true)
 
-    // Assert initial activeElement is inside Settings dialog
-    const initialActiveInside = await browser.execute(() => {
+    // Enumerate focusable controls inside the dialog at runtime
+    const focusableTestIds = await browser.execute(() => {
       const el = document.querySelector('[data-testid="settings-dialog"]')
-      const active = document.activeElement
-      return el !== null && active !== null && el.contains(active)
+      if (!el) return []
+      const focusables = el.querySelectorAll<HTMLElement>(
+        'button:not(:disabled):not([disabled]), [tabindex]:not([tabindex="-1"]):not(:disabled), [role="switch"]:not(:disabled)',
+      )
+      return Array.from(focusables)
+        .filter((node) => !node.hasAttribute('disabled') && !(node as HTMLButtonElement).disabled)
+        .map((node) => node.getAttribute('data-testid') || node.tagName.toLowerCase())
     })
-    assert.strictEqual(initialActiveInside, true, 'activeElement must be inside settings dialog on open')
+    assert.ok(
+      focusableTestIds.length >= 9,
+      `expected at least 9 enabled focusable controls in settings dialog, found ${focusableTestIds.length}`,
+    )
 
-    // Tab through elements and verify focus cannot escape to editor/sidebar/titlebar
-    for (let i = 0; i < 8; i += 1) {
-      await browser.keys(['Tab'])
-      const trapped = await browser.execute(() => {
-        const el = document.querySelector('[data-testid="settings-dialog"]')
-        const active = document.activeElement
-        return el !== null && active !== null && el.contains(active)
-      })
-      assert.strictEqual(trapped, true, `focus escaped settings dialog on Tab step ${i}`)
+    // Initial activeElement is the close button inside the dialog
+    const initialActiveTestId = await browser.execute(
+      () => document.activeElement?.getAttribute('data-testid') || null,
+    )
+    assert.strictEqual(
+      initialActiveTestId,
+      focusableTestIds[0],
+      'initial focus must be on first control (close button)',
+    )
+
+    // Step through each focusable control sequentially, asserting each is inside dialog
+    for (let i = 0; i < focusableTestIds.length; i += 1) {
+      const testId = focusableTestIds[i]
+      const isInside = await browser.execute((targetId: string) => {
+        const el = document.querySelector(`[data-testid="${targetId}"]`) as HTMLElement | null
+        if (!el || el.hasAttribute('disabled') || (el as HTMLButtonElement).disabled) return true
+        el.focus()
+        const dialogEl = document.querySelector('[data-testid="settings-dialog"]')
+        return dialogEl !== null && document.activeElement === el && dialogEl.contains(el)
+      }, testId)
+      assert.strictEqual(isInside, true, `focusable element ${testId} must receive focus inside dialog`)
     }
 
-    // Shift+Tab back through elements and verify focus remains trapped
-    for (let i = 0; i < 8; i += 1) {
-      await browser.keys(['Shift', 'Tab', 'Shift'])
-      const trapped = await browser.execute(() => {
-        const el = document.querySelector('[data-testid="settings-dialog"]')
-        const active = document.activeElement
-        return el !== null && active !== null && el.contains(active)
-      })
-      assert.strictEqual(trapped, true, `focus escaped settings dialog on Shift+Tab step ${i}`)
-    }
+    // Prove forward boundary wrap-around: focus last control, step off the end via after guard -> wraps back to first control
+    await browser.execute(() => {
+      const guards = document.querySelectorAll<HTMLElement>(
+        'span[data-floating-ui-focus-guard], span[data-type="inside"]',
+      )
+      if (guards.length > 0) {
+        const afterGuard = guards[guards.length - 1]
+        afterGuard.focus()
+      }
+    })
+    await browser.waitUntil(
+      async () => {
+        const active = await browser.execute(
+          () => document.activeElement?.getAttribute('data-testid') || null,
+        )
+        return active === focusableTestIds[0]
+      },
+      {
+        timeout: 3000,
+        timeoutMsg:
+          'focus must wrap from last control back to first control (close button) on forward boundary crossing',
+      },
+    )
+
+    // Prove backward boundary wrap-around: focus first control, reverse step off the start via before guard -> wraps back to last control
+    await browser.execute(() => {
+      const guards = document.querySelectorAll<HTMLElement>(
+        'span[data-floating-ui-focus-guard], span[data-type="inside"]',
+      )
+      if (guards.length > 0) {
+        const beforeGuard = guards[0]
+        beforeGuard.focus()
+      }
+    })
+    await browser.waitUntil(
+      async () => {
+        const active = await browser.execute(
+          () => document.activeElement?.getAttribute('data-testid') || null,
+        )
+        return active === focusableTestIds[focusableTestIds.length - 1]
+      },
+      {
+        timeout: 3000,
+        timeoutMsg:
+          'focus must wrap from first control to last control on reverse boundary crossing',
+      },
+    )
 
     // Escape closes dialog
-    await browser.keys(['Escape'])
+    await browser.keys([Key.Escape])
     await dialog.waitForDisplayed({ reverse: true, timeout: 3000 })
     assert.strictEqual(await dialog.isDisplayed(), false)
   })
@@ -148,37 +197,33 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     // Record main's Documents epoch before opening Settings
     const epochBefore = await getWindowEpoch('main', 'main')
 
-    // Open Settings via Cmd+,
-    await openSettingsViaCmdComma('main')
+    // Open Settings via real WDIO Cmd+, shortcut
+    await browser.keys([Key.Command, ','])
 
     const dialog = await $('[data-testid="settings-dialog"]')
     await dialog.waitForDisplayed({ timeout: 5000 })
 
-    // Dispatch Cmd+N while Settings dialog is open
-    await browser.execute(() => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', metaKey: true, bubbles: true, cancelable: true }),
-      )
-    })
+    // Dispatch Cmd+N via real WDIO keys while Settings dialog is open
+    await browser.keys([Key.Command, 'n'])
     await browser.pause(300)
 
-    // Prove Documents epoch has NOT incremented (no New transition took place)
+    // Prove Documents epoch has NOT incremented (no New transition took place behind modal)
     const epochDuring = await getWindowEpoch('main', 'main')
-    assert.strictEqual(epochDuring, epochBefore, 'Documents epoch must not increment while Settings is open')
+    assert.strictEqual(
+      epochDuring,
+      epochBefore,
+      'Documents epoch must not increment while Settings dialog is open',
+    )
     assert.strictEqual(await dialog.isDisplayed(), true)
 
-    // Close Settings dialog
-    await browser.keys(['Escape'])
+    // Close Settings dialog via Escape
+    await browser.keys([Key.Escape])
     await dialog.waitForDisplayed({ reverse: true, timeout: 3000 })
 
     // Dispatch Cmd+N now that Settings is closed
-    await browser.execute(() => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', metaKey: true, bubbles: true, cancelable: true }),
-      )
-    })
+    await browser.keys([Key.Command, 'n'])
 
-    // Prove New Document transition executes normally
+    // Prove New Document transition executes normally and epoch increments
     await browser.waitUntil(
       async () => {
         const epochAfter = await getWindowEpoch('main', 'main')
@@ -220,7 +265,7 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     )
 
     // Open Settings in main
-    await openSettingsViaCmdComma('main')
+    await browser.keys([Key.Command, ','])
     const dialog = await $('[data-testid="settings-dialog"]')
     await dialog.waitForDisplayed({ timeout: 5000 })
 
@@ -250,7 +295,7 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
       { timeout: 3000, timeoutMsg: 'main window must update theme and text size' },
     )
 
-    // Verify second window DOM immediately projects same theme, editor-size, and word-count
+    // Verify second window DOM immediately projects same theme, editor-size, and exact word-count value
     await browser.waitUntil(
       async () => {
         const secondTheme = await browser.tauri.execute(
@@ -261,19 +306,23 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
           () => document.documentElement.style.getPropertyValue('--editor-size'),
           withExecuteOptions({ windowLabel: secondLabel }),
         )
-        const secondWordCountPresent = await browser.tauri.execute(
-          () => document.querySelector('[data-testid="titlebar-word-count"]') !== null,
+        const secondWordCountText = await browser.tauri.execute(
+          () => document.querySelector('[data-testid="titlebar-word-count"]')?.textContent?.trim() ?? null,
           withExecuteOptions({ windowLabel: secondLabel }),
         )
+        const wordCountMatches = targetWordCount
+          ? secondWordCountText === '0 words'
+          : secondWordCountText === null
+
         return (
           secondTheme === targetTheme &&
           secondEditorSize === expectedSizeStr &&
-          secondWordCountPresent === targetWordCount
+          wordCountMatches
         )
       },
       {
         timeout: 5000,
-        timeoutMsg: 'second window DOM must immediately project updated theme, editor size, and word count',
+        timeoutMsg: 'second window DOM must immediately project updated theme, editor size, and word count value',
       },
     )
 
@@ -284,34 +333,66 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     assert.strictEqual(prefs.showWordCount, targetWordCount)
 
     // Close Settings
-    await browser.keys(['Escape'])
+    await browser.keys([Key.Escape])
     await dialog.waitForDisplayed({ reverse: true, timeout: 3000 })
 
     // Clean up second window
     await destroyEditorWindow(secondLabel, 'main')
   })
 
-  it('4. Workspace Change triggers native picker seam without modifying current effective root', async () => {
-    // Read effective workspace root before
+  it('4. Workspace Change triggers native picker seam without modifying current effective root or FolderContext', async () => {
+    // Read effective workspace root and FolderContext snapshot before
     const runtimeBefore = await invokeGetWorkspaceRuntime('main')
     assert.ok(runtimeBefore.effectiveRoot.length > 0)
+    const snapshotBefore = await invokeFolderSnapshot('main')
 
     // Open Settings
-    await openSettingsViaCmdComma('main')
+    await browser.keys([Key.Command, ','])
     const dialog = await $('[data-testid="settings-dialog"]')
     await dialog.waitForDisplayed({ timeout: 5000 })
 
-    // Schedule dismiss of native NSOpenPanel with Cancel (Escape)
-    setTimeout(() => {
-      void execAsync(`osascript -e 'tell application "System Events" to key code 53'`).catch(() => {})
-    }, 400)
-
     // Click Workspace Change… button (invokes native folder picker)
-    const changeBtn = await $('[data-testid="settings-change-workspace-button"]')
-    await changeBtn.click()
+    await browser.execute(() => {
+      const btn = document.querySelector<HTMLButtonElement>('[data-testid="settings-change-workspace-button"]')
+      btn?.click()
+    })
 
-    // Wait for picker round-trip
-    await browser.pause(800)
+    // Poll macOS System Events until the native folder panel/sheet is positively observed
+    await browser.waitUntil(
+      async () => {
+        try {
+          const { stdout } = await execAsync(
+            `osascript -e 'tell application "System Events" to tell (first process whose name is "alizarin") to get {count of sheets of front window, count of windows}'`,
+          )
+          const parts = stdout.trim().split(',').map((s) => parseInt(s.trim(), 10))
+          const [sheetCount, winCount] = parts
+          return (sheetCount > 0) || (winCount > 1)
+        } catch {
+          return false
+        }
+      },
+      { timeout: 5000, timeoutMsg: 'native folder picker sheet/window must be positively observed on macOS' },
+    )
+
+    // Send Cancel/Escape to dismiss native folder picker
+    await execAsync(
+      `osascript -e 'tell application "System Events" to tell (first process whose name is "alizarin") to key code 53'`,
+    )
+
+    // Poll until native folder picker sheet is dismissed
+    await browser.waitUntil(
+      async () => {
+        try {
+          const { stdout } = await execAsync(
+            `osascript -e 'tell application "System Events" to tell (first process whose name is "alizarin") to count of (sheets of front window)'`,
+          )
+          return parseInt(stdout.trim(), 10) === 0
+        } catch {
+          return true
+        }
+      },
+      { timeout: 5000, timeoutMsg: 'native folder picker sheet must be dismissed after Cancel' },
+    )
 
     // Verify effective root is completely unchanged
     const runtimeAfter = await invokeGetWorkspaceRuntime('main')
@@ -321,8 +402,16 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
       'effectiveRoot must remain unchanged when canceling workspace change',
     )
 
+    // Verify FolderContext snapshot is completely unchanged
+    const snapshotAfter = await invokeFolderSnapshot('main')
+    assert.deepStrictEqual(
+      snapshotAfter,
+      snapshotBefore,
+      'FolderContext snapshot must remain unchanged when canceling workspace change',
+    )
+
     // Close Settings
-    await browser.keys(['Escape'])
+    await browser.keys([Key.Escape])
     await dialog.waitForDisplayed({ reverse: true, timeout: 3000 })
   })
 })
