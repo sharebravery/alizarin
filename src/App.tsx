@@ -27,32 +27,24 @@ import { DocumentLifecycleController } from '@/lifecycle/document-lifecycle-cont
  *
  * R2 mounts the real WYSIWYG editor (Milkdown/ProseMirror behind
  * `DocumentPort`) in the editor pane, replacing the R1 placeholder. The shell
- * stays minimal: titlebar (sidebar toggle + New Window), the Files/Outline
- * sidebar, and the editor surface. Each window owns one
- * `DocumentLifecycleController`; R4E1 wires dirty/revision observation to the
- * editor port. R4E4C mounts the compact conflict / read-write error dialog through the
- * presentation seam and renders the persistent recovery-error banner from lifecycle
- * state. All dialogs stay pure presentation surfaces - the controller decides
- * what each choice does while it owns the identity lane.
+ * stays minimal: titlebar (sidebar toggle), the Files/Outline sidebar, and the
+ * editor surface. Each window owns one `DocumentLifecycleController`; R4E1
+ * wires dirty/revision observation to the editor port. R4E4C mounts the compact
+ * conflict / read-write error dialog through the presentation seam and renders
+ * the persistent recovery-error banner from lifecycle state. All dialogs stay
+ * pure presentation surfaces - the controller decides what each choice does
+ * while it owns the identity lane.
  * R4E4D wires the native close request (always prevented by the typed
  * `platform.windows` wrapper) and the recovery banner's Close Window action
  * to the same `DocumentLifecycleController.closeWindow()`, and feeds the
  * lifecycle state into the titlebar - there is no second lifecycle state.
- * R4F exposes the document commands (New Document / Open File… / Save /
- * Save As… / New Window) through the titlebar overflow menu and keyboard
- * shortcuts; every command routes into the existing controller or platform
- * boundary. The titlebar conflict/error indicator reopens the SAME
- * `LifecycleErrorDialog` the controller already presents - no second error
- * system. R4F review fixes: public Save/Save As recoverable failures now
- * surface the existing dialog immediately from the command wiring (Save As…
- * in the dialog loops through the public Save As flow on repeated failures),
- * and document shortcuts are disabled while a blocking lifecycle dialog is
- * open so they never queue behind the active identity operation.
- * R6.5A moves Open Folder… into the titlebar document menu. App holds one
- * narrow typed seam (`FolderOpenSeam`) registered by FilesSidebar: the menu
- * command invokes it, so the command keeps running the exact existing
- * `platform.folders.openFolder()` / FilesSidebar adoption path. No folder
- * data, DOM/window custom events or Zustand folder state are involved.
+ * R4F/R8 exposes the document commands (New Document / Open File… / Save /
+ * Save As…) through the titlebar overflow menu and keyboard shortcuts; every
+ * command routes into the existing controller or platform boundary. The
+ * titlebar conflict/error indicator reopens the SAME `LifecycleErrorDialog` the
+ * controller already presents - no second error system.
+ * R8A2: Single `main` bootstrap coordinator with immutable Workspace Home.
+ * Secondary windows route New Document to `main` and provide Go to Workspace.
  */
 
 /**
@@ -89,11 +81,16 @@ function App() {
   const [windowLabel, setWindowLabel] = useState<string | null>(null)
   const [bootstrapTicket, setBootstrapTicket] = useState<number | undefined>(undefined)
   const [editorReady, setEditorReady] = useState(false)
+  const [newDocumentListenerReady, setNewDocumentListenerReady] = useState(false)
   const isMain = windowLabel === 'main'
-  const isReady = windowLabel !== null && editorReady
+  const isReady =
+    windowLabel !== null &&
+    editorReady &&
+    (!isMain || newDocumentListenerReady)
   const isReadyRef = useRef(isReady)
   isReadyRef.current = isReady
 
+  // 1. Resolve identity
   useEffect(() => {
     let cancelled = false
     if (typeof platform.windows?.identity === 'function') {
@@ -121,13 +118,41 @@ function App() {
     }
   }, [])
 
+  // 2. Install main-scoped New Document listener before reporting ready
   useEffect(() => {
-    if (windowLabel !== null && editorReady) {
+    if (windowLabel !== 'main' || typeof platform.windows?.onNewDocumentRequested !== 'function') {
+      return
+    }
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    void platform.windows
+      .onNewDocumentRequested(() => {
+        void controllerRef.current?.newDocument()
+      })
+      .then((cleanup) => {
+        if (cancelled) {
+          cleanup()
+        } else {
+          unlisten = cleanup
+          setNewDocumentListenerReady(true)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      setNewDocumentListenerReady(false)
+      unlisten?.()
+    }
+  }, [windowLabel])
+
+  // 3. Report ready when all required readiness criteria are met
+  useEffect(() => {
+    if (isReady) {
       if (typeof platform.windows?.reportWindowReady === 'function') {
         void platform.windows.reportWindowReady(bootstrapTicket).catch(() => {})
       }
     }
-  }, [windowLabel, editorReady, bootstrapTicket])
+  }, [isReady, bootstrapTicket])
   // R6C: the editor-owned OutlinePort is shell presentation state only - it is
   // delivered once per editor mount (destroyed with the editor) and passed
   // straight down to the Outline tab. Zustand keeps owning shared shell UI
@@ -271,28 +296,6 @@ function App() {
       void controllerRef.current?.newDocument()
     } else {
       void platform.windows.routeNewDocument()
-    }
-  }, [isMain, isReady])
-
-  useEffect(() => {
-    if (!isMain || !isReady || typeof platform.windows?.onNewDocumentRequested !== 'function') return
-    let cancelled = false
-    let unlisten: (() => void) | null = null
-    void platform.windows
-      .onNewDocumentRequested(() => {
-        void controllerRef.current?.newDocument()
-      })
-      .then((cleanup) => {
-        if (cancelled) {
-          cleanup()
-        } else {
-          unlisten = cleanup
-        }
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-      unlisten?.()
     }
   }, [isMain, isReady])
 

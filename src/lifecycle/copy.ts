@@ -16,14 +16,12 @@ export const lifecycleCopy = {
     openMenu: 'Document menu',
     newDocument: 'New Document',
     openFile: 'Open File…',
-    openFolder: 'Open Folder…',
     save: 'Save',
     saveAs: 'Save As…',
     recoverChanges: 'Recover Changes…',
     sourceMode: 'Source Mode',
     visualMode: 'Visual Mode',
     goToWorkspace: 'Go to Workspace',
-    newWindow: 'New Window',
   },
 
   sourceModeNotice: {

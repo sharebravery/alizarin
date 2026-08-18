@@ -303,14 +303,6 @@ impl WindowState {
             folder: None,
         }
     }
-
-    pub fn with_folder(folder: FolderContext) -> Self {
-        WindowState {
-            epoch: 0,
-            active: None,
-            folder: Some(folder),
-        }
-    }
 }
 
 /// Active session of one registered window (DOCUMENT_LIFECYCLE.md §6).

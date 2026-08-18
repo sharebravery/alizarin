@@ -4,25 +4,23 @@
  * under this directory; components and features must never scatter raw
  * `invoke('xxx')` strings.
  *
- * R0 exposes a side-effect-free `smoke` command. R1 adds `windows`:
- * `newWindow` (Rust creates an editor window and assigns its label) and
- * `identity` (Rust returns the calling window's real label). R4B adds
- * `documents.saveDocument` (Normal Save). R4C adds the Open + New identity
- * commands under the same typed boundary: `openDocument` / `commitOpen` /
- * `abortOpen` (native-dialog Open two-phase identity) and `clearActive`
- * (New). R4D2 adds the Save As commands `saveAsDocument` / `commitSaveAs` /
- * `abortSaveAs`: the native Save dialog runs on the privileged side, the
- * renderer passes only Markdown and the two-phase continuation only passes
- * the Rust-issued opId. All paths stay inside Rust; these wrappers expose no
- * writable path. R4E4D adds the guarded-close window events on the same
- * boundary: `onCloseRequested` (preventDefault + controller hand-off) and
- * `destroyCurrent` (force destroy after the guard confirms). R6A adds the
- * narrow folder boundary: `openFolder` / `listFolderChildren` /
- * `prepareOpenFolderEntry` - the renderer passes only relative navigation
- * ids, never absolute paths (R6_FOLDER_SIDEBAR.md §4). R6B adds
- * `folders.snapshot()` (active-file highlight derived in Rust from the
- * authoritative FolderContext + FileSession) and `windows.focusByLabel()`
- * (already-open owner focus through the official Tauri Window API).
+ * R0 exposes a side-effect-free `smoke` command. R1/R8 adds `windows`:
+ * `ensureMain`, `goToWorkspace`, `routeNewDocument`, `reportWindowReady`,
+ * `reportBootstrapFailure`, and `identity` (Rust returns the calling window's
+ * real label and generation ticket). R4B adds `documents.saveDocument`
+ * (Normal Save). R4C adds the Open + New identity commands under the same
+ * typed boundary: `openDocument` / `commitOpen` / `abortOpen` (native-dialog
+ * Open two-phase identity) and `clearActive` (New). R4D2 adds the Save As
+ * commands `saveAsDocument` / `commitSaveAs` / `abortSaveAs`: the native Save
+ * dialog runs on the privileged side, the renderer passes only Markdown and
+ * the two-phase continuation only passes the Rust-issued opId. All paths stay
+ * inside Rust; these wrappers expose no writable path. R4E4D adds the
+ * guarded-close window events on the same boundary: `onCloseRequested`
+ * (preventDefault + controller hand-off) and `destroyCurrent` (force destroy
+ * after the guard confirms). R6/R8 adds the folder boundary:
+ * `listFolderChildren` / `prepareOpenFolderEntry` / `snapshot()` - the renderer
+ * passes only relative navigation ids, never absolute paths (R6_FOLDER_SIDEBAR.md §4).
+ * `windows.focusByLabel()` performs focus through the official Tauri Window API.
  */
 
 import { smoke } from './smoke'

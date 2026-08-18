@@ -41,6 +41,7 @@
 // Do not add a generic filesystem bridge, a command dispatcher, or
 // coordinator services here.
 
+pub mod bootstrap;
 mod commands;
 pub mod documents;
 mod error;
@@ -159,6 +160,7 @@ pub fn run() {
             go_to_workspace,
             route_new_document,
             report_window_ready,
+            report_bootstrap_failure,
             identity,
             save_document,
             materialize_untitled,

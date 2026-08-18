@@ -62,34 +62,13 @@ use crate::save_as::{
     abort_save_as_core, commit_save_as_core, save_as_default_file_name, save_as_flow,
     AbortSaveAsResult, SaveAsCommitResult, SaveAsDocumentError, SaveAsDocumentResult,
 };
-use crate::state::{AppState, EnsureMainDecision};
+use crate::bootstrap::ensure_main_core;
+use crate::state::AppState;
 use crate::workspace::WorkspaceRuntimeSnapshot;
 
 /// Helper to convert UI/window errors to CommandError::WindowCreate.
 fn to_command_error(err: impl std::fmt::Display) -> CommandError {
     CommandError::window_create(err.to_string())
-}
-
-/// Zero-dependency asynchronous yield helper.
-struct YieldNow(bool);
-impl std::future::Future for YieldNow {
-    type Output = ();
-    fn poll(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
-        if self.0 {
-            std::task::Poll::Ready(())
-        } else {
-            self.0 = true;
-            cx.waker().wake_by_ref();
-            std::task::Poll::Pending
-        }
-    }
-}
-
-pub async fn yield_now() {
-    YieldNow(false).await;
 }
 
 /// Result of `ensure_main` / `go_to_workspace` / `route_new_document`: the label of the
@@ -99,124 +78,6 @@ pub async fn yield_now() {
 pub struct EnsureMainResult {
     pub label: String,
     pub recreated: bool,
-}
-
-/// Core production bootstrap state-machine executor.
-///
-/// Drives the `MainBootstrapCoordinator` decisions without holding any locks across awaits.
-pub async fn ensure_main_core<W, FBuild, FShowFocus, FFocusExisting, FDestroy>(
-    state: &AppState,
-    build_window: FBuild,
-    show_and_focus: FShowFocus,
-    focus_existing: FFocusExisting,
-    destroy_window: FDestroy,
-) -> CommandResult<EnsureMainResult>
-where
-    FBuild: Fn() -> CommandResult<W>,
-    FShowFocus: Fn(&W) -> CommandResult<()>,
-    FFocusExisting: Fn() -> CommandResult<bool>,
-    FDestroy: Fn(W) -> CommandResult<()>,
-{
-    loop {
-        let decision = state.main_coordinator().prepare_ensure_main();
-        match decision {
-            EnsureMainDecision::FocusReady { generation: _ } => {
-                if focus_existing()? {
-                    return Ok(EnsureMainResult {
-                        label: "main".to_string(),
-                        recreated: false,
-                    });
-                }
-                yield_now().await;
-            }
-            EnsureMainDecision::WaitForBootstrap { generation: _, mut rx } => {
-                match rx.recv().await {
-                    Some(Ok(())) => {
-                        if focus_existing()? {
-                            return Ok(EnsureMainResult {
-                                label: "main".to_string(),
-                                recreated: false,
-                            });
-                        }
-                        yield_now().await;
-                    }
-                    Some(Err(err)) => return Err(err),
-                    None => {
-                        yield_now().await;
-                    }
-                }
-            }
-            EnsureMainDecision::WaitForDestroy { mut rx } => {
-                let _ = rx.recv().await;
-            }
-            EnsureMainDecision::BeginBootstrap {
-                generation,
-                mut ready_rx,
-            } => {
-                let folder_context = state.workspace_runtime().create_folder_context();
-
-                let reg_res = {
-                    let mut documents = state.lock_documents().map_err(|_| {
-                        CommandError::window_create(
-                            "Documents lock is poisoned while registering main window",
-                        )
-                    })?;
-                    documents.register_window_with_folder("main".to_string(), Some(folder_context))
-                };
-
-                if let Err(err) = reg_res {
-                    let cmd_err = CommandError::window_create(format!(
-                        "failed to register main window: {err:?}"
-                    ));
-                    state.main_coordinator().rollback_bootstrap(generation, cmd_err.clone());
-                    return Err(cmd_err);
-                }
-
-                let window = match build_window() {
-                    Ok(w) => w,
-                    Err(err) => {
-                        if let Ok(mut documents) = state.lock_documents() {
-                            documents.remove_window(&"main".to_string());
-                        }
-                        state.main_coordinator().rollback_bootstrap(generation, err.clone());
-                        return Err(err);
-                    }
-                };
-
-                // Real window exists from here. Post-build failure must trigger window destruction
-                // and allow WindowEvent::Destroyed to execute authoritative Documents cleanup and Absent transition.
-                let failure_err = match ready_rx.recv().await {
-                    Some(Ok(())) => {
-                        match show_and_focus(&window) {
-                            Ok(()) => {
-                                return Ok(EnsureMainResult {
-                                    label: "main".to_string(),
-                                    recreated: true,
-                                });
-                            }
-                            Err(err) => err,
-                        }
-                    }
-                    Some(Err(err)) => err,
-                    None => CommandError::window_create("main window closed before reporting ready"),
-                };
-
-                // Mark coordinator destroying and fail any remaining waiters
-                let failed_waiters = state.main_coordinator().on_main_destroyed();
-                for tx in failed_waiters {
-                    let _ = tx.try_send(Err(failure_err.clone()));
-                }
-
-                // Attempt to destroy the live window
-                if let Err(destroy_err) = destroy_window(window) {
-                    // Destroy failed: do not remove Documents (preserve authority under live window)
-                    return Err(destroy_err);
-                }
-
-                return Err(failure_err);
-            }
-        }
-    }
 }
 
 /// Serialized `ensure_main` flow.
@@ -270,10 +131,14 @@ pub async fn report_window_ready(
                 "stale or mismatched bootstrap ticket {ticket} for main window readiness"
             )));
         }
+        // Single ownership: ensure_main_core owns showing and focusing the main window.
+        Ok(())
+    } else {
+        // Secondary windows are not managed by ensure_main_core; show & focus directly.
+        window.show().map_err(to_command_error)?;
+        window.set_focus().map_err(to_command_error)?;
+        Ok(())
     }
-    window.show().map_err(to_command_error)?;
-    window.set_focus().map_err(to_command_error)?;
-    Ok(())
 }
 
 /// Report renderer bootstrap failure (identity resolution or early initialization error).
@@ -285,14 +150,21 @@ pub async fn report_bootstrap_failure(
     reason: Option<String>,
 ) -> CommandResult<()> {
     let label = window.label();
+    let error_msg = reason.unwrap_or_else(|| "renderer bootstrap failed".to_string());
     if label == "main" {
-        let error_msg = reason.unwrap_or_else(|| "renderer bootstrap failed".to_string());
-        let _ = state.main_coordinator().fail_bootstrap(
+        // Report failure to coordinator to unblock ensure_main_core which will destroy the window.
+        let failed = state.main_coordinator().fail_bootstrap(
             bootstrap_ticket,
             CommandError::window_create(error_msg),
         );
+        if !failed {
+            // Coordinator was not in active bootstrap (e.g. stale ticket); destroy directly.
+            let _ = window.destroy();
+        }
+    } else {
+        // Secondary window has no coordinator waiter; destroy directly.
+        let _ = window.destroy();
     }
-    let _ = window.destroy();
     Ok(())
 }
 
@@ -324,7 +196,8 @@ pub async fn route_new_document(
 ) -> CommandResult<EnsureMainResult> {
     let result = ensure_main_flow(&app, &state).await?;
     if !result.recreated {
-        let _ = app.emit_to("main", "new-document-requested", ());
+        app.emit_to("main", "new-document-requested", ())
+            .map_err(|err| CommandError::window_create(format!("failed to route New Document to main: {err}")))?;
     }
     Ok(result)
 }
@@ -835,10 +708,7 @@ async fn pick_workspace_folder_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::Ordering;
-    use crate::cleanup_destroyed_window;
     use crate::preferences::PreferencesState;
-    use crate::state::MainBootstrapStatus;
     use crate::workspace::WorkspaceRuntime;
 
     #[test]
@@ -946,468 +816,5 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&temp_dir_main);
         let _ = std::fs::remove_dir_all(&temp_dir_sec);
-    }
-
-    #[test]
-    fn concurrent_ensure_main_bootstrap_callers_converge_on_single_main() {
-        tauri::async_runtime::block_on(async {
-            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-concurrent-{}", uuid::Uuid::new_v4()));
-            let _ = std::fs::create_dir_all(&temp_dir);
-            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
-
-            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
-            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
-                runtime,
-                PreferencesState::new(PreferencesV1::default()),
-            ));
-            // Transition out of initial bootstrapping to Absent so ensure_main initiates recreation
-            state.main_coordinator().on_main_destroyed();
-            state.main_coordinator().finish_main_destruction();
-
-            let mut handles = Vec::new();
-            for _ in 0..10 {
-                let state_clone = std::sync::Arc::clone(&state);
-                handles.push(tauri::async_runtime::spawn(async move {
-                    ensure_main_core(
-                        &state_clone,
-                        || {
-                            // Mock building window and simulate renderer reporting ready with ticket
-                            let coordinator = state_clone.main_coordinator();
-                            let ticket = coordinator.generation();
-                            assert!(coordinator.report_ready(Some(ticket)));
-                            Ok(())
-                        },
-                        |_| Ok(()),
-                        || Ok(true),
-                        |_| Ok(()),
-                    )
-                    .await
-                }));
-            }
-
-            let mut results = Vec::new();
-            for handle in handles {
-                results.push(handle.await.unwrap().expect("ensure_main must succeed"));
-            }
-
-            // Exactly one caller recreated; other 9 converged on the single ready main
-            let recreated_count = results.iter().filter(|r| r.recreated).count();
-            let reused_count = results.iter().filter(|r| !r.recreated).count();
-            assert_eq!(recreated_count, 1, "Exactly one caller must recreate main");
-            assert_eq!(reused_count, 9, "Remaining 9 callers must reuse the ready main");
-
-            // Documents contains exactly 1 window (main) with Workspace FolderContext
-            {
-                let docs = state.lock_documents().unwrap();
-                assert_eq!(docs.windows.len(), 1, "Documents must contain exactly one window");
-                assert!(docs.contains_window(&"main".to_string()), "Documents must contain main");
-            }
-
-            let snapshot = folder_snapshot_core(&state, "main").expect("snapshot");
-            match snapshot {
-                FolderSnapshot::Ready { display_name, active_entry_id } => {
-                    assert_eq!(display_name, crate::folder::display_name(&canonical));
-                    assert_eq!(active_entry_id, None);
-                }
-                FolderSnapshot::None => panic!("main must have effective Workspace FolderContext"),
-            }
-
-            let _ = std::fs::remove_dir_all(&temp_dir);
-        });
-    }
-
-    #[test]
-    fn existing_hidden_bootstrapping_main_waits_and_does_not_show_early() {
-        tauri::async_runtime::block_on(async {
-            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-bootstrapping-{}", uuid::Uuid::new_v4()));
-            let _ = std::fs::create_dir_all(&temp_dir);
-            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
-
-            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
-            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
-                runtime,
-                PreferencesState::new(PreferencesV1::default()),
-            ));
-            // State starts in Bootstrapping { generation: 1 }
-            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
-
-            let shown_early = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let shown_early_clone = std::sync::Arc::clone(&shown_early);
-
-            let state_clone = std::sync::Arc::clone(&state);
-            let handle = tauri::async_runtime::spawn(async move {
-                ensure_main_core(
-                    &state_clone,
-                    || -> CommandResult<()> { panic!("must not build a new window while bootstrapping") },
-                    |_: &()| Ok(()),
-                    || {
-                        shown_early_clone.store(true, Ordering::SeqCst);
-                        Ok(true)
-                    },
-                    |_: ()| Ok(()),
-                )
-                .await
-            });
-
-            // Yield multiple times; ensure_main_core must wait on receiver and not focus early
-            for _ in 0..10 {
-                yield_now().await;
-            }
-            assert!(!shown_early.load(Ordering::SeqCst), "must not show/focus window early while bootstrapping");
-
-            // Now simulate renderer ready with exact generation ticket
-            assert!(state.main_coordinator().report_ready(Some(1)));
-
-            let result = handle.await.unwrap().expect("ensure_main must succeed after ready");
-            assert_eq!(result, EnsureMainResult { label: "main".to_string(), recreated: false });
-            assert!(shown_early.load(Ordering::SeqCst), "must focus window after ready");
-
-            let _ = std::fs::remove_dir_all(&temp_dir);
-        });
-    }
-
-    #[test]
-    fn destroy_before_ready_fails_waiters_without_deadlock_or_ghost_state() {
-        tauri::async_runtime::block_on(async {
-            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-destroy-ready-{}", uuid::Uuid::new_v4()));
-            let _ = std::fs::create_dir_all(&temp_dir);
-            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
-
-            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
-            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
-                runtime,
-                PreferencesState::new(PreferencesV1::default()),
-            ));
-            state.main_coordinator().on_main_destroyed();
-            state.main_coordinator().finish_main_destruction();
-
-            let state_clone = std::sync::Arc::clone(&state);
-            let handle = tauri::async_runtime::spawn(async move {
-                ensure_main_core(
-                    &state_clone,
-                    || Ok(()),
-                    |_| Ok(()),
-                    || Ok(true),
-                    |_| Ok(()),
-                )
-                .await
-            });
-
-            // Wait until ensure_main_core enters BeginBootstrap and registers in Documents
-            loop {
-                if matches!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { .. }) {
-                    let docs = state.lock_documents().unwrap();
-                    if docs.contains_window(&"main".to_string()) {
-                        break;
-                    }
-                }
-                yield_now().await;
-            }
-
-            // Simulate window destroyed before ready (lib.rs WindowEvent::Destroyed flow)
-            let failed_waiters = state.main_coordinator().on_main_destroyed();
-            for tx in failed_waiters {
-                let _ = tx.try_send(Err(CommandError::window_create(
-                    "main window was destroyed before becoming ready",
-                )));
-            }
-            cleanup_destroyed_window(&state, "main");
-            state.main_coordinator().finish_main_destruction();
-
-            let res = handle.await.unwrap();
-            assert!(res.is_err(), "ensure_main must fail when window destroyed before ready");
-
-            // Documents is left completely clean (no ghost WindowState)
-            assert_eq!(state.lock_documents().unwrap().windows.len(), 0);
-            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
-
-            let _ = std::fs::remove_dir_all(&temp_dir);
-        });
-    }
-
-    #[test]
-    fn old_main_destroyed_racing_ensure_main_recreates_cleanly() {
-        tauri::async_runtime::block_on(async {
-            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-old-race-{}", uuid::Uuid::new_v4()));
-            let _ = std::fs::create_dir_all(&temp_dir);
-            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
-
-            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
-            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
-                runtime,
-                PreferencesState::new(PreferencesV1::default()),
-            ));
-
-            // Initial main registration & ready
-            let fc = state.workspace_runtime().create_folder_context();
-            state
-                .lock_documents()
-                .unwrap()
-                .register_window_with_folder("main".to_string(), Some(fc))
-                .unwrap();
-            assert!(state.main_coordinator().report_ready(Some(1)));
-
-            // 1. Old main begins destruction -> Destroying { generation: 1 }
-            let _failed = state.main_coordinator().on_main_destroyed();
-
-            // 2. Caller invokes ensure_main while in Destroying state
-            let state_clone = std::sync::Arc::clone(&state);
-            let handle = tauri::async_runtime::spawn(async move {
-                ensure_main_core(
-                    &state_clone,
-                    || {
-                        let ticket = state_clone.main_coordinator().generation();
-                        assert!(state_clone.main_coordinator().report_ready(Some(ticket)));
-                        Ok(())
-                    },
-                    |_| Ok(()),
-                    || Ok(true),
-                    |_| Ok(()),
-                )
-                .await
-            });
-
-            // Yield; caller should be waiting in WaitForDestroy
-            for _ in 0..5 {
-                yield_now().await;
-            }
-
-            // 3. Authoritative cleanup finishes and transitions to Absent
-            cleanup_destroyed_window(&state, "main");
-            state.main_coordinator().finish_main_destruction();
-
-            // 4. Recreation succeeds deterministically with exactly one main + one matching WindowState
-            let result = handle.await.unwrap().expect("recreation must succeed");
-            assert_eq!(result, EnsureMainResult { label: "main".to_string(), recreated: true });
-
-            {
-                let docs = state.lock_documents().unwrap();
-                assert_eq!(docs.windows.len(), 1);
-                assert!(docs.contains_window(&"main".to_string()));
-            }
-
-            let snapshot = folder_snapshot_core(&state, "main").expect("snapshot");
-            match snapshot {
-                FolderSnapshot::Ready { display_name, active_entry_id } => {
-                    assert_eq!(display_name, crate::folder::display_name(&canonical));
-                    assert_eq!(active_entry_id, None);
-                }
-                FolderSnapshot::None => panic!("recreated main must have effective Workspace FolderContext"),
-            }
-
-            let _ = std::fs::remove_dir_all(&temp_dir);
-        });
-    }
-
-    #[test]
-    fn stale_generation_ready_ticket_is_rejected() {
-        tauri::async_runtime::block_on(async {
-            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-stale-ticket-{}", uuid::Uuid::new_v4()));
-            let _ = std::fs::create_dir_all(&temp_dir);
-            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
-
-            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
-            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
-                runtime,
-                PreferencesState::new(PreferencesV1::default()),
-            ));
-
-            // Generation 1 is destroyed
-            state.main_coordinator().on_main_destroyed();
-            cleanup_destroyed_window(&state, "main");
-            state.main_coordinator().finish_main_destruction();
-            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
-
-            // Generation 2 begins via prepare_ensure_main
-            let decision = state.main_coordinator().prepare_ensure_main();
-            let mut rx = match decision {
-                EnsureMainDecision::BeginBootstrap { generation, ready_rx } => {
-                    assert_eq!(generation, 2);
-                    ready_rx
-                }
-                other => panic!("expected BeginBootstrap, got {other:?}"),
-            };
-            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
-
-            // 1. A late ready from generation 1 arrives: must be rejected
-            assert!(!state.main_coordinator().report_ready(Some(1)));
-            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
-
-            // 2. None ticket must also be rejected
-            assert!(!state.main_coordinator().report_ready(None));
-            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 2 });
-
-            // 3. Valid ready ticket (generation 2) completes the bootstrap
-            assert!(state.main_coordinator().report_ready(Some(2)));
-            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 2 });
-            assert!(rx.recv().await.unwrap().is_ok());
-
-            let _ = std::fs::remove_dir_all(&temp_dir);
-        });
-    }
-
-    #[test]
-    fn post_build_show_focus_failure_with_destroy_failure_preserves_documents_state() {
-        tauri::async_runtime::block_on(async {
-            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-post-build-fail-{}", uuid::Uuid::new_v4()));
-            let _ = std::fs::create_dir_all(&temp_dir);
-            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
-
-            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
-            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
-                runtime,
-                PreferencesState::new(PreferencesV1::default()),
-            ));
-            state.main_coordinator().on_main_destroyed();
-            state.main_coordinator().finish_main_destruction();
-
-            let state_clone = std::sync::Arc::clone(&state);
-            let handle = tauri::async_runtime::spawn(async move {
-                ensure_main_core(
-                    &state_clone,
-                    || Ok("mock-window"),
-                    |_| Err(CommandError::window_create("show/focus failed")),
-                    || Ok(true),
-                    |_| Err(CommandError::window_create("mock destroy failed")),
-                )
-                .await
-            });
-
-            // Wait for BeginBootstrap
-            loop {
-                if matches!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { .. }) {
-                    break;
-                }
-                yield_now().await;
-            }
-
-            // Report ready to trigger show_and_focus failure path
-            let ticket = state.main_coordinator().generation();
-            assert!(state.main_coordinator().report_ready(Some(ticket)));
-
-            let res = handle.await.unwrap();
-            assert!(res.is_err());
-            assert_eq!(res.unwrap_err(), CommandError::window_create("mock destroy failed"));
-
-            // Documents authority is preserved because window destroy failed (live mock window still exists)
-            assert!(state.lock_documents().unwrap().contains_window(&"main".to_string()));
-
-            let _ = std::fs::remove_dir_all(&temp_dir);
-        });
-    }
-
-    #[test]
-    fn post_build_show_focus_failure_with_destroy_success_cleans_up_via_destroyed() {
-        tauri::async_runtime::block_on(async {
-            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-post-build-succ-{}", uuid::Uuid::new_v4()));
-            let _ = std::fs::create_dir_all(&temp_dir);
-            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
-
-            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
-            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
-                runtime,
-                PreferencesState::new(PreferencesV1::default()),
-            ));
-            state.main_coordinator().on_main_destroyed();
-            state.main_coordinator().finish_main_destruction();
-
-            let state_clone = std::sync::Arc::clone(&state);
-            let handle = tauri::async_runtime::spawn(async move {
-                ensure_main_core(
-                    &state_clone,
-                    || Ok("mock-window"),
-                    |_| Err(CommandError::window_create("show/focus failed")),
-                    || Ok(true),
-                    |_| {
-                        // Mock destroy succeeding: triggers WindowEvent::Destroyed flow
-                        cleanup_destroyed_window(&state_clone, "main");
-                        state_clone.main_coordinator().finish_main_destruction();
-                        Ok(())
-                    },
-                )
-                .await
-            });
-
-            // Wait for BeginBootstrap
-            loop {
-                if matches!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { .. }) {
-                    break;
-                }
-                yield_now().await;
-            }
-
-            // Report ready to trigger show_and_focus failure path
-            let ticket = state.main_coordinator().generation();
-            assert!(state.main_coordinator().report_ready(Some(ticket)));
-
-            let res = handle.await.unwrap();
-            assert!(res.is_err());
-            assert_eq!(res.unwrap_err(), CommandError::window_create("show/focus failed"));
-
-            // Destroyed cleanup ran and reached Absent with clean Documents
-            assert_eq!(state.lock_documents().unwrap().windows.len(), 0);
-            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
-
-            let _ = std::fs::remove_dir_all(&temp_dir);
-        });
-    }
-
-    #[test]
-    fn report_bootstrap_failure_unblocks_waiters_and_cleans_up() {
-        tauri::async_runtime::block_on(async {
-            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-bootstrap-fail-{}", uuid::Uuid::new_v4()));
-            let _ = std::fs::create_dir_all(&temp_dir);
-            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
-
-            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
-            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
-                runtime,
-                PreferencesState::new(PreferencesV1::default()),
-            ));
-            state.main_coordinator().on_main_destroyed();
-            state.main_coordinator().finish_main_destruction();
-
-            let state_clone = std::sync::Arc::clone(&state);
-            let handle = tauri::async_runtime::spawn(async move {
-                ensure_main_core(
-                    &state_clone,
-                    || Ok("mock-window"),
-                    |_| Ok(()),
-                    || Ok(true),
-                    |_| {
-                        // Window destroyed -> WindowEvent::Destroyed flow
-                        cleanup_destroyed_window(&state_clone, "main");
-                        state_clone.main_coordinator().finish_main_destruction();
-                        Ok(())
-                    },
-                )
-                .await
-            });
-
-            // Wait for BeginBootstrap
-            loop {
-                if matches!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { .. }) {
-                    break;
-                }
-                yield_now().await;
-            }
-
-            // Renderer reports bootstrap failure with current ticket
-            let ticket = state.main_coordinator().generation();
-            assert!(state.main_coordinator().fail_bootstrap(
-                Some(ticket),
-                CommandError::window_create("identity resolution failed"),
-            ));
-
-            let res = handle.await.unwrap();
-            assert!(res.is_err());
-            assert_eq!(res.unwrap_err(), CommandError::window_create("identity resolution failed"));
-
-            // Cleanup completed to Absent
-            assert_eq!(state.lock_documents().unwrap().windows.len(), 0);
-            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
-
-            let _ = std::fs::remove_dir_all(&temp_dir);
-        });
     }
 }
