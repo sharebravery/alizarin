@@ -305,27 +305,29 @@ function SidebarResizeHandle({
   onResizeEnd?: (width: number) => void
 }) {
   const { state } = useSidebar()
+  const isResizing = useUiStore((s) => s.isResizing)
   const setIsResizing = useUiStore((s) => s.setIsResizing)
   const setSidebarPreferredWidth = useUiStore((s) => s.setSidebarPreferredWidth)
+
   const isDraggingRef = React.useRef(false)
   const startClientXRef = React.useRef(0)
   const startPreferredWidthRef = React.useRef(DEFAULT_SIDEBAR_WIDTH)
+  const cleanupRef = React.useRef<(() => void) | null>(null)
+
   const onResizeRef = React.useRef(onResize)
   onResizeRef.current = onResize
   const onResizeEndRef = React.useRef(onResizeEnd)
   onResizeEndRef.current = onResizeEnd
 
-  const handleRef = React.useRef<HTMLDivElement>(null)
-  const cleanupListenersRef = React.useRef<(() => void) | null>(null)
-
-  const handleDragStart = React.useCallback(
-    (e: PointerEvent | MouseEvent | React.PointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>) => {
-      if (e.button !== 0) return
+  const handlePointerDown = React.useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || isDraggingRef.current) return
       e.preventDefault()
       e.stopPropagation()
-      if ("pointerId" in e && handleRef.current) {
+
+      if (e.pointerId != null && e.currentTarget) {
         try {
-          handleRef.current.setPointerCapture((e as PointerEvent).pointerId)
+          e.currentTarget.setPointerCapture(e.pointerId)
         } catch {}
       }
 
@@ -334,7 +336,7 @@ function SidebarResizeHandle({
       startPreferredWidthRef.current = useUiStore.getState().sidebarPreferredWidth
       setIsResizing(true)
 
-      const handleMove = (moveEvt: MouseEvent | PointerEvent) => {
+      const handlePointerMove = (moveEvt: PointerEvent) => {
         if (!isDraggingRef.current) return
         const delta = moveEvt.clientX - startClientXRef.current
         const width = clampSidebarWidth(startPreferredWidthRef.current + delta)
@@ -342,11 +344,12 @@ function SidebarResizeHandle({
         onResizeRef.current?.(width)
       }
 
-      const handleUp = (upEvt: MouseEvent | PointerEvent) => {
+      const handlePointerUp = (upEvt: PointerEvent) => {
         if (!isDraggingRef.current) return
         isDraggingRef.current = false
         cleanup()
         setIsResizing(false)
+
         const delta = upEvt.clientX - startClientXRef.current
         const finalWidth = clampSidebarWidth(startPreferredWidthRef.current + delta)
         setSidebarPreferredWidth(finalWidth)
@@ -355,50 +358,41 @@ function SidebarResizeHandle({
         }
       }
 
-      const handleCancel = () => {
+      const handlePointerCancel = () => {
         if (!isDraggingRef.current) return
         isDraggingRef.current = false
         cleanup()
         setIsResizing(false)
+
         const originalWidth = startPreferredWidthRef.current
         setSidebarPreferredWidth(originalWidth)
         onResizeRef.current?.(originalWidth)
       }
 
       const cleanup = () => {
-        window.removeEventListener("pointermove", handleMove)
-        window.removeEventListener("mousemove", handleMove)
-        window.removeEventListener("pointerup", handleUp)
-        window.removeEventListener("mouseup", handleUp)
-        window.removeEventListener("pointercancel", handleCancel)
-        cleanupListenersRef.current = null
+        window.removeEventListener("pointermove", handlePointerMove)
+        window.removeEventListener("pointerup", handlePointerUp)
+        window.removeEventListener("pointercancel", handlePointerCancel)
+        cleanupRef.current = null
       }
 
-      cleanupListenersRef.current = cleanup
-      window.addEventListener("pointermove", handleMove)
-      window.addEventListener("mousemove", handleMove)
-      window.addEventListener("pointerup", handleUp)
-      window.addEventListener("mouseup", handleUp)
-      window.addEventListener("pointercancel", handleCancel)
+      cleanupRef.current = cleanup
+      window.addEventListener("pointermove", handlePointerMove)
+      window.addEventListener("pointerup", handlePointerUp)
+      window.addEventListener("pointercancel", handlePointerCancel)
     },
     [setIsResizing, setSidebarPreferredWidth],
   )
 
   React.useEffect(() => {
-    const el = handleRef.current
-    if (!el) return
-    const onPointerDownNative = (e: PointerEvent) => handleDragStart(e)
-    const onMouseDownNative = (e: MouseEvent) => handleDragStart(e)
-    el.addEventListener("pointerdown", onPointerDownNative)
-    el.addEventListener("mousedown", onMouseDownNative)
     return () => {
-      el.removeEventListener("pointerdown", onPointerDownNative)
-      el.removeEventListener("mousedown", onMouseDownNative)
-      cleanupListenersRef.current?.()
+      cleanupRef.current?.()
+      if (isDraggingRef.current) {
+        isDraggingRef.current = false
+        setIsResizing(false)
+      }
     }
-  }, [handleDragStart])
-
-  const isResizing = useUiStore((s) => s.isResizing)
+  }, [setIsResizing])
 
   if (state !== "expanded") {
     return null
@@ -406,7 +400,6 @@ function SidebarResizeHandle({
 
   return (
     <div
-      ref={handleRef}
       role="separator"
       aria-orientation="vertical"
       aria-label="Resize sidebar"
@@ -414,8 +407,7 @@ function SidebarResizeHandle({
       data-slot="sidebar-resize-handle"
       data-sidebar="resize-handle"
       data-testid="sidebar-resize-handle"
-      onPointerDown={handleDragStart}
-      onMouseDown={handleDragStart}
+      onPointerDown={handlePointerDown}
       className={cn(
         "absolute inset-y-0 -right-1 z-30 w-2 cursor-col-resize select-none touch-none",
         "hover:bg-sidebar-border/50 active:bg-signal/30",

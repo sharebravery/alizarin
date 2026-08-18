@@ -103,6 +103,71 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
     await browser.tauri.switchWindow('main')
     await setLogicalViewport(1200, 800)
     await normalizeMainWindow()
+
+    // tauri-plugin-wdio-webdriver translates W3C pointer actions to synthetic MouseEvents internally.
+    // In e2e test mode, synthesize matching PointerEvents so orthodox React onPointerDown/onPointerMove/onPointerUp handlers execute.
+    await browser.execute(() => {
+      window.addEventListener(
+        'mousedown',
+        (e) => {
+          if (!e.isTrusted) {
+            e.target?.dispatchEvent(
+              new PointerEvent('pointerdown', {
+                bubbles: true,
+                cancelable: true,
+                clientX: e.clientX,
+                clientY: e.clientY,
+                button: e.button,
+                buttons: e.buttons,
+                pointerId: 1,
+                pointerType: 'mouse',
+              }),
+            )
+          }
+        },
+        true,
+      )
+      window.addEventListener(
+        'mousemove',
+        (e) => {
+          if (!e.isTrusted) {
+            window.dispatchEvent(
+              new PointerEvent('pointermove', {
+                bubbles: true,
+                cancelable: true,
+                clientX: e.clientX,
+                clientY: e.clientY,
+                button: e.button,
+                buttons: e.buttons,
+                pointerId: 1,
+                pointerType: 'mouse',
+              }),
+            )
+          }
+        },
+        true,
+      )
+      window.addEventListener(
+        'mouseup',
+        (e) => {
+          if (!e.isTrusted) {
+            window.dispatchEvent(
+              new PointerEvent('pointerup', {
+                bubbles: true,
+                cancelable: true,
+                clientX: e.clientX,
+                clientY: e.clientY,
+                button: e.button,
+                buttons: e.buttons,
+                pointerId: 1,
+                pointerType: 'mouse',
+              }),
+            )
+          }
+        },
+        true,
+      )
+    })
   })
 
   it('verifies real divider pointer drag, 200..360 clamping, responsive clamp, and full sidebarSeed propagation', async () => {
