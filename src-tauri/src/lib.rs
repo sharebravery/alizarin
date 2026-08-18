@@ -69,7 +69,7 @@ use commands::{
     save_as_document, save_document, update_preferences,
 };
 #[cfg(feature = "e2e")]
-use commands::{create_editor_window_for_e2e, destroy_window_for_e2e, open_file_for_e2e, open_folder_for_e2e, poison_documents};
+use commands::{create_editor_window_for_e2e, destroy_window_for_e2e, get_window_epoch_for_e2e, open_file_for_e2e, open_folder_for_e2e, poison_documents};
 use state::AppState;
 
 /// Typed result of the R0 `smoke` command. Side-effect free.
@@ -196,7 +196,8 @@ pub fn run() {
             open_file_for_e2e,
             open_folder_for_e2e,
             create_editor_window_for_e2e,
-            destroy_window_for_e2e
+            destroy_window_for_e2e,
+            get_window_epoch_for_e2e
         ]
     }
 

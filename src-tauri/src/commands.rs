@@ -503,6 +503,22 @@ pub fn destroy_window_for_e2e(
     Ok(())
 }
 
+/// E2E-only window epoch reader: returns the authoritative Documents WindowState.epoch for the specified window.
+#[cfg(feature = "e2e")]
+#[tauri::command]
+pub fn get_window_epoch_for_e2e(
+    state: State<'_, AppState>,
+    label: String,
+) -> Result<u64, String> {
+    let docs = state
+        .lock_documents()
+        .map_err(|_| "documents lock poisoned".to_string())?;
+    let window = docs
+        .window(&label)
+        .ok_or_else(|| format!("window not found: {label}"))?;
+    Ok(window.epoch)
+}
+
 /// Save As for the caller's document through the native Save dialog.
 ///
 /// The dialog runs on the privileged Rust side and is parented to the
