@@ -291,31 +291,42 @@ impl MainBootstrapCoordinator {
         }
     }
 
-    /// Record destroy failure. Transitions status to `DestroyFailed` and notifies waiters.
-    pub fn on_destroy_failed(&self, generation: u64, error: String) {
+    /// Record destroy failure for `expected_generation`. Transitions status to `DestroyFailed` and notifies waiters
+    /// only if the coordinator is still in `Destroying` or `Bootstrapping` for `expected_generation`.
+    pub fn on_destroy_failed(&self, expected_generation: u64, error: String) {
         let mut inner = self.inner.lock().unwrap();
-        inner.status = MainBootstrapStatus::DestroyFailed {
-            generation,
-            error: error.clone(),
-        };
-        // Wake destroy waiters so callers don't hang indefinitely
-        let destroy_waiters = std::mem::take(&mut inner.destroy_waiters);
-        for tx in destroy_waiters {
-            let _ = tx.try_send(());
-        }
-        // Fail owner and any remaining ready waiters
-        if let Some((gen, tx)) = inner.owner_ready_tx.take() {
-            if gen == generation {
-                let _ = tx.try_send(BootstrapSignal::BootstrapFailed(CommandError::window_create(format!(
-                    "destroy failed for main window: {error}"
-                ))));
+        match inner.status {
+            MainBootstrapStatus::Destroying { generation }
+            | MainBootstrapStatus::Bootstrapping { generation }
+                if generation == expected_generation =>
+            {
+                inner.status = MainBootstrapStatus::DestroyFailed {
+                    generation: expected_generation,
+                    error: error.clone(),
+                };
+                // Wake destroy waiters so callers don't hang indefinitely
+                let destroy_waiters = std::mem::take(&mut inner.destroy_waiters);
+                for tx in destroy_waiters {
+                    let _ = tx.try_send(());
+                }
+                // Fail owner and any remaining ready waiters
+                if let Some((gen, tx)) = inner.owner_ready_tx.take() {
+                    if gen == expected_generation {
+                        let _ = tx.try_send(BootstrapSignal::BootstrapFailed(CommandError::window_create(format!(
+                            "destroy failed for main window: {error}"
+                        ))));
+                    }
+                }
+                let ready_waiters = std::mem::take(&mut inner.ready_waiters);
+                for (_, tx) in ready_waiters {
+                    let _ = tx.try_send(BootstrapSignal::BootstrapFailed(CommandError::window_create(format!(
+                        "destroy failed for main window: {error}"
+                    ))));
+                }
             }
-        }
-        let ready_waiters = std::mem::take(&mut inner.ready_waiters);
-        for (_, tx) in ready_waiters {
-            let _ = tx.try_send(BootstrapSignal::BootstrapFailed(CommandError::window_create(format!(
-                "destroy failed for main window: {error}"
-            ))));
+            _ => {
+                // Stale generation destroy failure: do not overwrite a newer generation's status!
+            }
         }
     }
 
@@ -407,45 +418,55 @@ where
     FShowFocus: Fn(&W) -> CommandResult<()>,
     FDestroy: Fn(W) -> CommandResult<()>,
 {
-    let (failure_err, needs_destroy) = match ready_rx.recv().await {
+    match ready_rx.recv().await {
         Some(BootstrapSignal::Ready) => match show_and_focus(&window) {
             Ok(()) => {
                 if state.main_coordinator().complete_bootstrap(1) {
-                    return Ok(());
-                }
-                (
-                    CommandError::window_create(
+                    Ok(())
+                } else {
+                    Err(CommandError::window_create(
                         "main window bootstrap completed native show but coordinator was no longer bootstrapping",
-                    ),
-                    false,
-                )
+                    ))
+                }
             }
-            Err(err) => (err, true),
+            Err(show_err) => {
+                if state
+                    .main_coordinator()
+                    .fail_bootstrap(Some(1), show_err.clone())
+                {
+                    if let Err(destroy_err) = destroy_window(window) {
+                        state
+                            .main_coordinator()
+                            .on_destroy_failed(1, format!("{destroy_err:?}"));
+                        return Err(destroy_err);
+                    }
+                }
+                Err(show_err)
+            }
         },
-        Some(BootstrapSignal::BootstrapFailed(err)) => (err, true),
-        Some(BootstrapSignal::WindowDestroyed(err)) => (err, false),
-        None => (
-            CommandError::window_create("initial main window closed before reporting ready"),
-            false,
-        ),
-    };
-
-    // Mark coordinator destroying and fail any remaining in-flight waiters for generation 1
-    let failed_waiters = state.main_coordinator().on_main_destroyed();
-    for tx in failed_waiters {
-        let _ = tx.try_send(BootstrapSignal::BootstrapFailed(failure_err.clone()));
-    }
-
-    if needs_destroy {
-        if let Err(destroy_err) = destroy_window(window) {
-            state
+        Some(BootstrapSignal::BootstrapFailed(err)) => {
+            if let Err(destroy_err) = destroy_window(window) {
+                state
+                    .main_coordinator()
+                    .on_destroy_failed(1, format!("{destroy_err:?}"));
+                return Err(destroy_err);
+            }
+            Err(err)
+        }
+        Some(BootstrapSignal::WindowDestroyed(err)) => {
+            Err(err)
+        }
+        None => {
+            let err = CommandError::window_create("initial main window closed before reporting ready");
+            if state
                 .main_coordinator()
-                .on_destroy_failed(1, format!("{destroy_err:?}"));
-            return Err(destroy_err);
+                .fail_bootstrap(Some(1), err.clone())
+            {
+                let _ = destroy_window(window);
+            }
+            Err(err)
         }
     }
-
-    Err(failure_err)
 }
 
 /// Spawns the initial cold launch bootstrap driver for `main`.
@@ -567,7 +588,7 @@ where
                 };
 
                 // Real window exists from here.
-                let (failure_err, needs_destroy) = match ready_rx.recv().await {
+                match ready_rx.recv().await {
                     Some(BootstrapSignal::Ready) => match show_and_focus(&window) {
                         Ok(()) => {
                             if state.main_coordinator().complete_bootstrap(generation) {
@@ -576,40 +597,50 @@ where
                                     recreated: true,
                                 });
                             }
-                            (
-                                CommandError::window_create(
-                                    "main window bootstrap completed native show but coordinator was no longer bootstrapping",
-                                ),
-                                false,
-                            )
+                            return Err(CommandError::window_create(
+                                "main window bootstrap completed native show but coordinator was no longer bootstrapping",
+                            ));
                         }
-                        Err(err) => (err, true),
+                        Err(show_err) => {
+                            if state
+                                .main_coordinator()
+                                .fail_bootstrap(Some(generation), show_err.clone())
+                            {
+                                if let Err(destroy_err) = destroy_window(window) {
+                                    state
+                                        .main_coordinator()
+                                        .on_destroy_failed(generation, format!("{destroy_err:?}"));
+                                    return Err(destroy_err);
+                                }
+                            }
+                            return Err(show_err);
+                        }
                     },
-                    Some(BootstrapSignal::BootstrapFailed(err)) => (err, true),
-                    Some(BootstrapSignal::WindowDestroyed(err)) => (err, false),
-                    None => (
-                        CommandError::window_create("main window closed before reporting ready"),
-                        false,
-                    ),
-                };
-
-                // Fail any remaining in-flight waiters for this generation
-                let failed_waiters = state.main_coordinator().on_main_destroyed();
-                for tx in failed_waiters {
-                    let _ = tx.try_send(BootstrapSignal::BootstrapFailed(failure_err.clone()));
-                }
-
-                if needs_destroy {
-                    if let Err(destroy_err) = destroy_window(window) {
-                        // Destroy failed: record failure state, preserve Documents authority
-                        state
+                    Some(BootstrapSignal::BootstrapFailed(err)) => {
+                        if let Err(destroy_err) = destroy_window(window) {
+                            state
+                                .main_coordinator()
+                                .on_destroy_failed(generation, format!("{destroy_err:?}"));
+                            return Err(destroy_err);
+                        }
+                        return Err(err);
+                    }
+                    Some(BootstrapSignal::WindowDestroyed(err)) => {
+                        return Err(err);
+                    }
+                    None => {
+                        let err = CommandError::window_create(
+                            "main window closed before reporting ready",
+                        );
+                        if state
                             .main_coordinator()
-                            .on_destroy_failed(generation, format!("{destroy_err:?}"));
-                        return Err(destroy_err);
+                            .fail_bootstrap(Some(generation), err.clone())
+                        {
+                            let _ = destroy_window(window);
+                        }
+                        return Err(err);
                     }
                 }
-
-                return Err(failure_err);
             }
         }
     }
@@ -1792,6 +1823,156 @@ mod tests {
             assert!(res.is_err(), "initial driver must return Err when complete_bootstrap returns false");
             assert!(!destroy_called.load(Ordering::SeqCst), "initial driver must not double destroy");
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn stale_generation_owner_failure_does_not_mutate_newer_generation() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-stale-owner-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+            state.main_coordinator().on_main_destroyed();
+            state.main_coordinator().finish_main_destruction();
+
+            let (tx_built_gen1, mut rx_built_gen1) = channel(1);
+            let allow_gen1_show = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let allow_gen1_show_clone = std::sync::Arc::clone(&allow_gen1_show);
+            let gen1_destroy_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let gen1_destroy_count_clone = std::sync::Arc::clone(&gen1_destroy_count);
+
+            // 1. Spawn owner 1 for generation 1
+            let state_clone = std::sync::Arc::clone(&state);
+            let gen1_owner_handle = tauri::async_runtime::spawn(async move {
+                ensure_main_core(
+                    &state_clone,
+                    || {
+                        let _ = tx_built_gen1.try_send(());
+                        Ok("gen1-window")
+                    },
+                    |_| {
+                        // Block in show/focus until explicit signal
+                        while !allow_gen1_show_clone.load(Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
+                        Ok(())
+                    },
+                    || Ok(true),
+                    |_| {
+                        gen1_destroy_count_clone.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    },
+                )
+                .await
+            });
+
+            rx_built_gen1.recv().await.expect("gen1 built signal");
+
+            let gen1 = state.main_coordinator().generation();
+            // 2. Generation 1 renderer reports ready; owner 1 is now blocked in show_and_focus
+            assert!(state.main_coordinator().report_ready(Some(gen1)));
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: gen1 });
+
+            // 3. Native WindowEvent::Destroyed fires for generation 1 and finishes authoritative cleanup
+            let failed_waiters = state.main_coordinator().on_main_destroyed();
+            for tx in failed_waiters {
+                let _ = tx.try_send(BootstrapSignal::WindowDestroyed(CommandError::window_create(
+                    "gen1 window destroyed natively",
+                )));
+            }
+            cleanup_destroyed_window(&state, "main");
+            state.main_coordinator().finish_main_destruction();
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
+
+            // 4. Start generation 2 BEFORE old generation 1 owner resumes
+            let (tx_built_gen2, mut rx_built_gen2) = channel(1);
+            let gen2_waiter_focus_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            let state_clone2 = std::sync::Arc::clone(&state);
+            let gen2_owner_handle = tauri::async_runtime::spawn(async move {
+                ensure_main_core(
+                    &state_clone2,
+                    || {
+                        let _ = tx_built_gen2.try_send(());
+                        Ok("gen2-window")
+                    },
+                    |_| Ok(()),
+                    || Ok(true),
+                    |_| Ok(()),
+                )
+                .await
+            });
+
+            rx_built_gen2.recv().await.expect("gen2 built signal");
+            let gen2 = state.main_coordinator().generation();
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: gen2 });
+
+            // Spawn 2 concurrent waiters for generation 2
+            let mut gen2_waiter_handles = Vec::new();
+            for _ in 0..2 {
+                let state_w = std::sync::Arc::clone(&state);
+                let count = std::sync::Arc::clone(&gen2_waiter_focus_count);
+                gen2_waiter_handles.push(tauri::async_runtime::spawn(async move {
+                    ensure_main_core(
+                        &state_w,
+                        || -> CommandResult<&'static str> { panic!("gen2 waiters must not build window") },
+                        |_: &&'static str| Ok(()),
+                        || {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            Ok(true)
+                        },
+                        |_: &'static str| Ok(()),
+                    )
+                    .await
+                }));
+            }
+
+            while state.main_coordinator().ready_waiter_count() < 2 {
+                std::thread::yield_now();
+            }
+
+            // 5. Now allow old generation 1 owner to resume its completion/failure path
+            allow_gen1_show.store(true, Ordering::SeqCst);
+
+            // Old generation 1 owner must fail cleanly with Err
+            let gen1_res = gen1_owner_handle.await.unwrap();
+            assert!(gen1_res.is_err(), "stale gen1 owner must return Err when complete_bootstrap fails");
+
+            // Assert old gen1 owner did NOT mutate generation 2 state or fail generation 2 waiters!
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: gen2 });
+            assert_eq!(gen2_waiter_focus_count.load(Ordering::SeqCst), 0, "gen2 waiters must not be woken early or failed by stale gen1 owner");
+            assert_eq!(gen1_destroy_count.load(Ordering::SeqCst), 0, "stale gen1 owner must NOT invoke destroy callback");
+
+            // Assert stale on_destroy_failed(gen1, ...) also does NOT mutate generation 2 status
+            state.main_coordinator().on_destroy_failed(gen1, "stale gen1 destroy failure".to_string());
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: gen2 });
+
+            // 6. Complete generation 2 successfully
+            assert!(state.main_coordinator().report_ready(Some(gen2)));
+
+            let gen2_res = gen2_owner_handle.await.unwrap().expect("gen2 owner must succeed");
+            assert_eq!(gen2_res, EnsureMainResult { label: "main".to_string(), recreated: true });
+
+            for h in gen2_waiter_handles {
+                let res = h.await.unwrap().expect("gen2 waiter must succeed");
+                assert_eq!(res, EnsureMainResult { label: "main".to_string(), recreated: false });
+            }
+            assert_eq!(gen2_waiter_focus_count.load(Ordering::SeqCst), 2);
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: gen2 });
+
+            {
+                let docs = state.lock_documents().unwrap();
+                assert_eq!(docs.windows.len(), 1);
+                assert!(docs.contains_window(&"main".to_string()));
+            }
 
             let _ = std::fs::remove_dir_all(&temp_dir);
         });
