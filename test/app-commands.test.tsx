@@ -306,6 +306,57 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
     expect(mockedReportBootstrapFailure).toHaveBeenCalledWith('identity IPC failed')
   })
 
+  it('failure to register new document listener reports bootstrap failure', async () => {
+    mockedIdentity.mockResolvedValue({ label: 'main', bootstrapTicket: 2 })
+    mockedOnNewDocumentRequested.mockRejectedValue(new Error('IPC listener failed'))
+    await renderApp()
+    await act(async () => {
+      await flushTicks()
+    })
+
+    expect(mockedReportBootstrapFailure).toHaveBeenCalledWith(
+      'failed to register new document listener: IPC listener failed',
+      2,
+    )
+    expect(mockedReportWindowReady).not.toHaveBeenCalled()
+  })
+
+  it('failure of reportWindowReady reports bootstrap failure', async () => {
+    mockedIdentity.mockResolvedValue({ label: 'main', bootstrapTicket: 3 })
+    mockedReportWindowReady.mockRejectedValue(new Error('window show IPC error'))
+    await renderApp()
+    await act(async () => {
+      await flushTicks()
+    })
+
+    expect(mockedReportBootstrapFailure).toHaveBeenCalledWith(
+      'reportWindowReady failed: window show IPC error',
+      3,
+    )
+  })
+
+  it('canceled identity promise after unmount does not report bootstrap failure', async () => {
+    let rejectIdentity: (err: unknown) => void = () => {}
+    mockedIdentity.mockReturnValue(
+      new Promise((_, reject) => {
+        rejectIdentity = reject
+      }),
+    )
+    await renderApp()
+    act(() => {
+      root.unmount()
+    })
+    // Reject identity after unmount
+    act(() => {
+      rejectIdentity(new Error('late rejection'))
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+
+    expect(mockedReportBootstrapFailure).not.toHaveBeenCalled()
+  })
+
   it('Cmd/Ctrl+O routes Open through the native dialog boundary', async () => {
     await renderApp()
 

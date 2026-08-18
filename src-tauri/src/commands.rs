@@ -62,22 +62,13 @@ use crate::save_as::{
     abort_save_as_core, commit_save_as_core, save_as_default_file_name, save_as_flow,
     AbortSaveAsResult, SaveAsCommitResult, SaveAsDocumentError, SaveAsDocumentResult,
 };
-use crate::bootstrap::ensure_main_core;
+use crate::bootstrap::{ensure_main_core, EnsureMainResult};
 use crate::state::AppState;
 use crate::workspace::WorkspaceRuntimeSnapshot;
 
 /// Helper to convert UI/window errors to CommandError::WindowCreate.
 fn to_command_error(err: impl std::fmt::Display) -> CommandError {
     CommandError::window_create(err.to_string())
-}
-
-/// Result of `ensure_main` / `go_to_workspace` / `route_new_document`: the label of the
-/// `main` window and whether it was recreated.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EnsureMainResult {
-    pub label: String,
-    pub recreated: bool,
 }
 
 /// Serialized `ensure_main` flow.
@@ -152,18 +143,18 @@ pub async fn report_bootstrap_failure(
     let label = window.label();
     let error_msg = reason.unwrap_or_else(|| "renderer bootstrap failed".to_string());
     if label == "main" {
-        // Report failure to coordinator to unblock ensure_main_core which will destroy the window.
+        // Report failure to coordinator to unblock ensure_main_core/driver which will destroy the window.
         let failed = state.main_coordinator().fail_bootstrap(
             bootstrap_ticket,
             CommandError::window_create(error_msg),
         );
         if !failed {
             // Coordinator was not in active bootstrap (e.g. stale ticket); destroy directly.
-            let _ = window.destroy();
+            window.destroy().map_err(to_command_error)?;
         }
     } else {
         // Secondary window has no coordinator waiter; destroy directly.
-        let _ = window.destroy();
+        window.destroy().map_err(to_command_error)?;
     }
     Ok(())
 }
@@ -187,18 +178,16 @@ pub async fn go_to_workspace(
     ensure_main_flow(&app, &state).await
 }
 
-/// New Document routing: ensures `main` is present/focused, and if `main` was already
-/// running, tells `main` to run its New Document lifecycle.
+/// New Document routing: ensures `main` is present/focused, and runs the semantic
+/// New Document lifecycle on `main` (both when recreated and when already running).
 #[tauri::command]
 pub async fn route_new_document(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<EnsureMainResult> {
     let result = ensure_main_flow(&app, &state).await?;
-    if !result.recreated {
-        app.emit_to("main", "new-document-requested", ())
-            .map_err(|err| CommandError::window_create(format!("failed to route New Document to main: {err}")))?;
-    }
+    app.emit_to("main", "new-document-requested", ())
+        .map_err(|err| CommandError::window_create(format!("failed to route New Document to main: {err}")))?;
     Ok(result)
 }
 

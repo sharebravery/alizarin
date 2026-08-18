@@ -106,6 +106,7 @@ function App() {
           }
         })
         .catch((err: unknown) => {
+          if (cancelled) return
           // Identity failure remains null / not-ready (fail-closed).
           // NEVER default to 'main' and NEVER report ready.
           // Report bootstrap failure so Rust can fail coordinator waiters and destroy unready window.
@@ -137,19 +138,39 @@ function App() {
           setNewDocumentListenerReady(true)
         }
       })
-      .catch(() => {})
+      .catch((err: unknown) => {
+        if (cancelled) return
+        const msg = err instanceof Error ? err.message : String(err)
+        void platform.windows.reportBootstrapFailure?.(
+          `failed to register new document listener: ${msg}`,
+          bootstrapTicket,
+        )
+      })
     return () => {
       cancelled = true
       setNewDocumentListenerReady(false)
       unlisten?.()
     }
-  }, [windowLabel])
+  }, [windowLabel, bootstrapTicket])
 
   // 3. Report ready when all required readiness criteria are met
   useEffect(() => {
     if (isReady) {
+      let cancelled = false
       if (typeof platform.windows?.reportWindowReady === 'function') {
-        void platform.windows.reportWindowReady(bootstrapTicket).catch(() => {})
+        void platform.windows
+          .reportWindowReady(bootstrapTicket)
+          .catch((err: unknown) => {
+            if (cancelled) return
+            const msg = err instanceof Error ? err.message : String(err)
+            void platform.windows.reportBootstrapFailure?.(
+              `reportWindowReady failed: ${msg}`,
+              bootstrapTicket,
+            )
+          })
+      }
+      return () => {
+        cancelled = true
       }
     }
   }, [isReady, bootstrapTicket])

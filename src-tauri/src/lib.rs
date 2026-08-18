@@ -137,6 +137,10 @@ pub fn run() {
 
             let folder_context = workspace_runtime.create_folder_context();
             let app_state = AppState::with_runtime_and_preferences(workspace_runtime, preferences_state);
+            let initial_ready_rx = app_state
+                .main_coordinator()
+                .take_initial_ready_rx()
+                .expect("initial ready rx on startup");
             app.manage(app_state);
 
             // The static `main` window is the first registered document
@@ -148,6 +152,10 @@ pub fn run() {
                 .expect("fresh Documents lock")
                 .register_window_with_folder("main".to_owned(), Some(folder_context))
                 .expect("register the main window once");
+
+            // Spawns the initial cold launch bootstrap driver for `main`.
+            // Owns initial success `show/focus` and initial failure `destroy`.
+            crate::bootstrap::spawn_initial_main_bootstrap(app.handle().clone(), initial_ready_rx);
             Ok(())
         })
         .invoke_handler(invoke_handler());

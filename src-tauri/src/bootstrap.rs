@@ -5,11 +5,21 @@
 //! or secondary window registry.
 
 use std::sync::Mutex;
+use serde::Serialize;
 use tauri::async_runtime::{channel, Receiver, Sender};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
-use crate::commands::EnsureMainResult;
 use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
+
+/// Result of `ensure_main` / `go_to_workspace` / `route_new_document`: the label of the
+/// `main` window and whether it was recreated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnsureMainResult {
+    pub label: String,
+    pub recreated: bool,
+}
 
 /// Status of the `main` window in the bootstrap coordinator.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,23 +67,38 @@ struct CoordinatorInner {
     status: MainBootstrapStatus,
     ready_waiters: Vec<(u64, Sender<Result<(), CommandError>>)>,
     destroy_waiters: Vec<Sender<()>>,
+    initial_ready_rx: Option<Receiver<Result<(), CommandError>>>,
 }
 
 impl MainBootstrapCoordinator {
     pub fn new(initial_bootstrapping: bool) -> Self {
-        let (generation, status) = if initial_bootstrapping {
-            (1, MainBootstrapStatus::Bootstrapping { generation: 1 })
+        if initial_bootstrapping {
+            let (tx, rx) = channel(1);
+            Self {
+                inner: Mutex::new(CoordinatorInner {
+                    generation: 1,
+                    status: MainBootstrapStatus::Bootstrapping { generation: 1 },
+                    ready_waiters: vec![(1, tx)],
+                    destroy_waiters: Vec::new(),
+                    initial_ready_rx: Some(rx),
+                }),
+            }
         } else {
-            (0, MainBootstrapStatus::Absent)
-        };
-        Self {
-            inner: Mutex::new(CoordinatorInner {
-                generation,
-                status,
-                ready_waiters: Vec::new(),
-                destroy_waiters: Vec::new(),
-            }),
+            Self {
+                inner: Mutex::new(CoordinatorInner {
+                    generation: 0,
+                    status: MainBootstrapStatus::Absent,
+                    ready_waiters: Vec::new(),
+                    destroy_waiters: Vec::new(),
+                    initial_ready_rx: None,
+                }),
+            }
         }
+    }
+
+    /// Take the initial cold-start readiness receiver for generation 1.
+    pub fn take_initial_ready_rx(&self) -> Option<Receiver<Result<(), CommandError>>> {
+        self.inner.lock().unwrap().initial_ready_rx.take()
     }
 
     /// Read the current generation ticket.
@@ -253,11 +278,47 @@ impl MainBootstrapCoordinator {
         }
     }
 
-    /// Invalidate stale Ready state when window is absent from Tauri runtime.
-    pub fn invalidate_ready(&self, generation: u64) {
+    /// If the `main` window is missing at runtime while the coordinator is `Ready`,
+    /// transition to `Destroying` (if still in `Ready`) and subscribe to `destroy_waiters`.
+    ///
+    /// This guarantees the caller waits for authoritative `WindowEvent::Destroyed`
+    /// cleanup (`cleanup_destroyed_window` -> `finish_main_destruction`) rather than
+    /// speculatively jumping to `Absent` and colliding with old `Documents` state.
+    pub fn mark_missing_and_wait_destroy(&self, expected_generation: u64) -> CommandResult<Receiver<()>> {
         let mut inner = self.inner.lock().unwrap();
-        if inner.status == (MainBootstrapStatus::Ready { generation }) {
-            inner.status = MainBootstrapStatus::Absent;
+        match &inner.status {
+            MainBootstrapStatus::Ready { generation } if *generation == expected_generation => {
+                let gen = *generation;
+                inner.status = MainBootstrapStatus::Destroying { generation: gen };
+                let (tx, rx) = channel(1);
+                inner.destroy_waiters.push(tx);
+                Ok(rx)
+            }
+            MainBootstrapStatus::Destroying { .. } => {
+                let (tx, rx) = channel(1);
+                inner.destroy_waiters.push(tx);
+                Ok(rx)
+            }
+            MainBootstrapStatus::Absent => {
+                let (tx, rx) = channel(1);
+                let _ = tx.try_send(());
+                Ok(rx)
+            }
+            MainBootstrapStatus::Bootstrapping { .. } => {
+                let (tx, rx) = channel(1);
+                let _ = tx.try_send(());
+                Ok(rx)
+            }
+            MainBootstrapStatus::DestroyFailed { generation, error } => {
+                Err(CommandError::window_create(format!(
+                    "main window (generation {generation}) is in an unrecoverable destroy-failed state: {error}"
+                )))
+            }
+            MainBootstrapStatus::Ready { .. } => {
+                let (tx, rx) = channel(1);
+                let _ = tx.try_send(());
+                Ok(rx)
+            }
         }
     }
 
@@ -278,6 +339,74 @@ impl MainBootstrapCoordinator {
             }
         }
     }
+}
+
+/// Core driver for the initial static `main` window created at cold launch.
+///
+/// Owns initial success `show/focus` and initial failure `destroy`, exactly as
+/// `ensure_main_core` does for recreated windows.
+pub async fn drive_initial_main_bootstrap<W, FShowFocus, FDestroy>(
+    state: &AppState,
+    mut ready_rx: Receiver<Result<(), CommandError>>,
+    window: W,
+    show_and_focus: FShowFocus,
+    destroy_window: FDestroy,
+) -> CommandResult<()>
+where
+    FShowFocus: Fn(&W) -> CommandResult<()>,
+    FDestroy: Fn(W) -> CommandResult<()>,
+{
+    let failure_err = match ready_rx.recv().await {
+        Some(Ok(())) => {
+            return show_and_focus(&window);
+        }
+        Some(Err(err)) => err,
+        None => CommandError::window_create("initial main window closed before reporting ready"),
+    };
+
+    // Mark coordinator destroying and fail any remaining in-flight waiters for generation 1
+    let failed_waiters = state.main_coordinator().on_main_destroyed();
+    for tx in failed_waiters {
+        let _ = tx.try_send(Err(failure_err.clone()));
+    }
+
+    // Attempt to destroy the initial window
+    if let Err(destroy_err) = destroy_window(window) {
+        state
+            .main_coordinator()
+            .on_destroy_failed(1, format!("{destroy_err:?}"));
+        return Err(destroy_err);
+    }
+
+    Err(failure_err)
+}
+
+/// Spawns the initial cold launch bootstrap driver for `main`.
+pub fn spawn_initial_main_bootstrap(
+    app: AppHandle,
+    ready_rx: Receiver<Result<(), CommandError>>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let window = match app.get_webview_window("main") {
+            Some(w) => w,
+            None => return,
+        };
+        let state = app.state::<AppState>();
+        let _ = drive_initial_main_bootstrap(
+            &state,
+            ready_rx,
+            window,
+            |w: &WebviewWindow| {
+                w.show().map_err(|e| CommandError::window_create(e.to_string()))?;
+                w.set_focus().map_err(|e| CommandError::window_create(e.to_string()))?;
+                Ok(())
+            },
+            |w: WebviewWindow| {
+                w.destroy().map_err(|e| CommandError::window_create(e.to_string()))
+            },
+        )
+        .await;
+    });
 }
 
 /// Core production bootstrap state-machine executor.
@@ -306,8 +435,10 @@ where
                         recreated: false,
                     });
                 }
-                // Coordinator was Ready but window not in Tauri runtime. Invalidate and re-bootstrap.
-                state.main_coordinator().invalidate_ready(generation);
+                // Coordinator was Ready but window not in Tauri runtime.
+                // Wait for authoritative WindowEvent::Destroyed cleanup before recreation.
+                let mut destroy_rx = state.main_coordinator().mark_missing_and_wait_destroy(generation)?;
+                let _ = destroy_rx.recv().await;
             }
             EnsureMainDecision::WaitForBootstrap { generation: _, mut rx } => {
                 match rx.recv().await {
@@ -931,6 +1062,160 @@ mod tests {
             // Cleanup completed to Absent
             assert_eq!(state.lock_documents().unwrap().windows.len(), 0);
             assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn initial_main_bootstrap_driver_shows_and_focuses_static_main_on_ready() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-initial-driver-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+
+            let ready_rx = state.main_coordinator().take_initial_ready_rx().expect("initial ready rx");
+            let shown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let shown_clone = std::sync::Arc::clone(&shown);
+
+            let state_clone = std::sync::Arc::clone(&state);
+            let handle = tauri::async_runtime::spawn(async move {
+                drive_initial_main_bootstrap(
+                    &state_clone,
+                    ready_rx,
+                    "mock-static-main",
+                    |_| {
+                        shown_clone.store(true, Ordering::SeqCst);
+                        Ok(())
+                    },
+                    |_| Ok(()),
+                )
+                .await
+            });
+
+            assert!(!shown.load(Ordering::SeqCst));
+
+            // Renderer reports ready with initial ticket 1
+            assert!(state.main_coordinator().report_ready(Some(1)));
+
+            let res = handle.await.unwrap();
+            assert!(res.is_ok());
+            assert!(shown.load(Ordering::SeqCst), "initial driver must show and focus static main");
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 1 });
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn initial_main_bootstrap_driver_destroys_on_failure() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-initial-fail-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+
+            let ready_rx = state.main_coordinator().take_initial_ready_rx().expect("initial ready rx");
+            let destroyed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let destroyed_clone = std::sync::Arc::clone(&destroyed);
+
+            let state_clone = std::sync::Arc::clone(&state);
+            let handle = tauri::async_runtime::spawn(async move {
+                drive_initial_main_bootstrap(
+                    &state_clone,
+                    ready_rx,
+                    "mock-static-main",
+                    |_| Ok(()),
+                    |_| {
+                        destroyed_clone.store(true, Ordering::SeqCst);
+                        // Simulate WindowEvent::Destroyed flow
+                        cleanup_destroyed_window(&state_clone, "main");
+                        state_clone.main_coordinator().finish_main_destruction();
+                        Ok(())
+                    },
+                )
+                .await
+            });
+
+            // Renderer reports failure with ticket 1
+            assert!(state.main_coordinator().fail_bootstrap(
+                Some(1),
+                CommandError::window_create("early webview crash"),
+            ));
+
+            let res = handle.await.unwrap();
+            assert!(res.is_err());
+            assert_eq!(res.unwrap_err(), CommandError::window_create("early webview crash"));
+            assert!(destroyed.load(Ordering::SeqCst), "initial driver must destroy window on failure");
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Absent);
+
+            let _ = std::fs::remove_dir_all(&temp_dir);
+        });
+    }
+
+    #[test]
+    fn ready_main_missing_waits_for_authoritative_destruction() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = std::env::temp_dir().join(format!("alizarin-test-missing-ready-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&temp_dir);
+            let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
+
+            let runtime = WorkspaceRuntime::new(canonical.clone(), None);
+            let state = std::sync::Arc::new(AppState::with_runtime_and_preferences(
+                runtime,
+                PreferencesState::new(PreferencesV1::default()),
+            ));
+
+            // Register main and mark ready
+            let fc = state.workspace_runtime().create_folder_context();
+            state.lock_documents().unwrap().register_window_with_folder("main".to_string(), Some(fc)).unwrap();
+            assert!(state.main_coordinator().report_ready(Some(1)));
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 1 });
+
+            // Caller tries ensure_main when runtime window is missing (focus_existing -> false)
+            let (tx_focused, mut rx_focused) = channel(1);
+            let state_clone = std::sync::Arc::clone(&state);
+            let handle = tauri::async_runtime::spawn(async move {
+                ensure_main_core(
+                    &state_clone,
+                    || {
+                        let ticket = state_clone.main_coordinator().generation();
+                        assert!(state_clone.main_coordinator().report_ready(Some(ticket)));
+                        Ok("new-mock-window")
+                    },
+                    |_| Ok(()),
+                    || {
+                        let _ = tx_focused.try_send(());
+                        // First attempt: missing (false). Second attempt after recreation: ready (true).
+                        let is_gen_2 = state_clone.main_coordinator().generation() == 2;
+                        Ok(is_gen_2)
+                    },
+                    |_| Ok(()),
+                )
+                .await
+            });
+
+            // Await focus_existing being called on missing window (which triggers mark_missing_and_wait_destroy)
+            rx_focused.recv().await.expect("focus_existing called");
+
+            // Simulate authoritative WindowEvent::Destroyed completion
+            cleanup_destroyed_window(&state, "main");
+            state.main_coordinator().finish_main_destruction();
+
+            let res = handle.await.unwrap().expect("recreation after destruction must succeed");
+            assert_eq!(res, EnsureMainResult { label: "main".to_string(), recreated: true });
+            assert_eq!(state.main_coordinator().status(), MainBootstrapStatus::Ready { generation: 2 });
 
             let _ = std::fs::remove_dir_all(&temp_dir);
         });
