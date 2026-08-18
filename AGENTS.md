@@ -131,4 +131,11 @@ When ChatGPT posts review blockers:
 4. push;
 5. request re-review.
 
+For high-risk PRs, closing all known blockers is **not** cumulative PASS. After the final fix round:
+
+1. stop changing code;
+2. request a fresh whole-PR review from ChatGPT;
+3. expect that review to recheck the original requirements/binding docs, full diff and related call paths, authority ownership, success/error/concurrency paths, tests, scope, and stale/dead code or APIs;
+4. if repeated fixes created overlapping responsibilities or workarounds, simplify within the frozen design before requesting PASS instead of stacking more patches.
+
 CI green and “tests passed” are evidence, not approval. Only explicit ChatGPT `PASS` allows merge.
