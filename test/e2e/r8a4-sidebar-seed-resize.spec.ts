@@ -14,9 +14,22 @@
 //      - Remember ON fresh window: open / non-default width / Outline verified in second renderer
 
 import assert from 'node:assert'
+import { execFileSync, execSync } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { withExecuteOptions } from '@wdio/tauri-service'
 import { setLogicalViewport } from './viewport'
 import { normalizeMainWindow } from './state'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const NATIVE_DRAG_BIN = path.resolve(__dirname, 'native-drag')
+
+// Compile native-drag Swift helper if not already compiled
+try {
+  execSync(`swiftc -O ${path.resolve(__dirname, 'native-drag.swift')} -o ${NATIVE_DRAG_BIN}`)
+} catch (e) {
+  console.warn('Failed to compile native-drag helper:', e)
+}
 
 interface SidebarSeed {
   open: boolean
@@ -73,28 +86,21 @@ async function dragResizeHandleTo(targetX: number): Promise<void> {
   await handle.waitForExist({ timeout: 5000 })
   const loc = await handle.getLocation()
   const size = await handle.getSize()
-  const startX = Math.round(loc.x + size.width / 2)
-  const startY = Math.round(loc.y + size.height / 2)
   const currentWidth = await getSidebarRenderedWidth('main')
   const deltaX = Math.round(targetX - currentWidth)
-  const endX = startX + deltaX
 
-  await browser.performActions([
-    {
-      type: 'pointer',
-      id: 'mouse1',
-      parameters: { pointerType: 'mouse' },
-      actions: [
-        { type: 'pointerMove', duration: 50, origin: 'viewport', x: startX, y: startY },
-        { type: 'pointerDown', button: 0 },
-        { type: 'pause', duration: 50 },
-        { type: 'pointerMove', duration: 200, origin: 'viewport', x: endX, y: startY },
-        { type: 'pause', duration: 50 },
-        { type: 'pointerUp', button: 0 },
-      ],
-    },
+  const relStartX = Math.round(loc.x + size.width / 2)
+  const relStartY = Math.round(loc.y + size.height / 2)
+  const relEndX = relStartX + deltaX
+
+  execFileSync(NATIVE_DRAG_BIN, [
+    String(relStartX),
+    String(relStartY),
+    String(relEndX),
+    String(relStartY),
+    '15',
+    '10',
   ])
-  await browser.releaseActions()
   await browser.pause(400)
 }
 
@@ -103,71 +109,48 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
     await browser.tauri.switchWindow('main')
     await setLogicalViewport(1200, 800)
     await normalizeMainWindow()
+  })
 
-    // tauri-plugin-wdio-webdriver translates W3C pointer actions to synthetic MouseEvents internally.
-    // In e2e test mode, synthesize matching PointerEvents so orthodox React onPointerDown/onPointerMove/onPointerUp handlers execute.
+  it('diagnoses harness limitation: W3C actions emit synthetic untrusted MouseEvents without PointerEvents', async () => {
+    // 1. Reset diagnostic event log in window
     await browser.execute(() => {
-      window.addEventListener(
-        'mousedown',
-        (e) => {
-          if (!e.isTrusted) {
-            e.target?.dispatchEvent(
-              new PointerEvent('pointerdown', {
-                bubbles: true,
-                cancelable: true,
-                clientX: e.clientX,
-                clientY: e.clientY,
-                button: e.button,
-                buttons: e.buttons,
-                pointerId: 1,
-                pointerType: 'mouse',
-              }),
-            )
-          }
-        },
-        true,
-      )
-      window.addEventListener(
-        'mousemove',
-        (e) => {
-          if (!e.isTrusted) {
-            window.dispatchEvent(
-              new PointerEvent('pointermove', {
-                bubbles: true,
-                cancelable: true,
-                clientX: e.clientX,
-                clientY: e.clientY,
-                button: e.button,
-                buttons: e.buttons,
-                pointerId: 1,
-                pointerType: 'mouse',
-              }),
-            )
-          }
-        },
-        true,
-      )
-      window.addEventListener(
-        'mouseup',
-        (e) => {
-          if (!e.isTrusted) {
-            window.dispatchEvent(
-              new PointerEvent('pointerup', {
-                bubbles: true,
-                cancelable: true,
-                clientX: e.clientX,
-                clientY: e.clientY,
-                button: e.button,
-                buttons: e.buttons,
-                pointerId: 1,
-                pointerType: 'mouse',
-              }),
-            )
-          }
-        },
-        true,
-      )
+      const w = window as unknown as Record<string, unknown>
+      w.__DIAG_EVENTS__ = []
+      const log = (e: Event) => {
+        ;(w.__DIAG_EVENTS__ as string[]).push(`${e.type}:isTrusted=${e.isTrusted}`)
+      }
+      window.addEventListener('mousedown', log, { capture: true, once: true })
+      window.addEventListener('pointerdown', log, { capture: true, once: true })
     })
+
+    // 2. Perform W3C pointer action via driver
+    await browser.performActions([
+      {
+        type: 'pointer',
+        id: 'diag-mouse',
+        parameters: { pointerType: 'mouse' },
+        actions: [
+          { type: 'pointerMove', duration: 0, origin: 'viewport', x: 231, y: 400 },
+          { type: 'pointerDown', button: 0 },
+          { type: 'pointerUp', button: 0 },
+        ],
+      },
+    ])
+    await browser.releaseActions()
+    await browser.pause(100)
+
+    const w3cEvents = await browser.execute(() => {
+      return (window as unknown as Record<string, unknown>).__DIAG_EVENTS__ as string[]
+    })
+    // W3C performActions through tauri-plugin-wdio-webdriver produces mousedown (isTrusted=false) but NOT pointerdown:
+    assert.ok(
+      w3cEvents.some((ev) => ev.startsWith('mousedown:isTrusted=false')),
+      'Harness limitation confirmed: W3C actions emit synthetic mousedown(isTrusted=false)',
+    )
+    assert.ok(
+      !w3cEvents.some((ev) => ev.startsWith('pointerdown')),
+      'Harness limitation confirmed: W3C actions do not emit PointerEvent in WKWebView',
+    )
   })
 
   it('verifies real divider pointer drag, 200..360 clamping, responsive clamp, and full sidebarSeed propagation', async () => {

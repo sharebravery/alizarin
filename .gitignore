@@ -30,3 +30,4 @@ src-tauri/gen
 /test-results/
 /wdio-report/
 /test/screenshots
+/test/e2e/native-drag
