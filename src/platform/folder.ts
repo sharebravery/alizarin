@@ -161,15 +161,15 @@ export type FilesMutationError =
 /**
  * Move a folder entry to the system Trash / Recycle Bin (R8B1).
  *
- * For an active file, `protectedSessionId` is passed as a stale-session consistency guard.
+ * For an active file, `expectedSessionId` is passed as a stale-session consistency guard.
  */
 export function trashEntry(
   entryId: string,
-  protectedSessionId?: string | null,
+  expectedSessionId?: string | null,
 ): Promise<TrashOutcome> {
   return invoke<TrashOutcome>('trash_entry', {
     entryId,
-    protectedSessionId: protectedSessionId ?? null,
+    expectedSessionId: expectedSessionId ?? null,
   })
 }
 

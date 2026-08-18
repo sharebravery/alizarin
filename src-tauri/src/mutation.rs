@@ -728,6 +728,12 @@ pub fn rename_move_core(
         ))
     })?;
 
+    if !crate::folder::contains(&root, &new_canonical) {
+        return Err(FilesMutationError::recovery_error(format!(
+            "destination path escapes the folder root after filesystem rename: {}",
+            new_canonical.display()
+        )));
+    }
     // Mandatory post-move Documents revalidation for every rename/move
     // (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.2).
     let session_id = post_move_revalidation_under_documents(
@@ -786,10 +792,10 @@ pub(crate) fn post_move_revalidation_under_documents(
             if documents
                 .pending_ops
                 .values()
-                .any(|op| op.target_path == *new_canonical && op.window != label)
+                .any(|op| op.target_path == *new_canonical)
             {
                 return Err(FilesMutationError::recovery_error(
-                    "new canonical path has a foreign pending reservation after the move",
+                    "new canonical path has a pending reservation after the move",
                 ));
             }
             let window = documents
@@ -966,6 +972,12 @@ pub fn create_markdown_file_core(
             target.display()
         ))
     })?;
+    if !crate::folder::contains(&root, &canonical) {
+        return Err(FilesMutationError::recovery_error(format!(
+            "created file escapes the folder root: {}",
+            canonical.display()
+        )));
+    }
     Ok(CreateOutcome::Created {
         entry_id: crate::folder::relative_id(&root, &canonical),
     })
@@ -1018,6 +1030,12 @@ pub fn create_folder_core(
             target.display()
         ))
     })?;
+    if !crate::folder::contains(&root, &canonical) {
+        return Err(FilesMutationError::recovery_error(format!(
+            "created folder escapes the folder root: {}",
+            canonical.display()
+        )));
+    }
     Ok(CreateOutcome::Created {
         entry_id: crate::folder::relative_id(&root, &canonical),
     })
@@ -1073,9 +1091,9 @@ pub fn trash_entry_core(
     state: &AppState,
     caller: &str,
     entry_id: &str,
-    protected_session_id: Option<Uuid>,
+    expected_session_id: Option<Uuid>,
 ) -> Result<TrashOutcome, FilesMutationError> {
-    trash_entry_core_with(state, caller, entry_id, protected_session_id, delete_to_trash)
+    trash_entry_core_with(state, caller, entry_id, expected_session_id, delete_to_trash)
 }
 
 /// The production system-Trash mutation: the Rust `trash` crate only (system
@@ -1099,7 +1117,7 @@ pub(crate) fn trash_entry_core_with(
     state: &AppState,
     caller: &str,
     entry_id: &str,
-    protected_session_id: Option<Uuid>,
+    expected_session_id: Option<Uuid>,
     delete: fn(&Path) -> Result<(), FilesMutationError>,
 ) -> Result<TrashOutcome, FilesMutationError> {
     let root = caller_root(state, caller)?;
@@ -1145,19 +1163,23 @@ pub(crate) fn trash_entry_core_with(
                 display_path: basename_of(&source_canonical),
             });
         }
-        TrashPrevalidation::NotOwned => None,
-        TrashPrevalidation::OwnedByCaller { session_id } => {
-            if protected_session_id != Some(session_id) {
+        TrashPrevalidation::NotOwned => {
+            if expected_session_id.is_some() {
                 return Err(FilesMutationError::ProtectionRequired {
-                    message: "active-file trash requires the quiet-protection gate to have \
-                              passed for the exact latest revision"
-                        .to_owned(),
+                    message: "expected active session is not owned by the caller".to_owned(),
+                });
+            }
+            None
+        }
+        TrashPrevalidation::OwnedByCaller { session_id } => {
+            if expected_session_id != Some(session_id) {
+                return Err(FilesMutationError::ProtectionRequired {
+                    message: "active-file trash requires matching expected session id".to_owned(),
                 });
             }
             Some(session_id)
         }
     };
-
     // Filesystem mutation while the lanes remain held. A trash failure leaves
     // document identity and editor state unchanged.
     delete(&source_canonical)?;
@@ -2406,6 +2428,59 @@ mod tests {
         .expect_err("post-move revalidation must fail when active descendant raced in folder");
         assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
     }
+    #[test]
+    fn post_move_revalidation_fails_closed_when_same_caller_pending_op_on_target() {
+        use crate::documents::{DocumentOpKind, DocumentOpPhase, PendingDocumentOp};
+
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("same-caller-pending-race"));
+        let src = root.join("a.md");
+        let dst = root.join("b.md");
+        fs::write(&src, "# a\n").unwrap();
+        let session_id = attach_session(&state, "main", &src);
+
+        // Same-caller pending op targeting dst:
+        {
+            let mut docs = state.lock_documents().unwrap();
+            let op = PendingDocumentOp {
+                id: Uuid::new_v4(),
+                window: "main".to_owned(),
+                epoch: 0,
+                target_path: dst.clone(),
+                kind: DocumentOpKind::SaveAs,
+                phase: DocumentOpPhase::Reserved,
+                candidate: None,
+            };
+            docs.insert_pending_op(op).unwrap();
+        }
+
+        let err = post_move_revalidation_under_documents(
+            &state,
+            "main",
+            &src,
+            false,
+            &dst,
+            &MovePrevalidation::OwnedByCaller { session_id },
+        )
+        .expect_err("post-move revalidation must fail when same caller has pending op on target");
+        assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
+    }
+
+    #[test]
+    fn trash_with_expected_session_fails_when_unowned() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "main", &test_dir("trash-expected-unowned"));
+        let file = root.join("unowned.md");
+        fs::write(&file, "# unowned\n").unwrap();
+
+        let arbitrary_session = Uuid::new_v4();
+        let err = trash_entry_core(&state, "main", "unowned.md", Some(arbitrary_session))
+            .expect_err("trash with expected session on unowned file must fail");
+        assert!(matches!(err, FilesMutationError::ProtectionRequired { .. }));
+        // Entry was NOT deleted from filesystem!
+        assert!(file.exists());
+    }
+
 
     #[cfg(unix)]
     #[test]

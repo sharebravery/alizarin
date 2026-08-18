@@ -5440,6 +5440,117 @@ describe('DocumentLifecycleController — R8 Active-file Trash (exact latest rev
     expect(outcome).toEqual({ kind: 'not-active' })
     expect(mockedTrashEntry).not.toHaveBeenCalled()
   })
-})
+  it('6. quiet protection recovering via Save As changes identity and cancels active Trash with zero trash calls', async () => {
+    const { controller, setMarkdown, emitUserEdit, errors } = makeController('initial')
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-orig',
+      displayPath: 'original.md',
+      markdown: '# Original\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-orig-1',
+      displayPath: 'original.md',
+    })
+    await controller.openDocument()
 
+    setMarkdown('# Edited content\n')
+    emitUserEdit()
+
+    // Checkpoint fails, source fails with conflict -> surfaces conflict dialog
+    mockedCheckpoint.mockRejectedValue({ kind: 'write-failed', message: 'journal fail' })
+    mockedSaveDocument.mockResolvedValue({ kind: 'conflict' })
+
+    // Save As succeeds during dialog handling and commits a new session
+    mockedSaveAsDocument.mockResolvedValueOnce({
+      kind: 'written',
+      opId: 'op-save-as',
+      displayPath: 'saved-as.md',
+    })
+    mockedCommitSaveAs.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-saved-as-2',
+      displayPath: 'saved-as.md',
+    })
+
+    const trashPromise = controller.trashActiveDocument('original.md')
+    await flush()
+
+    expect(errors.requests).toHaveLength(1)
+    expect(errors.requests[0].surface).toEqual({
+      kind: 'conflict',
+      displayPath: 'original.md',
+    })
+
+    // User chooses save-as in the error dialog
+    errors.requests[0].resolve('save-as')
+    const outcome = await trashPromise
+    expect(outcome).toEqual({ kind: 'canceled' })
+
+    // Zero trash calls made for original.md!
+    expect(mockedTrashEntry).not.toHaveBeenCalled()
+    // Document identity was updated by Save As and is preserved
+    expect(controller.getState().sessionId).toBe('session-saved-as-2')
+    expect(controller.getState().displayPath).toBe('saved-as.md')
+    expect(controller.getState().dirty).toBe(false)
+  })
+
+  it('7. main window editor replacement failure after trash enters recovery-error', async () => {
+    const { controller, port } = makeController('initial')
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-rep-fail',
+      displayPath: 'doc.md',
+      markdown: '# Content\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-rep-fail',
+      displayPath: 'doc.md',
+    })
+    await controller.openDocument()
+
+    mockedTrashEntry.mockResolvedValueOnce({
+      kind: 'trashed',
+      followUp: 'enter-untitled',
+    })
+
+    // Make replaceMarkdown fail
+    vi.spyOn(port, 'replaceMarkdown').mockReturnValueOnce({
+      ok: false,
+      error: { kind: 'destroyed' },
+    })
+
+    const outcome = await controller.trashActiveDocument('doc.md')
+    expect(outcome).toEqual({ kind: 'recovery-error' })
+    expect(controller.getState().transitionState).toBe('recovery-error')
+  })
+
+  it('8. secondary window destroy failure after trash enters recovery-error', async () => {
+    const { controller } = makeController('initial')
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-destroy-fail',
+      displayPath: 'secondary.md',
+      markdown: '# Secondary\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-destroy-fail',
+      displayPath: 'secondary.md',
+    })
+    await controller.openDocument()
+
+    mockedTrashEntry.mockResolvedValueOnce({
+      kind: 'trashed',
+      followUp: 'destroy-window',
+    })
+    mockedDestroyCurrent.mockRejectedValueOnce(new Error('window destroy failed'))
+
+    const outcome = await controller.trashActiveDocument('secondary.md')
+    expect(outcome).toEqual({ kind: 'recovery-error' })
+    expect(controller.getState().transitionState).toBe('recovery-error')
+  })
+})
 

@@ -1388,8 +1388,8 @@ export class DocumentLifecycleController {
         return outcome
       }
 
-      const currentSessionId = this.state.sessionId
-      if (currentSessionId === null) {
+      const capturedSessionId = this.state.sessionId
+      if (capturedSessionId === null) {
         outcome = { kind: 'not-active' }
         return outcome
       }
@@ -1408,13 +1408,28 @@ export class DocumentLifecycleController {
         return outcome
       }
 
-      // Protection succeeded and is current: invoke Rust trash command.
+      // If quiet protection recovered via Save As, the document's session identity changed.
+      // Do NOT proceed with trashing the old entry: cancel the trash operation with zero mutation.
+      if (this.state.sessionId !== capturedSessionId) {
+        outcome = { kind: 'canceled' }
+        return outcome
+      }
+
+      // Protection succeeded and is current: invoke Rust trash command with expected session id.
       try {
         const trashResult = await platform.folders.trashEntry(
           entryId,
-          currentSessionId,
+          capturedSessionId,
         )
         if (trashResult.kind === 'trashed') {
+          if (
+            trashResult.followUp !== 'enter-untitled' &&
+            trashResult.followUp !== 'destroy-window'
+          ) {
+            this.enterRecoveryError()
+            outcome = { kind: 'recovery-error' }
+            return outcome
+          }
           trashedSuccessfully = true
           followUpAction = trashResult.followUp
           outcome = { kind: 'trashed' }
@@ -1454,16 +1469,22 @@ export class DocumentLifecycleController {
 
       if (trashedSuccessfully) {
         if (followUpAction === 'destroy-window') {
-          await this.destroyCurrentWindow()
-        } else {
-          // main window: enter clean Untitled state (reusing Untitled clear-active core).
-          port.replaceMarkdown('')
-          this.applyCommittedFileIdentity(null, null)
-          this.recoveryId = null
-          this.recoveryOriginId = null
+          const destroyResult = await this.destroyCurrentWindow()
+          if (destroyResult.kind === 'recovery-error') {
+            outcome = { kind: 'recovery-error' }
+          }
+        } else if (followUpAction === 'enter-untitled') {
+          const replaceResult = port.replaceMarkdown('')
+          if (!replaceResult.ok) {
+            this.enterRecoveryError()
+            outcome = { kind: 'recovery-error' }
+          } else {
+            this.applyCommittedFileIdentity(null, null)
+            this.recoveryId = null
+            this.recoveryOriginId = null
+          }
         }
       }
-
       return outcome
     } finally {
       if (this.recoveryError) {

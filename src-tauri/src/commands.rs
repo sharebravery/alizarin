@@ -372,9 +372,9 @@ pub fn trash_entry(
     window: WebviewWindow,
     state: State<'_, AppState>,
     entry_id: String,
-    protected_session_id: Option<Uuid>,
+    expected_session_id: Option<Uuid>,
 ) -> Result<TrashOutcome, FilesMutationError> {
-    trash_entry_core(&state, window.label(), &entry_id, protected_session_id)
+    trash_entry_core(&state, window.label(), &entry_id, expected_session_id)
 }
 
 /// Show in Finder / File Explorer: system reveal side effect only. Rust
