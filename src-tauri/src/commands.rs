@@ -31,6 +31,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, FilePath};
+use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
 use crate::error::{CommandError, CommandResult};
@@ -44,6 +45,11 @@ use crate::folder::{
 use crate::folder::{open_folder_core, OpenFolderError, OpenFolderResult};
 use crate::materialize::{
     materialize_untitled_flow, MaterializeUntitledError, MaterializeUntitledResult,
+};
+use crate::mutation::{
+    create_folder_core, create_markdown_file_core, move_entry_core, rename_entry_core,
+    reveal_entry_core, trash_entry_core, CreateOutcome, FilesMutationError, MutationOutcome,
+    RevealOutcome, TrashOutcome,
 };
 use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
 use crate::open::{
@@ -297,6 +303,99 @@ pub fn prepare_open_folder_entry(
     entry_id: String,
 ) -> Result<OpenDocumentResult, PrepareFolderEntryError> {
     prepare_folder_entry_core(&state, window.label(), &entry_id)
+}
+
+/// New Markdown File beneath the destination parent (relative entry id,
+/// `None` = FolderContext root). No-clobber; returns the Rust-issued
+/// relative entry id of the created file. B1 performs no automatic Open.
+#[tauri::command]
+pub fn create_markdown_file(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    parent_entry_id: Option<String>,
+    file_name: String,
+) -> Result<CreateOutcome, FilesMutationError> {
+    create_markdown_file_core(&state, window.label(), parent_entry_id.as_deref(), &file_name)
+}
+
+/// New Folder beneath the destination parent (relative entry id, `None` =
+/// FolderContext root). No-clobber; returns the Rust-issued relative entry id.
+#[tauri::command]
+pub fn create_folder(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    parent_entry_id: Option<String>,
+    folder_name: String,
+) -> Result<CreateOutcome, FilesMutationError> {
+    create_folder_core(&state, window.label(), parent_entry_id.as_deref(), &folder_name)
+}
+
+/// Rename a Files entry: same parent, new basename, through the shared
+/// rename/move core. The renderer passes only the Rust-issued relative
+/// entry id and the new name.
+#[tauri::command]
+pub fn rename_entry(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    source_entry_id: String,
+    new_basename: String,
+) -> Result<MutationOutcome, FilesMutationError> {
+    rename_entry_core(&state, window.label(), &source_entry_id, &new_basename)
+}
+
+/// Drag-to-move a Files entry to a destination parent/root, through the
+/// shared rename/move core. The renderer passes only Rust-issued relative
+/// entry ids; Move, never Copy; collisions never overwrite.
+#[tauri::command]
+pub fn move_entry(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    source_entry_id: String,
+    destination_parent_entry_id: Option<String>,
+) -> Result<MutationOutcome, FilesMutationError> {
+    move_entry_core(
+        &state,
+        window.label(),
+        &source_entry_id,
+        destination_parent_entry_id.as_deref(),
+    )
+}
+
+/// Move a Files entry to the system Trash / Recycle Bin.
+///
+/// For an active Markdown file, the renderer DocumentLifecycleController owns
+/// quiet protection for the exact latest revision while readonly; `expected_session_id`
+/// is passed strictly as a stale-session consistency guard to verify the caller's
+/// active FileSession identity has not changed before filesystem mutation.
+/// Rust-side system Trash only, never a permanent delete.
+#[tauri::command]
+pub fn trash_entry(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    entry_id: String,
+    expected_session_id: Option<Uuid>,
+) -> Result<TrashOutcome, FilesMutationError> {
+    trash_entry_core(&state, window.label(), &entry_id, expected_session_id)
+}
+
+/// Show in Finder / File Explorer: system reveal side effect only. Rust
+/// derives the real path from the caller's FolderContext + entry id through
+/// the official opener plugin; no Documents / epoch / ownership / dirty
+/// state changes.
+#[tauri::command]
+pub fn reveal_entry(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    entry_id: String,
+) -> Result<RevealOutcome, FilesMutationError> {
+    let resolved = reveal_entry_core(&state, window.label(), &entry_id)?;
+    app.opener()
+        .reveal_item_in_dir(&resolved)
+        .map_err(|err| FilesMutationError::RevealFailed {
+            message: format!("cannot reveal {} in its folder: {err}", resolved.display()),
+        })?;
+    Ok(RevealOutcome::Revealed)
 }
 
 /// New: clear the caller's active identity (session + path owner), making the

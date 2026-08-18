@@ -34,3 +34,10 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 tauri-plugin-wdio = { version = "1", optional = true }
 tauri-plugin-wdio-webdriver = { version = "1", optional = true }
+# R8B1 system Trash / Recycle Bin for Files management
+# (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §5; mutation.rs). Rust-side only -
+# never shelled out, never a permanent-delete fallback.
+trash = "5"
+# R8B1 Finder / Explorer reveal (R8_ARCHITECTURE.md §12, §14 approved plugin).
+# Called from Rust; the renderer never receives a writable path.
+tauri-plugin-opener = "2"

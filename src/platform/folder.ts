@@ -120,3 +120,106 @@ export function prepareOpenFolderEntry(
     entryId,
   })
 }
+
+/** Follow-up after trashing an active file (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §5). */
+export type TrashFollowUp = 'enter-untitled' | 'destroy-window'
+
+/** Typed outcome of `trashEntry()`. */
+export type TrashOutcome =
+  | { kind: 'trashed'; followUp: TrashFollowUp | null }
+  | { kind: 'already-open'; window: string; displayPath: string }
+  | { kind: 'busy'; displayPath: string }
+
+/** Typed outcome of `createMarkdownFile()` / `createFolder()`. */
+export type CreateOutcome = { kind: 'created'; entryId: string }
+
+/** Typed outcome of `renameEntry()` / `moveEntry()`. */
+export type MutationOutcome =
+  | { kind: 'unchanged'; entryId: string }
+  | { kind: 'moved'; entryId: string; sessionId: string | null }
+  | { kind: 'already-open'; window: string; displayPath: string }
+  | { kind: 'busy'; displayPath: string }
+
+/** Typed outcome of `revealEntry()`. */
+export type RevealOutcome = { kind: 'revealed' }
+
+/** Stable semantic errors of the R8B1 Files mutation core. */
+export type FilesMutationError =
+  | { kind: 'no-folder-context' }
+  | { kind: 'entry-unavailable'; message: string }
+  | { kind: 'invalid-name'; message: string }
+  | { kind: 'collision'; entryId: string }
+  | { kind: 'invalid-move'; message: string }
+  | { kind: 'active-descendant'; message: string }
+  | { kind: 'cross-device'; message: string }
+  | { kind: 'mutation-failed'; message: string }
+  | { kind: 'exists'; entryId: string }
+  | { kind: 'protection-required'; message: string }
+  | { kind: 'reveal-failed'; message: string }
+  | { kind: 'recovery-error'; message: string }
+
+/**
+ * Move a folder entry to the system Trash / Recycle Bin (R8B1).
+ *
+ * For an active file, `expectedSessionId` is passed as a stale-session consistency guard.
+ */
+export function trashEntry(
+  entryId: string,
+  expectedSessionId?: string | null,
+): Promise<TrashOutcome> {
+  return invoke<TrashOutcome>('trash_entry', {
+    entryId,
+    expectedSessionId: expectedSessionId ?? null,
+  })
+}
+
+/** Create a new empty Markdown file under a destination parent (R8B1). */
+export function createMarkdownFile(
+  parentEntryId: string | null | undefined,
+  fileName: string,
+): Promise<CreateOutcome> {
+  return invoke<CreateOutcome>('create_markdown_file', {
+    parentEntryId: parentEntryId ?? null,
+    fileName,
+  })
+}
+
+/** Create a new directory under a destination parent (R8B1). */
+export function createFolder(
+  parentEntryId: string | null | undefined,
+  folderName: string,
+): Promise<CreateOutcome> {
+  return invoke<CreateOutcome>('create_folder', {
+    parentEntryId: parentEntryId ?? null,
+    folderName,
+  })
+}
+
+/** Rename a folder entry (same parent, new basename) (R8B1). */
+export function renameEntry(
+  sourceEntryId: string,
+  newBasename: string,
+): Promise<MutationOutcome> {
+  return invoke<MutationOutcome>('rename_entry', {
+    sourceEntryId,
+    newBasename,
+  })
+}
+
+/** Move a folder entry to a destination parent (R8B1). */
+export function moveEntry(
+  sourceEntryId: string,
+  destinationParentEntryId?: string | null,
+): Promise<MutationOutcome> {
+  return invoke<MutationOutcome>('move_entry', {
+    sourceEntryId,
+    destinationParentEntryId: destinationParentEntryId ?? null,
+  })
+}
+
+/** Reveal an entry in the system file manager (Finder / Explorer) (R8B1). */
+export function revealEntry(entryId: string): Promise<RevealOutcome> {
+  return invoke<RevealOutcome>('reveal_entry', {
+    entryId,
+  })
+}

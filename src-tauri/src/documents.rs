@@ -158,6 +158,23 @@ impl Documents {
         }
         Some(session)
     }
+    /// Clear the window's active identity (session + path ownership) and advance its epoch.
+    /// Shared by New and active-file Trash cleanup (DOCUMENT_LIFECYCLE.md §10, R8_ARCHITECTURE_REVIEW_RESOLUTION.md §5).
+    pub fn clear_active_identity(&mut self, label: &WindowLabel) -> Result<(), DocumentsError> {
+        let window = self
+            .windows
+            .get_mut(label)
+            .ok_or_else(|| DocumentsError::WindowNotFound {
+                window: label.clone(),
+            })?;
+        if let Some(session) = window.active.take() {
+            if self.path_owners.get(&session.canonical_path) == Some(label) {
+                self.path_owners.remove(&session.canonical_path);
+            }
+        }
+        window.epoch += 1;
+        Ok(())
+    }
 
     /// Register one in-flight identity transition. The window must exist;
     /// op ids are unique. Epoch/kind/phase validation belongs to

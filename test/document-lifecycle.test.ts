@@ -48,6 +48,7 @@ vi.mock('@/platform', () => ({
       listFolderChildren: vi.fn(),
       snapshot: vi.fn(),
       prepareOpenFolderEntry: vi.fn(),
+      trashEntry: vi.fn(),
     },
     windows: {
       focusByLabel: vi.fn(),
@@ -76,6 +77,7 @@ const mockedReadRecovery = vi.mocked(platform.recovery.read)
 const mockedPrepareOpenFolderEntry = vi.mocked(
   platform.folders.prepareOpenFolderEntry,
 )
+const mockedTrashEntry = vi.mocked(platform.folders.trashEntry)
 const mockedFocusByLabel = vi.mocked(platform.windows.focusByLabel)
 
 const INITIAL_STATE: DocumentLifecycleState = {
@@ -5267,4 +5269,314 @@ describe('DocumentLifecycleController — R6.5D2 Quiet New / Open / Restore / Cl
   })
 })
 
+describe('DocumentLifecycleController — R8 Active-file Trash (exact latest revision protection)', () => {
+  beforeEach(() => {
+    mockedSaveDocument.mockReset()
+    mockedClearActive.mockReset()
+    mockedOpenDocument.mockReset()
+    mockedCommitOpen.mockReset()
+    mockedAbortOpen.mockReset()
+    mockedSaveAsDocument.mockReset()
+    mockedCommitSaveAs.mockReset()
+    mockedAbortSaveAs.mockReset()
+    mockedMaterializeUntitled.mockReset()
+    mockedCheckpoint.mockReset()
+    mockedCheckpoint.mockResolvedValue({ recoveryId: 'recovery-quiet-trash' })
+    mockedClear.mockReset()
+    mockedClear.mockResolvedValue(undefined)
+    mockedListCandidates.mockReset()
+    mockedReadRecovery.mockReset()
+    mockedPrepareOpenFolderEntry.mockReset()
+    mockedTrashEntry.mockReset()
+  })
+
+  function makeController(initialMarkdown = '') {
+    const controller = new DocumentLifecycleController()
+    const portHarness = makePort(initialMarkdown)
+    controller.bindDocumentPort(portHarness.port)
+    const guard = makeDirtyGuardHarness()
+    controller.bindDirtyGuardPresenter(guard.presenter)
+    const errors = makeLifecycleErrorHarness()
+    controller.bindLifecycleErrorPresenter(errors.presenter)
+    return { controller, guard, errors, presenter: errors.presenter, ...portHarness }
+  }
+
+  it('1. trashing clean active document runs quiet protection gate and calls trashEntry with sessionId guard', async () => {
+    const { controller } = makeController('initial')
+    // Give the document an active file session
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-1',
+      displayPath: 'doc.md',
+      markdown: '# Content\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-doc-1',
+      displayPath: 'doc.md',
+    })
+    await controller.openDocument()
+
+    mockedTrashEntry.mockResolvedValueOnce({
+      kind: 'trashed',
+      followUp: 'enter-untitled',
+    })
+
+    const outcome = await controller.trashActiveDocument('doc.md')
+    expect(outcome).toEqual({ kind: 'trashed' })
+    expect(mockedTrashEntry).toHaveBeenCalledWith('doc.md', 'session-doc-1')
+    // Window transitioned to Untitled
+    expect(controller.getState().sessionId).toBeNull()
+    expect(controller.getState().displayPath).toBeNull()
+    expect(controller.getState().dirty).toBe(false)
+  })
+
+  it('2. trashing dirty active document protects latest revision before trashing', async () => {
+    const { controller, setMarkdown, emitUserEdit } = makeController('initial')
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-2',
+      displayPath: 'dirty.md',
+      markdown: '# Content\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-dirty-2',
+      displayPath: 'dirty.md',
+    })
+    await controller.openDocument()
+
+    setMarkdown('# Content edited\n')
+    emitUserEdit()
+    expect(controller.getState().dirty).toBe(true)
+
+    mockedSaveDocument.mockResolvedValueOnce({ kind: 'saved' })
+    mockedTrashEntry.mockResolvedValueOnce({
+      kind: 'trashed',
+      followUp: 'enter-untitled',
+    })
+
+    const outcome = await controller.trashActiveDocument('dirty.md')
+    expect(outcome).toEqual({ kind: 'trashed' })
+    // Protection save ran for dirty revision
+    expect(mockedSaveDocument).toHaveBeenCalled()
+    // Then trashEntry was called with matching session id
+    expect(mockedTrashEntry).toHaveBeenCalledWith('dirty.md', 'session-dirty-2')
+    expect(controller.getState().sessionId).toBeNull()
+  })
+
+  it('3. protection failure / user cancel performs zero trash mutation', async () => {
+    const { controller, setMarkdown, emitUserEdit, errors } = makeController('initial')
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-3',
+      displayPath: 'conflict.md',
+      markdown: '# Content\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-conflict-3',
+      displayPath: 'conflict.md',
+    })
+    await controller.openDocument()
+
+    setMarkdown('# Conflict edits\n')
+    emitUserEdit()
+
+    // Both checkpoint and source save fail to protect, presenting recoverable error
+    mockedCheckpoint.mockRejectedValue({ kind: 'write-failed', message: 'journal fail' })
+    mockedSaveDocument.mockResolvedValue({ kind: 'conflict' })
+
+    const trashPromise = controller.trashActiveDocument('conflict.md')
+    await flush()
+
+    expect(errors.requests).toHaveLength(1)
+    expect(errors.requests[0].surface).toEqual({
+      kind: 'conflict',
+      displayPath: 'conflict.md',
+    })
+
+    errors.requests[0].resolve('keep-editing')
+    const outcome = await trashPromise
+    expect(outcome).toEqual({ kind: 'canceled' })
+    // Zero trash calls made!
+    expect(mockedTrashEntry).not.toHaveBeenCalled()
+    // Document identity and dirty state remained intact
+    expect(controller.getState().sessionId).toBe('session-conflict-3')
+    expect(controller.getState().dirty).toBe(true)
+  })
+
+  it('4. trashing secondary editor window destroys window', async () => {
+    const { controller } = makeController('initial')
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-4',
+      displayPath: 'secondary.md',
+      markdown: '# Secondary\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-sec-4',
+      displayPath: 'secondary.md',
+    })
+    await controller.openDocument()
+
+    mockedTrashEntry.mockResolvedValueOnce({
+      kind: 'trashed',
+      followUp: 'destroy-window',
+    })
+    mockedDestroyCurrent.mockResolvedValueOnce(undefined as never)
+
+    const outcome = await controller.trashActiveDocument('secondary.md')
+    expect(outcome).toEqual({ kind: 'trashed' })
+    expect(mockedDestroyCurrent).toHaveBeenCalled()
+  })
+
+  it('5. trashing when document is not active returns not-active', async () => {
+    const { controller } = makeController('initial')
+    expect(controller.getState().sessionId).toBeNull()
+
+    const outcome = await controller.trashActiveDocument('some.md')
+    expect(outcome).toEqual({ kind: 'not-active' })
+    expect(mockedTrashEntry).not.toHaveBeenCalled()
+  })
+  it('6. quiet protection recovering via Save As changes identity and cancels active Trash with zero trash calls', async () => {
+    const { controller, setMarkdown, emitUserEdit, errors } = makeController('initial')
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-orig',
+      displayPath: 'original.md',
+      markdown: '# Original\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-orig-1',
+      displayPath: 'original.md',
+    })
+    await controller.openDocument()
+
+    setMarkdown('# Edited content\n')
+    emitUserEdit()
+
+    // Checkpoint fails, source fails with conflict -> surfaces conflict dialog
+    mockedCheckpoint.mockRejectedValue({ kind: 'write-failed', message: 'journal fail' })
+    mockedSaveDocument.mockResolvedValue({ kind: 'conflict' })
+
+    // Save As succeeds during dialog handling and commits a new session
+    mockedSaveAsDocument.mockResolvedValueOnce({
+      kind: 'written',
+      opId: 'op-save-as',
+      displayPath: 'saved-as.md',
+    })
+    mockedCommitSaveAs.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-saved-as-2',
+      displayPath: 'saved-as.md',
+    })
+
+    const trashPromise = controller.trashActiveDocument('original.md')
+    await flush()
+
+    expect(errors.requests).toHaveLength(1)
+    expect(errors.requests[0].surface).toEqual({
+      kind: 'conflict',
+      displayPath: 'original.md',
+    })
+
+    // User chooses save-as in the error dialog
+    errors.requests[0].resolve('save-as')
+    const outcome = await trashPromise
+    expect(outcome).toEqual({ kind: 'canceled' })
+
+    // Zero trash calls made for original.md!
+    expect(mockedTrashEntry).not.toHaveBeenCalled()
+    // Document identity was updated by Save As and is preserved
+    expect(controller.getState().sessionId).toBe('session-saved-as-2')
+    expect(controller.getState().displayPath).toBe('saved-as.md')
+    expect(controller.getState().dirty).toBe(false)
+  })
+
+  it('7. main window editor replacement failure after trash enters recovery-error', async () => {
+    const { controller, port } = makeController('initial')
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-rep-fail',
+      displayPath: 'doc.md',
+      markdown: '# Content\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-rep-fail',
+      displayPath: 'doc.md',
+    })
+    await controller.openDocument()
+
+    mockedTrashEntry.mockResolvedValueOnce({
+      kind: 'trashed',
+      followUp: 'enter-untitled',
+    })
+
+    // Make replaceMarkdown fail
+    vi.spyOn(port, 'replaceMarkdown').mockReturnValueOnce({
+      ok: false,
+      error: { kind: 'destroyed' },
+    })
+
+    const outcome = await controller.trashActiveDocument('doc.md')
+    expect(outcome).toEqual({ kind: 'recovery-error' })
+    expect(controller.getState().transitionState).toBe('recovery-error')
+  })
+
+  it('8. secondary window destroy failure after trash enters recovery-error', async () => {
+    const { controller } = makeController('initial')
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-destroy-fail',
+      displayPath: 'secondary.md',
+      markdown: '# Secondary\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-destroy-fail',
+      displayPath: 'secondary.md',
+    })
+    await controller.openDocument()
+
+    mockedTrashEntry.mockResolvedValueOnce({
+      kind: 'trashed',
+      followUp: 'destroy-window',
+    })
+    mockedDestroyCurrent.mockRejectedValueOnce(new Error('window destroy failed'))
+
+    const outcome = await controller.trashActiveDocument('secondary.md')
+    expect(outcome).toEqual({ kind: 'recovery-error' })
+    expect(controller.getState().transitionState).toBe('recovery-error')
+  })
+
+  it('9. active file trash returning followUp:null fails closed and enters recovery-error', async () => {
+    const { controller } = makeController('initial')
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-null-followup',
+      displayPath: 'doc.md',
+      markdown: '# Content\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-null-followup',
+      displayPath: 'doc.md',
+    })
+    await controller.openDocument()
+
+    // Rust returns trashed with followUp null (invalid for active file)
+    mockedTrashEntry.mockResolvedValueOnce({
+      kind: 'trashed',
+      followUp: null,
+    })
+
+    const outcome = await controller.trashActiveDocument('doc.md')
+    expect(outcome).toEqual({ kind: 'recovery-error' })
+    expect(controller.getState().transitionState).toBe('recovery-error')
+  })
+})
 

@@ -503,7 +503,7 @@ fn current_root(state: &AppState, caller: &str) -> Result<PathBuf, FolderRootErr
 /// caller's `FolderContext` stays as opened. This is the same conservative
 /// policy as `resolve_entry` (R6_FOLDER_SIDEBAR.md §4-5), extended to the
 /// FolderContext root that the entry-id component walk cannot see.
-fn validate_stored_root(stored_root: &Path) -> Result<(), String> {
+pub(crate) fn validate_stored_root(stored_root: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(stored_root)
         .map_err(|err| format!("cannot stat folder root {}: {err}", stored_root.display()))?;
     let file_type = meta.file_type();
@@ -600,7 +600,7 @@ fn resolve_directory(root: &Path, entry_id: &str) -> Result<PathBuf, ListFolderC
 /// the resolved path is then verified with `symlink_metadata` (which does
 /// not follow the final component), so a symlink anywhere in the chain -
 /// including one that points back inside the root - is rejected.
-fn resolve_entry(root: &Path, entry_id: &str) -> Result<(PathBuf, fs::Metadata), String> {
+pub(crate) fn resolve_entry(root: &Path, entry_id: &str) -> Result<(PathBuf, fs::Metadata), String> {
     let resolved = resolve_relative(root, entry_id)?;
 
     let relative_components: Vec<Component<'_>> = resolved
@@ -629,7 +629,7 @@ fn resolve_entry(root: &Path, entry_id: &str) -> Result<(PathBuf, fs::Metadata),
 
 /// Validate an entry id string and join it under `root` without touching the
 /// filesystem.
-fn resolve_relative(root: &Path, entry_id: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_relative(root: &Path, entry_id: &str) -> Result<PathBuf, String> {
     if entry_id.is_empty() {
         return Err("entry id is empty".to_owned());
     }
@@ -708,7 +708,7 @@ fn list_children_under(root: &Path, directory: &Path) -> Result<Vec<FolderChild>
 /// Whether `path` names a `.md` / `.markdown` file. Extension matching is
 /// case-insensitive display/listing policy only - never filesystem identity
 /// (R6_FOLDER_SIDEBAR.md §5 forbids case-folding as identity).
-fn is_markdown_file(path: &Path) -> bool {
+pub(crate) fn is_markdown_file(path: &Path) -> bool {
     matches!(
         path.extension()
             .and_then(|ext| ext.to_str())
@@ -721,12 +721,12 @@ fn is_markdown_file(path: &Path) -> bool {
 /// Component-wise containment: `candidate` is inside `root` (the root itself
 /// is not a file entry). `Path::starts_with` compares component-wise, so a
 /// sibling like `/root2` is never treated as inside `/root`.
-fn contains(root: &Path, candidate: &Path) -> bool {
+pub(crate) fn contains(root: &Path, candidate: &Path) -> bool {
     candidate.starts_with(root)
 }
 
 /// Navigation id of a listed child: its path relative to the canonical root.
-fn relative_id(root: &Path, path: &Path) -> String {
+pub(crate) fn relative_id(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .expect("listed children are always under the canonical root")
         .to_string_lossy()
