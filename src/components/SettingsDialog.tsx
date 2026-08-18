@@ -8,6 +8,7 @@ import {
   DialogContent,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { useUiStore, getSidebarSeedSnapshot } from '@/stores/ui-store'
 import { cn } from '@/lib/utils'
 
 export interface SettingsDialogProps {
@@ -297,9 +298,19 @@ export function SettingsDialog({
                 aria-label={lifecycleCopy.settings.rememberSidebar.title}
                 data-testid="settings-remember-sidebar-switch"
                 onClick={() => {
-                  onUpdatePreferences({
-                    rememberSidebarState: !currentRememberSidebar,
-                  })
+                  const nextRemember = !currentRememberSidebar
+                  if (nextRemember) {
+                    const current = useUiStore.getState()
+                    const seedSnapshot = getSidebarSeedSnapshot(current)
+                    onUpdatePreferences({
+                      rememberSidebarState: true,
+                      sidebarSeed: seedSnapshot,
+                    })
+                  } else {
+                    onUpdatePreferences({
+                      rememberSidebarState: false,
+                    })
+                  }
                 }}
                 className={cn(
                   'relative inline-flex h-[18px] w-[30px] shrink-0 cursor-pointer rounded-full p-[2px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-signal',

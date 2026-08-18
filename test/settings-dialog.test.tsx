@@ -169,6 +169,18 @@ describe('SettingsDialog (R8A3)', () => {
     })
     const sidebarSwitchOff = document.querySelector<HTMLButtonElement>('[data-testid="settings-remember-sidebar-switch"]')
     expect(sidebarSwitchOff?.getAttribute('aria-checked')).toBe('false')
+
+    act(() => {
+      sidebarSwitchOff?.click()
+    })
+    expect(onUpdatePreferences).toHaveBeenCalledWith({
+      rememberSidebarState: true,
+      sidebarSeed: {
+        open: false,
+        preferredWidth: 232,
+        view: 'files',
+      },
+    })
   })
 
   it('displays workspace folder and handles native Change… action', () => {

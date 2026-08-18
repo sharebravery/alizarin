@@ -12,6 +12,7 @@ import {
   SidebarGroup,
   SidebarGroupContent,
   SidebarHeader,
+  SidebarResizeHandle,
 } from '@/components/ui/sidebar'
 import { cn } from '@/lib/utils'
 
@@ -95,21 +96,37 @@ function FloralWatermark() {
   )
 }
 
+export interface SidebarProps extends FilesSidebarProps {
+  outlinePort?: OutlinePort | null
+  onOpenSettings?: () => void
+  onViewChange?: (view: SidebarView) => void
+  onResizeEnd?: (width: number) => void
+}
+
 export function Sidebar({
   sessionId,
   onOpenFolderEntry,
   onRecoveryError,
   outlinePort,
   onOpenSettings,
-}: FilesSidebarProps & { outlinePort?: OutlinePort | null; onOpenSettings?: () => void }) {
+  onViewChange,
+  onResizeEnd,
+}: SidebarProps) {
   const sidebarView = useUiStore((s) => s.sidebarView)
   const setSidebarView = useUiStore((s) => s.setSidebarView)
+
+  const handleTabChange = (value: string) => {
+    const nextView = value as SidebarView
+    setSidebarView(nextView)
+    onViewChange?.(nextView)
+  }
 
   return (
     <SidebarPrimitive
       aria-label="Sidebar"
       data-testid="sidebar"
     >
+      <SidebarResizeHandle onResizeEnd={onResizeEnd} />
       <SidebarHeader className="gap-0 p-0">
         {/* Native/titlebar chrome spacer: keeps brand/tabs clear of the macOS
             traffic lights and stays draggable when the Sidebar is open. Only
@@ -122,7 +139,7 @@ export function Sidebar({
 
         <Tabs
           value={sidebarView}
-          onValueChange={(value) => setSidebarView(value as SidebarView)}
+          onValueChange={handleTabChange}
           className="relative z-[1] mb-[15px] px-2"
         >
           <TabsList aria-label="Sidebar views">

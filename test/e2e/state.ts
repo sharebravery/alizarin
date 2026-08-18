@@ -30,6 +30,9 @@ async function pressCmdN(): Promise<void> {
 
 /** Reset main to a clean Untitled document with the sidebar collapsed. */
 export async function normalizeMainWindow(): Promise<void> {
+  const docNameEl = await $('[data-testid="titlebar-doc-name"]')
+  await docNameEl.waitForExist({ timeout: 15000 })
+
   // Close any Dirty Guard left open by a previous spec (Cancel is safe).
   const guardCancel = await $('[data-testid="dirty-guard-cancel"]')
   if (await guardCancel.isExisting()) {
@@ -45,8 +48,10 @@ export async function normalizeMainWindow(): Promise<void> {
       await discard.click()
       return false
     }
+    const docNameEl = await $('[data-testid="titlebar-doc-name"]')
+    if (!(await docNameEl.isExisting())) return false
     return (
-      (await $('[data-testid="titlebar-doc-name"]').getText()) === 'Untitled' &&
+      (await docNameEl.getText()) === 'Untitled' &&
       !(await $('[data-testid="titlebar-dirty-dot"]').isExisting())
     )
   }, {

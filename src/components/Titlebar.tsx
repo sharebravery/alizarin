@@ -82,6 +82,7 @@ export type TitlebarProps = {
   wordCount?: number | null
   /** Reopen the existing recoverable conflict/error dialog, when active. */
   onOpenError: () => void
+  onToggleSidebar?: () => void
 }
 
 export function Titlebar({
@@ -100,6 +101,7 @@ export function Titlebar({
   showWordCount = false,
   wordCount = null,
   onOpenError,
+  onToggleSidebar,
 }: TitlebarProps) {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
   const toggleSidebar = useUiStore((s) => s.toggleSidebar)
@@ -155,7 +157,7 @@ export function Titlebar({
                 aria-pressed={sidebarOpen}
                 data-testid="sidebar-toggle"
                 className={sidebarOpen ? 'bg-accent text-accent-strong' : ''}
-                onClick={toggleSidebar}
+                onClick={onToggleSidebar ?? toggleSidebar}
               >
                 <PanelLeft aria-hidden="true" className="size-3.5" />
               </Button>
