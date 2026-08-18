@@ -142,13 +142,21 @@ pub async fn report_bootstrap_failure(
     let label = window.label();
     let error_msg = reason.unwrap_or_else(|| "renderer bootstrap failed".to_string());
     if label == "main" {
-        // Report failure to coordinator. If in active Bootstrapping state for this ticket,
-        // fail_bootstrap unblocks the active bootstrap driver/core which will destroy the window.
-        // If not in active Bootstrapping (e.g. stale ticket or already Ready), do NOT destroy healthy main.
-        let _ = state.main_coordinator().fail_bootstrap(
-            bootstrap_ticket,
-            CommandError::window_create(error_msg),
-        );
+        if let Some(ticket) = bootstrap_ticket {
+            // Report failure to coordinator for this specific generation.
+            // If in active Bootstrapping state for this ticket, fail_bootstrap transitions
+            // to Destroying and notifies the active bootstrap driver/core to destroy the window.
+            let _ = state.main_coordinator().fail_bootstrap(
+                ticket,
+                CommandError::window_create(error_msg),
+            );
+        } else {
+            // Ticketless failure (identity resolution failed before receiving a ticket):
+            // Fail closed against the invoking concrete WebviewWindow instance itself without
+            // touching coordinator state or inferring current generation.
+            // Authoritative WindowEvent::Destroyed will perform Documents cleanup and state transition.
+            window.destroy().map_err(to_command_error)?;
+        }
     } else {
         // Secondary window has no coordinator waiter; destroy directly.
         window.destroy().map_err(to_command_error)?;
