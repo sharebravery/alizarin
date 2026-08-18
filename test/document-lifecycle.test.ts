@@ -5552,5 +5552,31 @@ describe('DocumentLifecycleController — R8 Active-file Trash (exact latest rev
     expect(outcome).toEqual({ kind: 'recovery-error' })
     expect(controller.getState().transitionState).toBe('recovery-error')
   })
+
+  it('9. active file trash returning followUp:null fails closed and enters recovery-error', async () => {
+    const { controller } = makeController('initial')
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'prepared',
+      opId: 'op-null-followup',
+      displayPath: 'doc.md',
+      markdown: '# Content\n',
+    })
+    mockedCommitOpen.mockResolvedValueOnce({
+      kind: 'committed',
+      sessionId: 'session-null-followup',
+      displayPath: 'doc.md',
+    })
+    await controller.openDocument()
+
+    // Rust returns trashed with followUp null (invalid for active file)
+    mockedTrashEntry.mockResolvedValueOnce({
+      kind: 'trashed',
+      followUp: null,
+    })
+
+    const outcome = await controller.trashActiveDocument('doc.md')
+    expect(outcome).toEqual({ kind: 'recovery-error' })
+    expect(controller.getState().transitionState).toBe('recovery-error')
+  })
 })
 

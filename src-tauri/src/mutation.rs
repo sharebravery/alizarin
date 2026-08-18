@@ -60,11 +60,11 @@
 // (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.5, §5).
 //
 // Trash uses the Rust `trash` crate (system Trash / Recycle Bin only - no
-// shell-out, no permanent-delete fallback). An active file may be trashed
-// only by its owning window, and only after the renderer-side quiet-protection
-// gate has passed for the exact latest revision: the invoking controller
-// passes the Rust-issued session id it protected, and this core requires it
-// to match the owner's active session (`protection-required` otherwise, with
+// shell-out, no permanent-delete fallback). The renderer DocumentLifecycleController
+// owns quiet protection for the exact latest revision while the editor is held
+// readonly; `expected_session_id` is passed strictly as a stale-session
+// consistency guard to ensure the resolved entry is still the caller's active
+// FileSession before filesystem mutation (`protection-required` otherwise, with
 // no filesystem mutation).
 //
 // No second lifecycle, owner registry, filesystem coordinator or renderer
@@ -209,8 +209,8 @@ pub enum FilesMutationError {
     /// New Markdown File / New Folder found the target name already taken.
     /// Nothing was overwritten.
     Exists { entry_id: String },
-    /// Trashing an active owned file requires the quiet-protection gate to
-    /// have passed for the exact latest revision. No filesystem mutation.
+    /// Trashing an active owned file requires matching the caller's active
+    /// FileSession identity (`expected_session_id`). No filesystem mutation.
     ProtectionRequired { message: String },
     /// The system reveal side effect failed. No identity state changed.
     RevealFailed { message: String },
@@ -1079,10 +1079,10 @@ fn trash_prevalidation(
 /// Move to Trash / Recycle Bin (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §5).
 ///
 /// System Trash only - the Rust `trash` crate, never a shell-out and never a
-/// permanent-delete fallback. An active Markdown file may be trashed only by
-/// its owning window, and only with `protected_session_id` equal to the
-/// owner's active session id: that is the invoking controller's proof the
-/// existing quiet-protection gate passed for the exact latest revision. A
+/// permanent-delete fallback. The renderer DocumentLifecycleController owns
+/// exact-latest quiet protection while readonly; `expected_session_id` is
+/// passed strictly as a stale-session consistency guard to verify the resolved
+/// entry is still the caller's active FileSession before filesystem mutation. A
 /// folder whose subtree contains any active `FileSession` is rejected before
 /// any filesystem mutation. Trash failure leaves identity unchanged. Trash
 /// success followed by an identity-cleanup failure returns `recovery-error`

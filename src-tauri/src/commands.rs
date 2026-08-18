@@ -361,12 +361,13 @@ pub fn move_entry(
     )
 }
 
-/// Move a Files entry to the system Trash / Recycle Bin. For the caller's
-/// own active Markdown file, `protected_session_id` must be the Rust-issued
-/// id of the active session the quiet-protection gate just passed for
-/// (exact latest revision) - otherwise the mutation is rejected with
-/// `protection-required`. Rust-side system Trash only, never a permanent
-/// delete.
+/// Move a Files entry to the system Trash / Recycle Bin.
+///
+/// For an active Markdown file, the renderer DocumentLifecycleController owns
+/// quiet protection for the exact latest revision while readonly; `expected_session_id`
+/// is passed strictly as a stale-session consistency guard to verify the caller's
+/// active FileSession identity has not changed before filesystem mutation.
+/// Rust-side system Trash only, never a permanent delete.
 #[tauri::command]
 pub fn trash_entry(
     window: WebviewWindow,
