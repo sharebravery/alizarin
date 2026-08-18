@@ -31,6 +31,8 @@ Do not reintroduce superseded generic `New Window`, generic `Open Folder`, old O
 - `src/platform/` remains the only renderer → Rust privileged boundary.
 - shadcn/ui is on-demand primitives only; Alizarin tokens + Tailwind remain visual authority.
 - High-risk slices get adversarial review before merge.
+- High-risk slices involving async/concurrency/lifecycle, identity or generation reuse, cancellation/retry, or native callbacks require a frozen transition/ownership contract before coding. ChatGPT owns that contract; execution agents do not invent missing transition semantics.
+- The transition/ownership contract stays implementation-agnostic and must define the relevant states/events, unique transition owner, identity/generation/token scope, stale-event behavior, partial-failure/cancellation behavior, and completed-success invariant.
 - During R8A–R8E, run only affected unit/Rust/Vitest tests, typecheck/cargo check and focused build/integration tests.
 - Do not repeatedly run full WDIO, packaged-app, macOS or Windows acceptance during ordinary slice development.
 - A narrow real-platform reproduction is allowed only when unknown platform behavior blocks implementation.
