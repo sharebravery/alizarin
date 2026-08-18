@@ -11,7 +11,15 @@ import { RecoveryNoticeBanner } from '@/components/RecoveryNoticeBanner'
 import { RecoveryCandidatesDialog } from '@/components/RecoveryCandidatesDialog'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { platform, type RecoveryCandidate } from '@/platform'
+import { SettingsDialog } from '@/components/SettingsDialog'
+import { countWords } from '@/editor'
+import {
+  platform,
+  type PreferencesUpdate,
+  type PreferencesV1,
+  type RecoveryCandidate,
+  type WorkspaceRuntimeSnapshot,
+} from '@/platform'
 import type {
   DocumentLifecycleState,
   FolderEntryOpenOutcome,
@@ -80,11 +88,13 @@ function App() {
   }
   const [windowLabel, setWindowLabel] = useState<string | null>(null)
   const [editorReady, setEditorReady] = useState(false)
+  const [preferencesReady, setPreferencesReady] = useState(false)
   const [newDocumentListenerReady, setNewDocumentListenerReady] = useState(false)
   const isMain = windowLabel === 'main'
   const isReady =
     windowLabel !== null &&
     editorReady &&
+    preferencesReady &&
     (!isMain || newDocumentListenerReady)
   const isReadyRef = useRef(isReady)
   isReadyRef.current = isReady
@@ -184,8 +194,144 @@ function App() {
   const [lifecycleState, setLifecycleState] = useState<DocumentLifecycleState | null>(null)
   const [recoveryCandidates, setRecoveryCandidates] = useState<RecoveryCandidate[]>([])
   const [recoveryDialogOpen, setRecoveryDialogOpen] = useState(false)
+  const [preferences, setPreferences] = useState<PreferencesV1 | null>(null)
+  const [workspaceRuntime, setWorkspaceRuntime] = useState<WorkspaceRuntimeSnapshot | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [workspaceChangedThisSession, setWorkspaceChangedThisSession] = useState(false)
+  const [wordCount, setWordCount] = useState<number | null>(null)
+
+  // Single authoritative preferences bootstrap and live event projection
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    let initialized = false
+    let bufferedEvent: PreferencesV1 | null = null
+
+    const applyDomTheme = (p: PreferencesV1) => {
+      document.documentElement.dataset.theme = p.theme
+      document.documentElement.style.setProperty(
+        '--editor-size',
+        `${p.editorTextSize}px`,
+      )
+    }
+
+    const setup = async () => {
+      if (
+        typeof platform.preferences?.onPreferencesChanged !== 'function' ||
+        typeof platform.preferences?.getPreferences !== 'function'
+      ) {
+        void platform.windows?.reportBootstrapFailure?.('preferences seam unavailable')
+        return
+      }
+
+      try {
+        // 1. Install preferences-changed listener first to capture in-flight updates
+        unlisten = await platform.preferences.onPreferencesChanged((event) => {
+          if (cancelled) return
+          if (!initialized) {
+            bufferedEvent = event
+          } else {
+            applyDomTheme(event)
+            setPreferences(event)
+          }
+        })
+
+        if (cancelled) {
+          unlisten?.()
+          return
+        }
+
+        // 2. Fetch initial preferences snapshot
+        const snapshot = await platform.preferences.getPreferences()
+        if (cancelled) return
+
+        // 3. Reconcile buffered event (if any arrived during snapshot request)
+        const authoritative = bufferedEvent ?? snapshot
+        initialized = true
+        applyDomTheme(authoritative)
+        setPreferences(authoritative)
+        setPreferencesReady(true)
+
+        // 4. Also fetch workspace runtime for settings dialog
+        if (typeof platform.preferences?.getWorkspaceRuntime === 'function') {
+          void platform.preferences
+            .getWorkspaceRuntime()
+            .then((runtime) => {
+              if (!cancelled) {
+                setWorkspaceRuntime(runtime)
+              }
+            })
+            .catch(() => {})
+        }
+      } catch (err: unknown) {
+        if (cancelled) return
+        const msg = err instanceof Error ? err.message : String(err)
+        void platform.windows?.reportBootstrapFailure?.(
+          `preferences initialization failed: ${msg}`,
+        )
+      }
+    }
+
+    void setup()
+
+    return () => {
+      cancelled = true
+      setPreferencesReady(false)
+      unlisten?.()
+    }
+  }, [])
+
+  const updateWordCount = useCallback(() => {
+    const host = editorHostRef.current
+    if (!host || host.isDestroyed()) {
+      return
+    }
+    const res = host.getMarkdown()
+    if (res && res.ok) {
+      setWordCount(countWords(res.markdown))
+    }
+  }, [])
+
+  useEffect(() => {
+    if (preferences?.showWordCount && editorReady) {
+      updateWordCount()
+    }
+  }, [
+    preferences?.showWordCount,
+    editorReady,
+    lifecycleState?.sessionId,
+    lifecycleState?.displayPath,
+    lifecycleState?.editRevision,
+    updateWordCount,
+  ])
+
+  const handleUpdatePreferences = useCallback((update: PreferencesUpdate) => {
+    if (typeof platform.preferences?.updatePreferences === 'function') {
+      void platform.preferences.updatePreferences(update).catch((err: unknown) => {
+        console.error('Failed to update preferences', err)
+      })
+    }
+  }, [])
+
+  const handleChooseWorkspaceFolder = useCallback(async () => {
+    if (typeof platform.preferences?.chooseWorkspaceFolder === 'function') {
+      try {
+        const result = await platform.preferences.chooseWorkspaceFolder()
+        if (result.kind === 'selected') {
+          setWorkspaceChangedThisSession(true)
+        }
+      } catch {
+        // Picker errors handled gracefully
+      }
+    }
+  }, [])
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true)
+  }, [])
+
   const blockingDialogOpen =
-    lifecycleError !== null || recoveryDialogOpen
+    lifecycleError !== null || recoveryDialogOpen || settingsOpen
   // Read live at keydown time so the single registered listener always sees
   // the current blocking-dialog state without re-subscribing on every toggle.
   const blockingDialogOpenRef = useRef(blockingDialogOpen)
@@ -501,6 +647,9 @@ function App() {
         } else if (key === '/' || event.code === 'Slash') {
           event.preventDefault()
           handleToggleSourceMode()
+        } else if (key === ',' || event.code === 'Comma') {
+          event.preventDefault()
+          handleOpenSettings()
         }
       }
     }
@@ -514,6 +663,7 @@ function App() {
     handleSave,
     handleSaveAs,
     handleToggleSourceMode,
+    handleOpenSettings,
   ])
 
   const bindDocumentPort = useCallback((port: DocumentPort) => {
@@ -544,6 +694,7 @@ function App() {
           onOpenFolderEntry={handleOpenFolderEntry}
           onRecoveryError={handleReportRecoveryError}
           outlinePort={outlinePort}
+          onOpenSettings={handleOpenSettings}
         />
         <div className="flex min-w-0 flex-1 flex-col">
           <Titlebar
@@ -558,6 +709,9 @@ function App() {
             onRecoverChanges={handleOpenRecoveryDialog}
             onToggleSourceMode={handleToggleSourceMode}
             onGoToWorkspace={handleGoToWorkspace}
+            onOpenSettings={handleOpenSettings}
+            showWordCount={preferences?.showWordCount ?? false}
+            wordCount={wordCount}
             onOpenError={handleOpenError}
           />
           {/* min-h-0 keeps the editor pane height-constrained inside the
@@ -609,6 +763,15 @@ function App() {
           candidates={recoveryCandidates}
           onOpenCandidate={handleRestoreRecovery}
           onClose={() => setRecoveryDialogOpen(false)}
+        />
+        <SettingsDialog
+          open={settingsOpen}
+          preferences={preferences}
+          effectiveWorkspaceRoot={workspaceRuntime?.effectiveRoot ?? null}
+          workspaceChangedThisSession={workspaceChangedThisSession}
+          onClose={() => setSettingsOpen(false)}
+          onUpdatePreferences={handleUpdatePreferences}
+          onChooseWorkspaceFolder={handleChooseWorkspaceFolder}
         />
       </SidebarProvider>
     </TooltipProvider>

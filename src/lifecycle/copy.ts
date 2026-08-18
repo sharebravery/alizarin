@@ -22,6 +22,42 @@ export const lifecycleCopy = {
     sourceMode: 'Source Mode',
     visualMode: 'Visual Mode',
     goToWorkspace: 'Go to Workspace',
+    settings: 'Settings…',
+  },
+
+  /** Compact Settings dialog copy (R8A3). */
+  settings: {
+    title: 'Settings',
+    close: 'Close',
+    appearance: 'Appearance',
+    themes: {
+      pure: 'Pure',
+      paper: 'Paper',
+      dark: 'Dark',
+      pompon: 'Pompon',
+    },
+    editorTextSize: {
+      title: 'Editor text size',
+      subtitle: 'Application-wide · WYSIWYG + Source · 13–24 px.',
+      decrease: 'Decrease font size',
+      increase: 'Increase font size',
+    },
+    wordCount: {
+      title: 'Show word count',
+      subtitle: 'Application-wide · off by default.',
+    },
+    rememberSidebar: {
+      title: 'Remember sidebar state',
+      subtitle: 'Seeds future windows and next launch; does not force-change open windows.',
+    },
+    workspace: {
+      title: 'Workspace',
+      folderTitle: 'Workspace Folder',
+      changeButton: 'Change…',
+      restartNote: 'Takes effect after restarting Alizarin.',
+      restartNoteChanged: 'Saved. Takes effect after restarting Alizarin.',
+    },
+    sidebarFooter: 'Settings',
   },
 
   sourceModeNotice: {

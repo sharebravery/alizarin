@@ -1,11 +1,14 @@
+import { Settings } from 'lucide-react'
 import { useUiStore, type SidebarView } from '@/stores/ui-store'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { FilesSidebar, type FilesSidebarProps } from '@/components/FilesSidebar'
 import { OutlineSidebar } from '@/components/OutlineSidebar'
+import { lifecycleCopy } from '@/lifecycle/copy'
 import type { OutlinePort } from '@/editor'
 import {
   Sidebar as SidebarPrimitive,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarHeader,
@@ -97,7 +100,8 @@ export function Sidebar({
   onOpenFolderEntry,
   onRecoveryError,
   outlinePort,
-}: FilesSidebarProps & { outlinePort?: OutlinePort | null }) {
+  onOpenSettings,
+}: FilesSidebarProps & { outlinePort?: OutlinePort | null; onOpenSettings?: () => void }) {
   const sidebarView = useUiStore((s) => s.sidebarView)
   const setSidebarView = useUiStore((s) => s.setSidebarView)
 
@@ -164,6 +168,23 @@ export function Sidebar({
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
+
+      <SidebarFooter className="relative z-[1] p-0">
+        <div className="border-t border-sidebar-border px-2 py-1.5">
+          <button
+            type="button"
+            className="flex h-8 w-full items-center gap-2 rounded-[7px] px-2 text-left text-[10.5px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+            data-testid="sidebar-settings-button"
+            onClick={onOpenSettings}
+          >
+            <Settings className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{lifecycleCopy.settings.sidebarFooter}</span>
+            <span className="ml-auto text-[8.5px] text-faint">
+              {document.documentElement.dataset.platform === 'darwin' ? '⌘,' : 'Ctrl+,'}
+            </span>
+          </button>
+        </div>
+      </SidebarFooter>
 
       <FloralWatermark />
     </SidebarPrimitive>

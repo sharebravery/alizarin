@@ -48,3 +48,4 @@ export type {
   ModeHandoffOutcome,
   PerformModeHandoffOptions,
 } from './mode-handoff'
+export { countWords } from './word-count'
