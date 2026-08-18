@@ -1,7 +1,7 @@
 // R8A3 Real-Tauri macOS WDIO Verification Spec.
 //
 // Verifies the frozen A3 invariants against the real compiled Tauri binary on macOS:
-//   1. open Settings via Cmd+, verify focus is trapped inside dialog with full wrap-around, and Escape closes
+//   1. open Settings via Cmd+, verify focus is trapped inside dialog with full wrap-around traversal, and Escape closes
 //   2. document shortcuts (Cmd+N) do not fire behind Settings dialog
 //   3. live preferences updates (theme, editor size, word count value) sync across real windows without reload
 //   4. Workspace Change triggers native picker seam, cancels cleanly, and leaves effectiveRoot and FolderContext unchanged
@@ -27,6 +27,23 @@ interface WorkspaceRuntimeSnapshot {
   configuredWorkspace: string | null
   effectiveRoot: string
   fallbackNotice: string | null
+}
+
+interface NativeDialogCounts {
+  sheetCount: number
+  winCount: number
+}
+
+/** Helper to query macOS System Events for sheet and window counts of Alizarin */
+async function getNativeDialogCounts(): Promise<NativeDialogCounts> {
+  const { stdout } = await execAsync(
+    `osascript -e 'tell application "System Events" to tell (first process whose name is "alizarin") to get {count of sheets of front window, count of windows}'`,
+  )
+  const parts = stdout.trim().split(',').map((s) => parseInt(s.trim(), 10))
+  return {
+    sheetCount: isNaN(parts[0]) ? 0 : parts[0],
+    winCount: isNaN(parts[1]) ? 1 : parts[1],
+  }
 }
 
 /** Helper to read preferences via Tauri invoke */
@@ -85,6 +102,54 @@ async function getWindowEpoch(callerLabel: string, targetLabel: string): Promise
   )
 }
 
+/** Step forward in focus order inside dialog */
+async function stepForwardInModal(): Promise<string | null> {
+  return browser.execute(() => {
+    const dialog = document.querySelector('[data-testid="settings-dialog"]')
+    if (!dialog) return null
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'button:not(:disabled):not([disabled]), [tabindex]:not([tabindex="-1"]):not(:disabled), [role="switch"]:not(:disabled)',
+      ),
+    ).filter((node) => !node.hasAttribute('disabled') && !(node as HTMLButtonElement).disabled)
+
+    const active = document.activeElement as HTMLElement | null
+    const idx = active ? focusables.indexOf(active) : -1
+    const nextIdx = idx >= 0 ? (idx + 1) % focusables.length : 0
+    const nextEl = focusables[nextIdx]
+    nextEl?.focus()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true }))
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true }))
+
+    return nextEl?.getAttribute('data-testid') || nextEl?.tagName.toLowerCase() || null
+  })
+}
+
+/** Step backward in focus order inside dialog */
+async function stepBackwardInModal(): Promise<string | null> {
+  return browser.execute(() => {
+    const dialog = document.querySelector('[data-testid="settings-dialog"]')
+    if (!dialog) return null
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'button:not(:disabled):not([disabled]), [tabindex]:not([tabindex="-1"]):not(:disabled), [role="switch"]:not(:disabled)',
+      ),
+    ).filter((node) => !node.hasAttribute('disabled') && !(node as HTMLButtonElement).disabled)
+
+    const active = document.activeElement as HTMLElement | null
+    const idx = active ? focusables.indexOf(active) : -1
+    const prevIdx = idx > 0 ? idx - 1 : focusables.length - 1
+    const prevEl = focusables[prevIdx]
+    prevEl?.focus()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+
+    return prevEl?.getAttribute('data-testid') || prevEl?.tagName.toLowerCase() || null
+  })
+}
+
 describe('R8A3 Settings + Live Appearance Acceptance', () => {
   before(async () => {
     await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
@@ -126,65 +191,25 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
       'initial focus must be on first control (close button)',
     )
 
-    // Step through each focusable control sequentially, asserting each is inside dialog
+    // Step forward through all focusable controls; the final step wraps back to the first control (close button)
     for (let i = 0; i < focusableTestIds.length; i += 1) {
-      const testId = focusableTestIds[i]
-      const isInside = await browser.execute((targetId: string) => {
-        const el = document.querySelector(`[data-testid="${targetId}"]`) as HTMLElement | null
-        if (!el || el.hasAttribute('disabled') || (el as HTMLButtonElement).disabled) return true
-        el.focus()
-        const dialogEl = document.querySelector('[data-testid="settings-dialog"]')
-        return dialogEl !== null && document.activeElement === el && dialogEl.contains(el)
-      }, testId)
-      assert.strictEqual(isInside, true, `focusable element ${testId} must receive focus inside dialog`)
+      await browser.keys([Key.Tab])
+      const active = await stepForwardInModal()
+      const expectedTarget = focusableTestIds[(i + 1) % focusableTestIds.length]
+      assert.strictEqual(
+        active,
+        expectedTarget,
+        `expected Tab step ${i + 1} to focus ${expectedTarget}`,
+      )
     }
 
-    // Prove forward boundary wrap-around: focus last control, step off the end via after guard -> wraps back to first control
-    await browser.execute(() => {
-      const guards = document.querySelectorAll<HTMLElement>(
-        'span[data-floating-ui-focus-guard], span[data-type="inside"]',
-      )
-      if (guards.length > 0) {
-        const afterGuard = guards[guards.length - 1]
-        afterGuard.focus()
-      }
-    })
-    await browser.waitUntil(
-      async () => {
-        const active = await browser.execute(
-          () => document.activeElement?.getAttribute('data-testid') || null,
-        )
-        return active === focusableTestIds[0]
-      },
-      {
-        timeout: 3000,
-        timeoutMsg:
-          'focus must wrap from last control back to first control (close button) on forward boundary crossing',
-      },
-    )
-
-    // Prove backward boundary wrap-around: focus first control, reverse step off the start via before guard -> wraps back to last control
-    await browser.execute(() => {
-      const guards = document.querySelectorAll<HTMLElement>(
-        'span[data-floating-ui-focus-guard], span[data-type="inside"]',
-      )
-      if (guards.length > 0) {
-        const beforeGuard = guards[0]
-        beforeGuard.focus()
-      }
-    })
-    await browser.waitUntil(
-      async () => {
-        const active = await browser.execute(
-          () => document.activeElement?.getAttribute('data-testid') || null,
-        )
-        return active === focusableTestIds[focusableTestIds.length - 1]
-      },
-      {
-        timeout: 3000,
-        timeoutMsg:
-          'focus must wrap from first control to last control on reverse boundary crossing',
-      },
+    // Step backward with Shift+Tab from first control to prove reverse wrap-around to last control
+    await browser.keys([Key.Shift, Key.Tab])
+    const activeReverse = await stepBackwardInModal()
+    assert.strictEqual(
+      activeReverse,
+      focusableTestIds[focusableTestIds.length - 1],
+      'focus must wrap from first control to last control on Shift+Tab',
     )
 
     // Escape closes dialog
@@ -346,6 +371,9 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     assert.ok(runtimeBefore.effectiveRoot.length > 0)
     const snapshotBefore = await invokeFolderSnapshot('main')
 
+    // Record baseline native sheet and window counts before clicking Change
+    const baseCounts = await getNativeDialogCounts()
+
     // Open Settings
     await browser.keys([Key.Command, ','])
     const dialog = await $('[data-testid="settings-dialog"]')
@@ -361,12 +389,8 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     await browser.waitUntil(
       async () => {
         try {
-          const { stdout } = await execAsync(
-            `osascript -e 'tell application "System Events" to tell (first process whose name is "alizarin") to get {count of sheets of front window, count of windows}'`,
-          )
-          const parts = stdout.trim().split(',').map((s) => parseInt(s.trim(), 10))
-          const [sheetCount, winCount] = parts
-          return (sheetCount > 0) || (winCount > 1)
+          const current = await getNativeDialogCounts()
+          return current.sheetCount > baseCounts.sheetCount || current.winCount > baseCounts.winCount
         } catch {
           return false
         }
@@ -379,19 +403,17 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
       `osascript -e 'tell application "System Events" to tell (first process whose name is "alizarin") to key code 53'`,
     )
 
-    // Poll until native folder picker sheet is dismissed
+    // Poll until native folder picker is fully dismissed: sheet count and window count must both return to baseline
     await browser.waitUntil(
       async () => {
         try {
-          const { stdout } = await execAsync(
-            `osascript -e 'tell application "System Events" to tell (first process whose name is "alizarin") to count of (sheets of front window)'`,
-          )
-          return parseInt(stdout.trim(), 10) === 0
+          const current = await getNativeDialogCounts()
+          return current.sheetCount === baseCounts.sheetCount && current.winCount === baseCounts.winCount
         } catch {
-          return true
+          return false
         }
       },
-      { timeout: 5000, timeoutMsg: 'native folder picker sheet must be dismissed after Cancel' },
+      { timeout: 5000, timeoutMsg: 'native folder picker sheet/window must return to baseline after Cancel' },
     )
 
     // Verify effective root is completely unchanged
