@@ -25,6 +25,17 @@ Before non-trivial or high-risk implementation begins, the approved specificatio
 
 High-risk work includes architecture, editor state, document lifecycle, persistence/file safety, multi-window, concurrency, Native/WebView integration, focus/IME, cross-platform behavior, and framework/UI foundations.
 
+For high-risk async/concurrency/lifecycle work, especially reused identity/generation/token flows, cancellation/retry, native callbacks, or partial commits, the approved plan/task must also include a **transition/ownership contract** before coding. It should remain implementation-agnostic and make explicit:
+
+- relevant states and events;
+- the unique owner allowed to commit each semantic transition;
+- identity/generation/token scope carried by async work;
+- stale-event/callback behavior;
+- partial-failure and cancellation behavior;
+- the invariant that defines completed success.
+
+A stale callback/event must never mutate a newer identity/generation by reading “current state” and retargeting itself. If the transition/ownership contract is missing or ambiguous, implementation must not invent it locally; return the decision to ChatGPT.
+
 If these decisions are not frozen, implementation should not invent them locally.
 
 ## 3. Code review gate
@@ -109,6 +120,7 @@ Assume the implementation can fail and actively probe risk-appropriate paths suc
 - cancellation and retry;
 - partial failure between state transitions;
 - stale document identity or stale state;
+- stale generation/token callbacks arriving after replacement state exists;
 - async races and repeated actions;
 - legacy/alternate entry points;
 - focus ownership and real pointer hit-testing;
@@ -131,7 +143,11 @@ When returning `BLOCK`, the reviewer must provide:
 2. the recommended solution;
 3. a small, linear, directly executable instruction for the implementation agent.
 
-After a blocking fix is pushed, re-review the affected blocker and its regression surface. Do not skip re-review because the fix looks small, but do not restart a full PR review, full suite, or full real-product acceptance unless the fix expands the risk surface or invalidates previous evidence.
+After a blocking fix is pushed, re-review the affected blocker and its regression surface. Do not skip re-review because the fix looks small.
+
+For a normal-risk PR, targeted blocker re-review is normally sufficient unless the fix expands the risk surface or invalidates previous evidence.
+
+For a high-risk PR, closing all known blockers is **not** cumulative PASS. After the final fix round, stop code changes and perform a fresh whole-PR review against the original requirements/binding docs, full diff and related call paths, authority ownership, success/error/concurrency paths, tests, scope, and stale/dead code or APIs. This fresh whole-PR review is a code-review step; it does not imply rerunning the full automated suite or final real-product acceptance unless that evidence was invalidated.
 
 Before the final real-product Acceptance Gate is complete, the reviewer may state **code review clear / acceptance pending**. Reserve the final `PASS` for the completed merge gate.
 
