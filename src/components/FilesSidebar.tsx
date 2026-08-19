@@ -558,7 +558,10 @@ export function FilesSidebar({
     if (edit === null || edit.busy || inlineCommitRef.current) return
 
     let requestedName = edit.value
-    if (edit.kind === 'create-file') {
+    if (
+      edit.kind === 'create-file' ||
+      (edit.kind === 'rename' && edit.entry.kind === 'file')
+    ) {
       const normalized = normalizeMarkdownName(edit.value)
       if (!normalized.ok) {
         setInlineEdit({ ...edit, error: normalized.message })

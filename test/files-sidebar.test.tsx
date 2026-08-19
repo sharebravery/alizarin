@@ -765,6 +765,66 @@ describe('FilesSidebar', () => {
     expect(document.querySelector('[data-testid="files-inline-editor"]')).toBeNull()
   })
 
+  it('normalizes Markdown file rename: appends .md if missing, preserves .markdown, and rejects other extensions with zero rename calls', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const onRenameEntry = vi.fn().mockResolvedValue({
+      kind: 'moved',
+      entryId: 'renamed',
+      sessionId: null,
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+      onRenameEntry,
+    })
+    await flush()
+
+    // 1. a.md -> Notes => Notes.md
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    act(() => menuItem('Rename')?.click())
+    await flush()
+    let input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => setInputValue(input, 'Notes'))
+    act(() => key(input, 'Enter'))
+    await flush()
+    expect(onRenameEntry).toHaveBeenNthCalledWith(1, 'a.md', 'Notes.md')
+    expect(document.querySelector('[data-testid="files-inline-editor"]')).toBeNull()
+
+    // 2. a.md -> Notes.markdown => Notes.markdown (as-is)
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    act(() => menuItem('Rename')?.click())
+    await flush()
+    input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => setInputValue(input, 'Notes.markdown'))
+    act(() => key(input, 'Enter'))
+    await flush()
+    expect(onRenameEntry).toHaveBeenNthCalledWith(2, 'a.md', 'Notes.markdown')
+    expect(document.querySelector('[data-testid="files-inline-editor"]')).toBeNull()
+
+    // 3. a.md -> Notes.txt => inline error + zero rename call
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    act(() => menuItem('Rename')?.click())
+    await flush()
+    input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => setInputValue(input, 'Notes.txt'))
+    act(() => key(input, 'Enter'))
+    await flush()
+    expect(onRenameEntry).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('[data-testid="files-inline-editor"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="files-inline-error"]')?.textContent).toBe(
+      'Use .md or .markdown.',
+    )
+  })
+
   it('invalidates in-flight subtree listings when a folder identity moves', async () => {
     const oldListing = deferred<ListFolderChildrenResult>()
     let subRequests = 0
