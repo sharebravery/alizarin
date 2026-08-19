@@ -16,6 +16,7 @@ import { SidebarProvider } from '../src/components/ui/sidebar'
 import { FilesSidebar } from '../src/components/FilesSidebar'
 import type { FolderEntryOpenOutcome } from '../src/lifecycle/document-lifecycle-controller'
 import type { FolderChild, ListFolderChildrenResult } from '../src/platform'
+import { applyPlatformHint } from '../src/lib/platform-hint'
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
@@ -907,6 +908,10 @@ describe('FilesSidebar', () => {
   })
 
   it('routes Reveal through the typed platform seam without path data', async () => {
+    applyPlatformHint(
+      document.documentElement,
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+    )
     mockedInvoke.mockImplementation((cmd: string) => {
       if (cmd === 'folder_snapshot') {
         return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
@@ -922,13 +927,18 @@ describe('FilesSidebar', () => {
 
     act(() => contextMenu(fileRow('a.md')!))
     await flush()
+    expect(menuItem('Show in Finder')).not.toBeNull()
+    expect(menuItem('Move to Trash')).not.toBeNull()
     act(() => menuItem('Show in Finder')?.click())
     await flush()
     expect(mockedInvoke).toHaveBeenCalledWith('reveal_entry', { entryId: 'a.md' })
   })
 
   it('uses Explorer/Recycle Bin copy on Windows and keeps active-descendant rejection non-destructive', async () => {
-    document.documentElement.dataset.platform = 'windows'
+    applyPlatformHint(
+      document.documentElement,
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)',
+    )
     let trashCalls = 0
     mockedInvoke.mockImplementation((cmd: string) => {
       if (cmd === 'folder_snapshot') {
