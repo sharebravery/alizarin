@@ -106,6 +106,10 @@ export interface SidebarProps extends FilesSidebarProps {
 export function Sidebar({
   sessionId,
   onOpenFolderEntry,
+  onRenameEntry,
+  onMoveEntry,
+  onTrashActiveDocument,
+  onOpenInNewWindow,
   onRecoveryError,
   outlinePort,
   onOpenSettings,
@@ -170,6 +174,10 @@ export function Sidebar({
               <FilesSidebar
                 sessionId={sessionId}
                 onOpenFolderEntry={onOpenFolderEntry}
+                onRenameEntry={onRenameEntry}
+                onMoveEntry={onMoveEntry}
+                onTrashActiveDocument={onTrashActiveDocument}
+                onOpenInNewWindow={onOpenInNewWindow}
                 onRecoveryError={onRecoveryError}
               />
             </div>

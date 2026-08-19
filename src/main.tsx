@@ -2,13 +2,14 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 
+import { applyPlatformHint } from './lib/platform-hint'
+
 import './index.css'
 
 // Synchronous platform hint for chrome cosmetics (e.g., macOS traffic-light
-// clearance on the titlebar). Tauri's webview exposes the platform via Rust;
-// this only avoids a flash before that resolves.
-const isMac = /Macintosh|MacIntel|MacPPC|Mac68K/.test(navigator.userAgent)
-document.documentElement.dataset.platform = isMac ? 'darwin' : 'other'
+// clearance on the titlebar) and platform-specific UI copy. Tauri's webview
+// exposes the platform via Rust; this avoids flashes before that resolves.
+applyPlatformHint()
 
 // WebdriverIO test plugin (execute/mocking) - E2E build only. `__E2E__` is
 // statically `false` in the normal production build (see vite.config.ts), so

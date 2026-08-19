@@ -18,6 +18,8 @@ import type {
   ReadRecoveryResult,
   RecoveryError,
   TrashFollowUp,
+  MutationOutcome,
+  FilesMutationError,
 } from '@/platform'
 
 /**
@@ -238,6 +240,18 @@ export type TrashActiveDocumentOutcome =
   | { kind: 'protection-required'; message: string }
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
+
+/**
+ * Renderer-owned result for one Files rename/move semantic transition.
+ *
+ * The controller deliberately preserves B1's typed Rust outcomes. The only
+ * renderer-only addition is `editor-unavailable`, emitted before any Rust
+ * mutation when the existing identity lane cannot make the editor readonly.
+ */
+export type FilesEntryMutationOutcome =
+  | MutationOutcome
+  | FilesMutationError
+  | { kind: 'editor-unavailable' }
 type IdentityGateOutcome =
   | { kind: 'editor-unavailable' }
   | { kind: 'recovery-error' }
@@ -581,6 +595,54 @@ export class DocumentLifecycleController {
       return Promise.resolve({ kind: 'recovery-error' })
     }
     return this.enqueueIdentity(() => this.runTrashActiveIdentity(entryId))
+  }
+
+  /**
+   * Rename one Rust-issued Files entry through the existing identity lane.
+   * Rust remains the path/FileSession authority. If the entry is this
+   * window's active Markdown file, the returned session id must match the
+   * controller's current session before only the display filename is updated.
+   * Content, dirty/editRevision and editor history are never replaced/reset.
+   */
+  renameFilesEntry(
+    entryId: string,
+    newBasename: string,
+  ): Promise<FilesEntryMutationOutcome> {
+    if (this.recoveryError) {
+      return Promise.resolve({
+        kind: 'recovery-error',
+        message: 'document lifecycle is in recovery',
+      })
+    }
+    return this.enqueueIdentity(() =>
+      this.runFilesMutationIdentity(
+        () => platform.folders.renameEntry(entryId, newBasename),
+        newBasename,
+      ),
+    )
+  }
+
+  /**
+   * Move one Rust-issued Files entry through the same identity lane. Active
+   * file moves preserve the basename, so the renderer display filename does
+   * not change; only Rust updates canonical identity/path ownership.
+   */
+  moveFilesEntry(
+    entryId: string,
+    destinationParentEntryId: string | null,
+  ): Promise<FilesEntryMutationOutcome> {
+    if (this.recoveryError) {
+      return Promise.resolve({
+        kind: 'recovery-error',
+        message: 'document lifecycle is in recovery',
+      })
+    }
+    return this.enqueueIdentity(() =>
+      this.runFilesMutationIdentity(
+        () => platform.folders.moveEntry(entryId, destinationParentEntryId),
+        null,
+      ),
+    )
   }
 
   /**
@@ -1342,6 +1404,137 @@ export class DocumentLifecycleController {
       this.identityActive = false
     }
 
+    return outcome
+  }
+
+  /**
+   * Shared controller-owned identity transition for B2 Rename / Move.
+   *
+   * This is intentionally not a second lifecycle wrapper: it uses the same
+   * identity lane/admission flag, readonly boundary, pending-write drain and
+   * recovery latch as every other identity-sensitive operation. Rust performs
+   * the filesystem mutation and active FileSession/path-owner update.
+   */
+  private async runFilesMutationIdentity(
+    mutation: () => Promise<MutationOutcome>,
+    renamedDisplayFilename: string | null,
+  ): Promise<FilesEntryMutationOutcome> {
+    if (this.recoveryError) {
+      return {
+        kind: 'recovery-error',
+        message: 'document lifecycle is in recovery',
+      }
+    }
+
+    this.identityActive = true
+    const port = this.port
+    let readonlyEstablished = false
+    let outcome: FilesEntryMutationOutcome = { kind: 'editor-unavailable' }
+
+    try {
+      if (port) {
+        const readonlyResult = this.safeSetEditable(port, false)
+        if (readonlyResult.ok) {
+          readonlyEstablished = true
+
+          // Rename/move preserves dirty state. Cancel the pending debounce
+          // instead of promoting it into a source Save; already-enqueued
+          // writes still drain before Rust changes canonical identity, and a
+          // dirty document is re-armed after the mutation completes.
+          this.cancelAutosaveTimer()
+          await this.drainWriteLane()
+          if (this.recoveryError) {
+            outcome = {
+              kind: 'recovery-error',
+              message:
+                'document lifecycle entered recovery while draining writes',
+            }
+          } else {
+            const capturedSessionId = this.state.sessionId
+            try {
+              const result = await mutation()
+              if (result.kind === 'already-open') {
+                this.requestOwnerFocus(result.window)
+              } else if (
+                result.kind === 'moved' &&
+                result.sessionId !== null
+              ) {
+                // Rust reports a session id only for an owner-local active
+                // Markdown mutation. A mismatch means the filesystem/session
+                // transition and renderer projection cannot be reconciled.
+                if (
+                  capturedSessionId === null ||
+                  result.sessionId !== capturedSessionId ||
+                  this.state.sessionId !== capturedSessionId
+                ) {
+                  this.enterRecoveryError()
+                  outcome = {
+                    kind: 'recovery-error',
+                    message: 'active session changed during Files mutation',
+                  }
+                } else if (renamedDisplayFilename !== null) {
+                  if (renamedDisplayFilename.length === 0) {
+                    this.enterRecoveryError()
+                    outcome = {
+                      kind: 'recovery-error',
+                      message: 'Rust accepted an invalid rename basename',
+                    }
+                  } else {
+                    // Projection-only update. Do not call
+                    // applyCommittedFileIdentity: rename keeps session
+                    // lineage, dirty/editRevision/save state and history.
+                    this.patchState({ displayPath: renamedDisplayFilename })
+                    outcome = result
+                  }
+                } else {
+                  outcome = result
+                }
+              } else {
+                outcome = result
+              }
+            } catch (error) {
+              if (!isFilesMutationError(error)) {
+                this.enterRecoveryError()
+                outcome = {
+                  kind: 'recovery-error',
+                  message: 'untyped Files mutation failure',
+                }
+              } else {
+                if (error.kind === 'recovery-error') {
+                  this.enterRecoveryError()
+                }
+                outcome = error
+              }
+            }
+          }
+        }
+      }
+    } finally {
+      if (!this.recoveryError && readonlyEstablished && port) {
+        const restoreResult = this.safeSetEditable(port, true)
+        if (!restoreResult.ok) {
+          this.enterRecoveryError()
+          outcome = {
+            kind: 'recovery-error',
+            message: 'editor could not become editable after Files mutation',
+          }
+        } else {
+          try {
+            port.focus()
+          } catch {
+            // Best-effort focus restoration; no DOM/timer fallback.
+          }
+        }
+      }
+      this.identityActive = false
+      if (
+        !this.recoveryError &&
+        this.state.dirty &&
+        this.autosaveTimerId === null
+      ) {
+        this.armAutosave()
+      }
+    }
     return outcome
   }
 
@@ -2372,6 +2565,26 @@ function isMaterializeUntitledError(
       error.kind === 'write-failed' ||
       error.kind === 'recovery-error')
   )
+}
+
+function isFilesMutationError(error: unknown): error is FilesMutationError {
+  if (typeof error !== 'object' || error === null || !('kind' in error)) {
+    return false
+  }
+  return [
+    'no-folder-context',
+    'entry-unavailable',
+    'invalid-name',
+    'collision',
+    'invalid-move',
+    'active-descendant',
+    'cross-device',
+    'mutation-failed',
+    'exists',
+    'protection-required',
+    'reveal-failed',
+    'recovery-error',
+  ].includes(String(error.kind))
 }
 
 function isRecoveryPlatformError(error: unknown): error is RecoveryError {
