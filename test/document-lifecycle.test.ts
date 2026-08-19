@@ -49,6 +49,8 @@ vi.mock('@/platform', () => ({
       snapshot: vi.fn(),
       prepareOpenFolderEntry: vi.fn(),
       trashEntry: vi.fn(),
+      renameEntry: vi.fn(),
+      moveEntry: vi.fn(),
     },
     windows: {
       focusByLabel: vi.fn(),
@@ -78,6 +80,8 @@ const mockedPrepareOpenFolderEntry = vi.mocked(
   platform.folders.prepareOpenFolderEntry,
 )
 const mockedTrashEntry = vi.mocked(platform.folders.trashEntry)
+const mockedRenameEntry = vi.mocked(platform.folders.renameEntry)
+const mockedMoveEntry = vi.mocked(platform.folders.moveEntry)
 const mockedFocusByLabel = vi.mocked(platform.windows.focusByLabel)
 
 const INITIAL_STATE: DocumentLifecycleState = {
@@ -5580,3 +5584,121 @@ describe('DocumentLifecycleController — R8 Active-file Trash (exact latest rev
   })
 })
 
+describe('DocumentLifecycleController — R8B2 Files rename/move identity lane', () => {
+  beforeEach(() => {
+    mockedRenameEntry.mockReset()
+    mockedMoveEntry.mockReset()
+    mockedSaveDocument.mockReset()
+    mockedCheckpoint.mockReset()
+    mockedCheckpoint.mockResolvedValue({ recoveryId: 'recovery-files-mutation' })
+  })
+
+  function makeFilesController() {
+    const controller = new DocumentLifecycleController()
+    const harness = makePort('# Original\n')
+    controller.bindDocumentPort(harness.port)
+    controller.applyCommittedFileIdentity('session-files-1', 'Original.md')
+    harness.setMarkdown('# Dirty edit\n')
+    harness.emitUserEdit()
+    return { controller, ...harness }
+  }
+
+  it('preserves active session, dirty revision, Markdown and history boundary while projecting a renamed filename', async () => {
+    const { controller, port } = makeFilesController()
+    const before = controller.getState()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedRenameEntry.mockResolvedValue({
+      kind: 'moved',
+      entryId: 'notes\\Renamed.md',
+      sessionId: 'session-files-1',
+    })
+
+    await expect(
+      controller.renameFilesEntry('notes/Original.md', 'Renamed.md'),
+    ).resolves.toEqual({
+      kind: 'moved',
+      entryId: 'notes\\Renamed.md',
+      sessionId: 'session-files-1',
+    })
+
+    const after = controller.getState()
+    expect(after.sessionId).toBe(before.sessionId)
+    expect(after.displayPath).toBe('Renamed.md')
+    expect(after.dirty).toBe(before.dirty)
+    expect(after.editRevision).toBe(before.editRevision)
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedRenameEntry).toHaveBeenCalledWith(
+      'notes/Original.md',
+      'Renamed.md',
+    )
+  })
+
+  it('keeps the active display basename unchanged on move and preserves session continuity', async () => {
+    const { controller, port } = makeFilesController()
+    const before = controller.getState()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedMoveEntry.mockResolvedValue({
+      kind: 'moved',
+      entryId: 'archive/Original.md',
+      sessionId: 'session-files-1',
+    })
+
+    await controller.moveFilesEntry('Original.md', 'archive')
+
+    expect(controller.getState()).toMatchObject({
+      sessionId: before.sessionId,
+      displayPath: before.displayPath,
+      dirty: before.dirty,
+      editRevision: before.editRevision,
+    })
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedMoveEntry).toHaveBeenCalledWith('Original.md', 'archive')
+  })
+
+  it('enters existing recovery-error when Rust active session does not match the controller session', async () => {
+    const { controller } = makeFilesController()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedRenameEntry.mockResolvedValue({
+      kind: 'moved',
+      entryId: 'Renamed.md',
+      sessionId: 'different-session',
+    })
+
+    const outcome = await controller.renameFilesEntry(
+      'Original.md',
+      'Renamed.md',
+    )
+
+    expect(outcome.kind).toBe('recovery-error')
+    expect(controller.getState().transitionState).toBe('recovery-error')
+  })
+
+  it('keeps collision/unchanged/case-only outcomes on the same lane without inventing identity state', async () => {
+    const { controller } = makeFilesController()
+    mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
+    mockedRenameEntry
+      .mockRejectedValueOnce({ kind: 'collision', entryId: 'Taken.md' })
+      .mockResolvedValueOnce({ kind: 'unchanged', entryId: 'Original.md' })
+      .mockResolvedValueOnce({
+        kind: 'moved',
+        entryId: 'ORIGINAL.md',
+        sessionId: 'session-files-1',
+      })
+
+    await expect(
+      controller.renameFilesEntry('Original.md', 'Taken.md'),
+    ).resolves.toEqual({ kind: 'collision', entryId: 'Taken.md' })
+    await expect(
+      controller.renameFilesEntry('Original.md', 'Original.md'),
+    ).resolves.toEqual({ kind: 'unchanged', entryId: 'Original.md' })
+    await expect(
+      controller.renameFilesEntry('Original.md', 'ORIGINAL.md'),
+    ).resolves.toEqual({
+      kind: 'moved',
+      entryId: 'ORIGINAL.md',
+      sessionId: 'session-files-1',
+    })
+    expect(controller.getState().displayPath).toBe('ORIGINAL.md')
+    expect(controller.getState().transitionState).toBe('idle')
+  })
+})

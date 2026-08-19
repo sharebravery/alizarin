@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react'
 import { ChevronRight } from 'lucide-react'
 import {
   Collapsible,
@@ -6,50 +14,42 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
 import {
-  SidebarMenu,
-  SidebarMenuAction,
-  SidebarMenuItem,
-  SidebarMenuButton,
-  SidebarMenuSub,
-  SidebarMenuSubItem,
-  SidebarMenuSubButton,
-} from '@/components/ui/sidebar'
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu'
+import { Input } from '@/components/ui/input'
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
+} from '@/components/ui/sidebar'
 import { cn } from '@/lib/utils'
-import { platform, type FolderChild, type FolderSnapshot } from '@/platform'
-import type { FolderEntryOpenOutcome } from '@/lifecycle/document-lifecycle-controller'
+import {
+  platform,
+  type FolderChild,
+  type FolderSnapshot,
+} from '@/platform'
+import type {
+  FilesEntryMutationOutcome,
+  FolderEntryOpenOutcome,
+  TrashActiveDocumentOutcome,
+} from '@/lifecycle/document-lifecycle-controller'
 
 /**
- * Alizarin Files tab (R6B, R6_FOLDER_SIDEBAR.md §7, R6B_SHADCN_SIDEBAR.md §6).
+ * Alizarin Files tab (R8B2).
  *
- * Business component owned by the Sidebar shell. The tree is an Alizarin
- * domain composition of the official shadcn Sidebar menu/submenu +
- * Collapsible primitives on Base UI with lazy FolderContext data - no
- * third-party TreeView, no IDE connector lines, Git badges, context menus,
- * drag, watcher, polling or search.
- *
- * State authority:
- * - `FolderContext` stays in Rust; this component keeps ONLY renderer UI
- *   state: the open folder's display name + root children, lazy-loaded
- *   children per expanded parent, loading/error markers and the active entry
- *   id. Nothing here is persisted and nothing here is a global authority.
- * - Expanding/collapsing is local React state; changing folder clears all
- *   old expansion/cache state.
- * - Lazy list/expand async work is guarded by a renderer generation counter:
- *   a response from a previous folder can never pollute the new folder
- *   (R6B requirement; no Rust folder epoch is added).
- * - The active row comes from `platform.folders.snapshot()`, which Rust
- *   derives from the authoritative FolderContext root + FileSession
- *   canonical path - never from displayPath/filename comparison.
- *
- * Clicking a file routes through the App-provided
- * `onOpenFolderEntry(entryId)`, which is the DocumentLifecycleController's
- * existing identity/Open path. This component never holds or creates a
- * controller and never switches documents itself.
+ * Rust remains the only FolderContext/filesystem/canonical-identity authority.
+ * This component owns only ephemeral tree expansion/cache, inline editing and
+ * one local Pointer Events drag presentation token. Every filesystem action
+ * sends only Rust-issued relative entry ids through `src/platform/`; no
+ * absolute path, watcher, polling loop, filesystem Zustand state or second
+ * lifecycle exists.
  */
 
 type OpenedFolder = {
@@ -57,33 +57,84 @@ type OpenedFolder = {
   children: FolderChild[]
 }
 
-/**
- * Narrow typed presentation seam (R6.5A): the App-level titlebar document
- * menu triggers the exact production open-folder flow through this seam
- * instead of duplicating it. FilesSidebar registers it while mounted; no
- * folder data ever crosses the seam - the `openFolder()` call and its result
- * stay inside the existing adoption path. No DOM/window custom events and no
- * Zustand folder state are involved.
- */
 export type FolderOpenSeam = {
   openFolder: () => void
 }
 
+export type OpenInNewWindowSeam = (entryId: string) => void | Promise<void>
+
 export type FilesSidebarProps = {
-  /** Current renderer session identity; changes trigger an active-row refresh. */
   sessionId: string | null
   onOpenFolderEntry: (entryId: string) => Promise<FolderEntryOpenOutcome>
-  /**
-   * Narrow lifecycle recovery entry (R6B review blocker): called ONLY for
-   * typed `recovery-error` from snapshot / listFolderChildren.
-   * Folder read/entry errors stay folder-UI errors and never enter document
-   * recovery.
-   */
+  onRenameEntry: (
+    entryId: string,
+    newBasename: string,
+  ) => Promise<FilesEntryMutationOutcome>
+  onMoveEntry: (
+    entryId: string,
+    destinationParentEntryId: string | null,
+  ) => Promise<FilesEntryMutationOutcome>
+  onTrashActiveDocument: (
+    entryId: string,
+  ) => Promise<TrashActiveDocumentOutcome>
+  /** B2-only typed seam. C1 supplies the production owner-first router. */
+  onOpenInNewWindow?: OpenInNewWindowSeam
   onRecoveryError: () => void
 }
 
-/** Renderer-owned compact copy for typed folder failures (never raw Rust/OS
- * diagnostics - DOCUMENT_LIFECYCLE.md §13). */
+type InlineEdit =
+  | {
+      kind: 'create-file'
+      parentEntryId: string | null
+      value: string
+      error: string | null
+      busy: boolean
+    }
+  | {
+      kind: 'create-folder'
+      parentEntryId: string | null
+      value: string
+      error: string | null
+      busy: boolean
+    }
+  | {
+      kind: 'rename'
+      entry: FolderChild
+      parentEntryId: string | null
+      value: string
+      error: string | null
+      busy: boolean
+    }
+
+type DragSource = {
+  entryId: string
+  kind: FolderChild['kind']
+  sourceParent: string | null
+  generation: number
+}
+
+type DropTarget = {
+  entryId: string | null
+  valid: boolean
+}
+
+type PointerDragGesture = {
+  source: DragSource
+  pointerId: number
+  startClientX: number
+  startClientY: number
+  active: boolean
+  captureTarget: HTMLElement
+}
+
+type PointerDropCandidate = {
+  entryId: string | null
+  kind: 'folder' | 'file' | 'root'
+}
+
+const ROOT_BRANCH = '__root__'
+const POINTER_DRAG_THRESHOLD_PX = 4
+
 function compactFolderCopy(kind: string): string {
   switch (kind) {
     case 'no-folder-context':
@@ -92,6 +143,27 @@ function compactFolderCopy(kind: string): string {
       return 'This item is no longer available.'
     case 'read-failed':
       return 'Could not read this folder.'
+    case 'invalid-name':
+      return 'Choose a valid name.'
+    case 'collision':
+    case 'exists':
+      return 'That name is already in use.'
+    case 'invalid-move':
+      return 'That item can’t be moved there.'
+    case 'active-descendant':
+      return 'Close documents in that folder first.'
+    case 'cross-device':
+      return 'That item can’t be moved across drives.'
+    case 'protection-required':
+      return 'The document changed. Nothing was moved to Trash.'
+    case 'reveal-failed':
+      return 'Could not show this item in the file manager.'
+    case 'mutation-failed':
+      return 'Could not change this item.'
+    case 'busy':
+      return 'This item is busy. Try again shortly.'
+    case 'already-open':
+      return 'This item is open in another window.'
     case 'recovery-error':
       return 'Alizarin cannot continue safely in this window.'
     default:
@@ -99,15 +171,77 @@ function compactFolderCopy(kind: string): string {
   }
 }
 
+function errorKind(error: unknown, fallback = 'mutation-failed'): string {
+  return typeof error === 'object' && error !== null && 'kind' in error
+    ? String((error as { kind: unknown }).kind)
+    : fallback
+}
+
+function isRecoveryError(error: unknown): boolean {
+  return errorKind(error, '') === 'recovery-error'
+}
+
+function isCachedFolderDescendant(
+  childrenByParent: ReadonlyMap<string, FolderChild[]>,
+  sourceEntryId: string,
+  destinationEntryId: string,
+): boolean {
+  const pending = [sourceEntryId]
+  const visited = new Set<string>()
+  while (pending.length > 0) {
+    const parentId = pending.pop()!
+    if (visited.has(parentId)) continue
+    visited.add(parentId)
+    for (const child of childrenByParent.get(parentId) ?? []) {
+      if (child.id === destinationEntryId) return true
+      if (child.kind === 'folder') pending.push(child.id)
+    }
+  }
+  return false
+}
+
+function pointerDropCandidateAt(
+  clientX: number,
+  clientY: number,
+): PointerDropCandidate | null {
+  const hit = document.elementFromPoint(clientX, clientY)
+  const target = hit?.closest<HTMLElement>('[data-files-drop-kind]')
+  if (target === undefined || target === null) return null
+  const kind = target.dataset.filesDropKind
+  if (kind === 'root') return { entryId: null, kind }
+  if (kind !== 'folder' && kind !== 'file') return null
+  const entryId = target.dataset.entryId
+  return entryId === undefined ? null : { entryId, kind }
+}
+
+function normalizeMarkdownName(
+  value: string,
+): { ok: true; name: string } | { ok: false; message: string } {
+  if (value.length === 0) {
+    return { ok: false, message: compactFolderCopy('invalid-name') }
+  }
+  const dot = value.lastIndexOf('.')
+  // Leading-dot names have no extension according to Rust Path semantics.
+  if (dot <= 0) {
+    return { ok: true, name: `${value}.md` }
+  }
+  const extension = value.slice(dot + 1).toLowerCase()
+  if (extension === 'md' || extension === 'markdown') {
+    return { ok: true, name: value }
+  }
+  return { ok: false, message: 'Use .md or .markdown.' }
+}
+
 export function FilesSidebar({
   sessionId,
   onOpenFolderEntry,
+  onRenameEntry,
+  onMoveEntry,
+  onTrashActiveDocument,
+  onOpenInNewWindow,
   onRecoveryError,
 }: FilesSidebarProps) {
   const [folder, setFolder] = useState<OpenedFolder | null>(null)
-  // Mirrors `folder` for async guards (the shadcn Sidebar desktop branch can
-  // unmount/remount on mobile-breakpoint crossings; `folder` state captured in
-  // a closure is not enough to detect an adopt that landed while awaiting).
   const folderRef = useRef<OpenedFolder | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [childrenByParent, setChildrenByParent] = useState<
@@ -122,13 +256,25 @@ export function FilesSidebar({
   const [folderError, setFolderError] = useState<string | null>(null)
   const [entryError, setEntryError] = useState<string | null>(null)
   const [activeEntryId, setActiveEntryId] = useState<string | null>(null)
-  const generationRef = useRef(0)
-  // Latest-request token for folder_snapshot: only the most recent request may
-  // apply its result (review blocker - stale snapshot responses must never
-  // update the active row).
-  const snapshotRequestRef = useRef(0)
+  const [inlineEdit, setInlineEdit] = useState<InlineEdit | null>(null)
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
 
-  const refreshActiveEntry = useCallback(async (): Promise<FolderSnapshot | null> => {
+  const generationRef = useRef(0)
+  const snapshotRequestRef = useRef(0)
+  const branchRequestRef = useRef(new Map<string, number>())
+  const inlineEditRef = useRef<InlineEdit | null>(null)
+  const inlineCommitRef = useRef(false)
+  const pointerGestureRef = useRef<PointerDragGesture | null>(null)
+  const suppressedClickRef = useRef<{
+    entryId: string
+    expiresAt: number
+  } | null>(null)
+
+  inlineEditRef.current = inlineEdit
+
+  const refreshActiveEntry = useCallback(async (): Promise<
+    Extract<FolderSnapshot, { kind: 'ready' }> | null
+  > => {
     const requestToken = snapshotRequestRef.current + 1
     snapshotRequestRef.current = requestToken
     const generation = generationRef.current
@@ -138,7 +284,7 @@ export function FilesSidebar({
         snapshotRequestRef.current !== requestToken ||
         generationRef.current !== generation
       ) {
-        return null // stale request or stale folder; never apply
+        return null
       }
       setActiveEntryId(
         snapshot.kind === 'ready' ? snapshot.activeEntryId : null,
@@ -146,96 +292,156 @@ export function FilesSidebar({
       return snapshot.kind === 'ready' ? snapshot : null
     } catch (error) {
       if (
-        snapshotRequestRef.current !== requestToken ||
-        generationRef.current !== generation
+        snapshotRequestRef.current === requestToken &&
+        generationRef.current === generation &&
+        isRecoveryError(error)
       ) {
-        return null
-      }
-      if (isRecoveryError(error)) {
-        // Authoritative Rust state cannot be trusted: route into the existing
-        // lifecycle recovery path (readonly + RecoveryErrorBanner).
         onRecoveryError()
       }
-      // Other snapshot failures are presentation-only and stay quiet.
       return null
     }
   }, [onRecoveryError])
 
-  // Initial refresh + document session identity changes (R6B): after a
-  // successful Open/Save As/New the sessionId prop changes and the active
-  // row is recomputed from the authoritative Rust snapshot.
-  //
-  // R6D: the shadcn Sidebar switches between the desktop and mobile branches
-  // at the 720px breakpoint, which unmounts and remounts this subtree when a
-  // window resize crosses that boundary. The renderer's local folder state is
-  // gone afterwards, but the authoritative Rust FolderContext survives. When
-  // the fresh snapshot says `ready` and no folder has been adopted yet,
-  // rehydrate the Files presentation (folder name + root listing) from Rust
-  // instead of regressing to the "No folder" empty state. Tree expansion and
-  // lazy caches stay ephemeral per R6B and are intentionally not restored.
-  useEffect(() => {
-    let disposed = false
-    void (async () => {
-      const snapshot = await refreshActiveEntry()
-      if (disposed || snapshot === null) {
-        return
+  const refreshParent = useCallback(
+    async (
+      parentId: string | null,
+      generation = generationRef.current,
+    ): Promise<void> => {
+      const key = parentId ?? ROOT_BRANCH
+      const requestToken = (branchRequestRef.current.get(key) ?? 0) + 1
+      branchRequestRef.current.set(key, requestToken)
+      if (parentId !== null) {
+        setLoadingParents((previous) => new Set(previous).add(parentId))
+        setParentErrors((previous) => {
+          const next = new Map(previous)
+          next.delete(parentId)
+          return next
+        })
       }
-      if (snapshot.kind !== 'ready') {
-        return
-      }
-      if (folderRef.current !== null) {
-        return // a folder was adopted while the snapshot was in flight
-      }
-      const restored: OpenedFolder = {
-        displayName: snapshot.displayName,
-        children: [],
-      }
-      folderRef.current = restored
-      setFolder(restored)
+
       try {
-        const listed = await platform.folders.listFolderChildren()
-        if (disposed || folderRef.current !== restored) {
+        const result = await platform.folders.listFolderChildren(
+          parentId ?? undefined,
+        )
+        if (
+          generationRef.current !== generation ||
+          branchRequestRef.current.get(key) !== requestToken
+        ) {
           return
         }
-        if (listed.kind === 'children') {
-          const withChildren: OpenedFolder = {
-            displayName: snapshot.displayName,
-            children: listed.children,
+        if (parentId === null) {
+          const current = folderRef.current
+          if (current !== null) {
+            const next = { ...current, children: result.children }
+            folderRef.current = next
+            setFolder(next)
           }
-          folderRef.current = withChildren
-          setFolder(withChildren)
+          setFolderError(null)
+        } else {
+          setChildrenByParent((previous) =>
+            new Map(previous).set(parentId, result.children),
+          )
         }
       } catch (error) {
-        if (disposed || folderRef.current !== restored) {
+        if (
+          generationRef.current !== generation ||
+          branchRequestRef.current.get(key) !== requestToken
+        ) {
           return
         }
         if (isRecoveryError(error)) {
           onRecoveryError()
           return
         }
-        setFolderError(
-          compactFolderCopy(
-            typeof error === 'object' && error !== null && 'kind' in error
-              ? String((error as { kind: unknown }).kind)
-              : 'read-failed',
-          ),
-        )
+        const copy = compactFolderCopy(errorKind(error, 'read-failed'))
+        if (parentId === null) {
+          setFolderError(copy)
+        } else {
+          setParentErrors((previous) => new Map(previous).set(parentId, copy))
+        }
+      } finally {
+        if (
+          parentId !== null &&
+          generationRef.current === generation &&
+          branchRequestRef.current.get(key) === requestToken
+        ) {
+          setLoadingParents((previous) => {
+            const next = new Set(previous)
+            next.delete(parentId)
+            return next
+          })
+        }
       }
-    })()
-    return () => {
-      disposed = true
+    },
+    [onRecoveryError],
+  )
+
+  const refreshAfterMutation = useCallback(
+    async (
+      parentIds: ReadonlyArray<string | null>,
+      generation: number,
+    ): Promise<void> => {
+      if (generationRef.current !== generation) return
+      const unique = new Map<string, string | null>()
+      for (const parentId of parentIds) {
+        unique.set(parentId ?? ROOT_BRANCH, parentId)
+      }
+      await Promise.all(
+        [...unique.values()].map((parentId) =>
+          refreshParent(parentId, generation),
+        ),
+      )
+      if (generationRef.current === generation) {
+        await refreshActiveEntry()
+      }
+    },
+    [refreshActiveEntry, refreshParent],
+  )
+
+  const clearMovedSubtreePresentation = useCallback((entryId: string) => {
+    const movedFolderIds = new Set<string>([entryId])
+    const pending = [entryId]
+    while (pending.length > 0) {
+      const parentId = pending.pop()!
+      for (const child of childrenByParent.get(parentId) ?? []) {
+        if (child.kind === 'folder' && !movedFolderIds.has(child.id)) {
+          movedFolderIds.add(child.id)
+          pending.push(child.id)
+        }
+      }
     }
-  }, [sessionId, refreshActiveEntry])
+    // Invalidate every in-flight lazy-list request in the moved subtree before
+    // clearing its presentation cache. A late result from the old identity
+    // must not repopulate stale relative IDs after rename/move/trash.
+    for (const folderId of movedFolderIds) {
+      branchRequestRef.current.set(
+        folderId,
+        (branchRequestRef.current.get(folderId) ?? 0) + 1,
+      )
+    }
+    setExpanded((previous) =>
+      new Set([...previous].filter((candidate) => !movedFolderIds.has(candidate))),
+    )
+    setChildrenByParent((previous) =>
+      new Map(
+        [...previous].filter(([candidate]) => !movedFolderIds.has(candidate)),
+      ),
+    )
+    setLoadingParents((previous) =>
+      new Set([...previous].filter((candidate) => !movedFolderIds.has(candidate))),
+    )
+    setParentErrors((previous) =>
+      new Map(
+        [...previous].filter(([candidate]) => !movedFolderIds.has(candidate)),
+      ),
+    )
+  }, [childrenByParent])
 
   const adoptFolder = useCallback(
     (next: OpenedFolder) => {
-      // A new folder invalidates every in-flight request from the previous
-      // folder, and all old expansion/cache state is cleared.
       generationRef.current += 1
       folderRef.current = next
       setFolder(next)
-      // A new folder never inherits the old folder's active entry; the fresh
-      // snapshot request below may then re-highlight inside the new root.
       setActiveEntryId(null)
       setExpanded(new Set())
       setChildrenByParent(new Map())
@@ -243,107 +449,506 @@ export function FilesSidebar({
       setParentErrors(new Map())
       setFolderError(null)
       setEntryError(null)
+      setInlineEdit(null)
+      setDropTarget(null)
+      pointerGestureRef.current = null
+      suppressedClickRef.current = null
       void refreshActiveEntry()
     },
     [refreshActiveEntry],
   )
 
-  const toggleFolder = useCallback(
-    async (child: FolderChild, open: boolean) => {
-      if (!open) {
-        setExpanded((prev) => {
-          const next = new Set(prev)
-          next.delete(child.id)
-          return next
-        })
+  useEffect(() => {
+    let disposed = false
+    void (async () => {
+      const snapshot = await refreshActiveEntry()
+      if (
+        disposed ||
+        snapshot === null ||
+        folderRef.current !== null
+      ) {
         return
       }
-
-      setExpanded((prev) => new Set(prev).add(child.id))
-      if (childrenByParent.has(child.id)) {
-        return // already lazy-loaded; cache keeps the children
+      const restored: OpenedFolder = {
+        displayName: snapshot.displayName,
+        children: [],
       }
+      folderRef.current = restored
+      setFolder(restored)
+      await refreshParent(null)
+    })()
+    return () => {
+      disposed = true
+    }
+  }, [sessionId, refreshActiveEntry, refreshParent])
 
-      const generation = generationRef.current
-      setLoadingParents((prev) => new Set(prev).add(child.id))
-      setParentErrors((prev) => {
-        const next = new Map(prev)
-        next.delete(child.id)
+  const toggleFolder = useCallback(
+    (child: FolderChild, open: boolean) => {
+      setExpanded((previous) => {
+        const next = new Set(previous)
+        if (open) next.add(child.id)
+        else next.delete(child.id)
         return next
       })
-      try {
-        const result = await platform.folders.listFolderChildren(child.id)
-        if (generationRef.current !== generation) {
-          return // stale response from a previous folder; never apply it
-        }
-        setChildrenByParent((prev) =>
-          new Map(prev).set(child.id, result.children),
-        )
-      } catch (error) {
-        if (generationRef.current !== generation) {
-          return
-        }
-        if (isRecoveryError(error)) {
-          onRecoveryError()
-          return
-        }
-        const kind =
-          typeof error === 'object' && error !== null && 'kind' in error
-            ? String((error as { kind: unknown }).kind)
-            : 'read-failed'
-        setParentErrors((prev) =>
-          new Map(prev).set(child.id, compactFolderCopy(kind)),
-        )
-      } finally {
-        if (generationRef.current === generation) {
-          setLoadingParents((prev) => {
-            const next = new Set(prev)
-            next.delete(child.id)
-            return next
-          })
-        }
+      if (open && !childrenByParent.has(child.id)) {
+        void refreshParent(child.id)
       }
     },
-    [childrenByParent, onRecoveryError],
+    [childrenByParent, refreshParent],
   )
 
   const handleFileClick = useCallback(
     async (entryId: string) => {
       setEntryError(null)
       const outcome = await onOpenFolderEntry(entryId)
-      switch (outcome.kind) {
-        case 'completed':
-          // The existing lifecycle switched the document; recompute the
-          // active row from the authoritative Rust snapshot.
-          await refreshActiveEntry()
-          break
-        case 'no-folder-context':
-          setEntryError(compactFolderCopy('no-folder-context'))
-          break
-        case 'entry-unavailable':
-          setEntryError(compactFolderCopy('entry-unavailable'))
-          break
-        default:
-          // Operational outcomes (busy / already-open / canceled /
-          // superseded / read-failed / recovery-error / editor-unavailable)
-          // are surfaced by the lifecycle layer or stay quiet; the document
-          // was not switched.
-          break
+      if (outcome.kind === 'completed') {
+        await refreshActiveEntry()
+      } else if (
+        outcome.kind === 'no-folder-context' ||
+        outcome.kind === 'entry-unavailable'
+      ) {
+        setEntryError(compactFolderCopy(outcome.kind))
       }
     },
     [onOpenFolderEntry, refreshActiveEntry],
   )
 
-  // E2E-only adoption handle so WebdriverIO can establish a real folder
-  // (native folder pickers cannot be driven cross-platform) and then run the
-  // production tree/click/lifecycle path. It reuses the exact production
-  // adoption handler - no second folder authority.
+  const beginCreate = useCallback(
+    (kind: 'create-file' | 'create-folder', parentId: string | null) => {
+      inlineCommitRef.current = false
+      setEntryError(null)
+      setInlineEdit({
+        kind,
+        parentEntryId: parentId,
+        value: '',
+        error: null,
+        busy: false,
+      })
+      if (parentId !== null) {
+        setExpanded((previous) => new Set(previous).add(parentId))
+        if (!childrenByParent.has(parentId)) {
+          void refreshParent(parentId)
+        }
+      }
+    },
+    [childrenByParent, refreshParent],
+  )
+
+  const beginRename = useCallback((entry: FolderChild, parentId: string | null) => {
+    inlineCommitRef.current = false
+    setEntryError(null)
+    setInlineEdit({
+      kind: 'rename',
+      entry,
+      parentEntryId: parentId,
+      value: entry.name,
+      error: null,
+      busy: false,
+    })
+  }, [])
+
+  const cancelInlineEdit = useCallback(() => {
+    if (!inlineCommitRef.current) {
+      setInlineEdit(null)
+    }
+  }, [])
+
+  const commitInlineEdit = useCallback(async () => {
+    const edit = inlineEditRef.current
+    if (edit === null || edit.busy || inlineCommitRef.current) return
+
+    let requestedName = edit.value
+    if (edit.kind === 'create-file') {
+      const normalized = normalizeMarkdownName(edit.value)
+      if (!normalized.ok) {
+        setInlineEdit({ ...edit, error: normalized.message })
+        return
+      }
+      requestedName = normalized.name
+    }
+    if (requestedName.length === 0) {
+      setInlineEdit({
+        ...edit,
+        error: compactFolderCopy('invalid-name'),
+      })
+      return
+    }
+
+    inlineCommitRef.current = true
+    setInlineEdit({ ...edit, value: requestedName, error: null, busy: true })
+    const generation = generationRef.current
+    const affectedParent =
+      edit.kind === 'rename'
+        ? edit.parentEntryId
+        : edit.parentEntryId
+
+    try {
+      if (edit.kind === 'create-file') {
+        const created = await platform.folders.createMarkdownFile(
+          edit.parentEntryId,
+          requestedName,
+        )
+        if (generationRef.current !== generation) return
+        await refreshAfterMutation([affectedParent], generation)
+        if (generationRef.current !== generation) return
+        setInlineEdit(null)
+        inlineEditRef.current = null
+        // Creation is durable before Open starts. A later Open cancellation
+        // never deletes the file.
+        await onOpenFolderEntry(created.entryId)
+        if (generationRef.current === generation) {
+          await refreshActiveEntry()
+        }
+      } else if (edit.kind === 'create-folder') {
+        await platform.folders.createFolder(edit.parentEntryId, requestedName)
+        if (generationRef.current !== generation) return
+        await refreshAfterMutation([affectedParent], generation)
+        if (generationRef.current === generation) setInlineEdit(null)
+      } else {
+        const outcome = await onRenameEntry(edit.entry.id, requestedName)
+        if (generationRef.current !== generation) return
+        if (outcome.kind === 'recovery-error') {
+          onRecoveryError()
+          return
+        }
+        if (outcome.kind === 'moved' || outcome.kind === 'unchanged') {
+          if (edit.entry.kind === 'folder' && outcome.kind === 'moved') {
+            clearMovedSubtreePresentation(edit.entry.id)
+          }
+          await refreshAfterMutation([affectedParent], generation)
+          if (generationRef.current === generation) setInlineEdit(null)
+        } else {
+          await refreshAfterMutation([affectedParent], generation)
+          if (generationRef.current !== generation) return
+          setInlineEdit({
+            ...edit,
+            value: requestedName,
+            error: compactFolderCopy(outcome.kind),
+            busy: false,
+          })
+        }
+      }
+    } catch (error) {
+      if (generationRef.current !== generation) return
+      if (isRecoveryError(error)) {
+        onRecoveryError()
+        return
+      }
+      await refreshAfterMutation([affectedParent], generation)
+      if (generationRef.current !== generation) return
+      setInlineEdit({
+        ...edit,
+        value: requestedName,
+        error: compactFolderCopy(errorKind(error)),
+        busy: false,
+      })
+    } finally {
+      inlineCommitRef.current = false
+    }
+  }, [
+    clearMovedSubtreePresentation,
+    onOpenFolderEntry,
+    onRecoveryError,
+    onRenameEntry,
+    refreshActiveEntry,
+    refreshAfterMutation,
+  ])
+
+  const handleReveal = useCallback(
+    async (entryId: string) => {
+      setEntryError(null)
+      try {
+        await platform.folders.revealEntry(entryId)
+      } catch (error) {
+        if (isRecoveryError(error)) {
+          onRecoveryError()
+        } else {
+          setEntryError(compactFolderCopy(errorKind(error, 'reveal-failed')))
+        }
+      }
+    },
+    [onRecoveryError],
+  )
+
+  const handleTrash = useCallback(
+    async (entry: FolderChild, sourceParent: string | null) => {
+      setEntryError(null)
+      const generation = generationRef.current
+      try {
+        // Exact-latest route decision. If active state changes after this
+        // snapshot, Rust's expected-session/protection-required validation
+        // fails closed; B2 never retries a mutation automatically.
+        const latest = await platform.folders.snapshot()
+        if (generationRef.current !== generation || latest.kind !== 'ready') {
+          return
+        }
+        const outcome =
+          latest.activeEntryId === entry.id
+            ? await onTrashActiveDocument(entry.id)
+            : await platform.folders.trashEntry(entry.id, null)
+
+        if (generationRef.current !== generation) return
+        if (outcome.kind === 'recovery-error') {
+          onRecoveryError()
+        } else if (outcome.kind === 'already-open') {
+          void platform.windows.focusByLabel(outcome.window).catch(() => {})
+        } else if (outcome.kind !== 'trashed') {
+          setEntryError(compactFolderCopy(outcome.kind))
+        } else if (entry.kind === 'folder') {
+          clearMovedSubtreePresentation(entry.id)
+        }
+      } catch (error) {
+        if (generationRef.current !== generation) return
+        if (isRecoveryError(error)) {
+          onRecoveryError()
+        } else {
+          setEntryError(compactFolderCopy(errorKind(error)))
+        }
+      } finally {
+        if (generationRef.current === generation) {
+          await refreshAfterMutation([sourceParent], generation)
+        }
+      }
+    },
+    [
+      clearMovedSubtreePresentation,
+      onRecoveryError,
+      onTrashActiveDocument,
+      refreshAfterMutation,
+    ],
+  )
+
+  const isValidDrop = useCallback(
+    (source: DragSource, destinationId: string | null) => {
+      if (source.generation !== generationRef.current) return false
+      if (
+        source.kind === 'folder' &&
+        destinationId !== null &&
+        (destinationId === source.entryId ||
+          isCachedFolderDescendant(
+            childrenByParent,
+            source.entryId,
+            destinationId,
+          ))
+      ) {
+        return false
+      }
+      return true
+    },
+    [childrenByParent],
+  )
+
+  const performPointerMove = useCallback(
+    async (source: DragSource, destinationId: string | null) => {
+      if (
+        source.generation !== generationRef.current ||
+        !isValidDrop(source, destinationId)
+      ) {
+        return
+      }
+
+      const generation = source.generation
+      try {
+        const outcome = await onMoveEntry(source.entryId, destinationId)
+        if (generationRef.current !== generation) return
+        if (outcome.kind === 'recovery-error') {
+          onRecoveryError()
+        } else if (
+          outcome.kind !== 'moved' &&
+          outcome.kind !== 'unchanged' &&
+          outcome.kind !== 'already-open'
+        ) {
+          setEntryError(compactFolderCopy(outcome.kind))
+        }
+        if (source.kind === 'folder' && outcome.kind === 'moved') {
+          clearMovedSubtreePresentation(source.entryId)
+        }
+      } catch (error) {
+        if (generationRef.current !== generation) return
+        if (isRecoveryError(error)) onRecoveryError()
+        else setEntryError(compactFolderCopy(errorKind(error)))
+      } finally {
+        if (generationRef.current === generation) {
+          await refreshAfterMutation(
+            [source.sourceParent, destinationId],
+            generation,
+          )
+        }
+      }
+    },
+    [
+      clearMovedSubtreePresentation,
+      isValidDrop,
+      onMoveEntry,
+      onRecoveryError,
+      refreshAfterMutation,
+    ],
+  )
+
+  const beginPointerDrag = useCallback(
+    (
+      event: ReactPointerEvent<HTMLElement>,
+      entry: FolderChild,
+      sourceParent: string | null,
+    ) => {
+      if (event.button !== 0 || !event.isPrimary) return
+      const source: DragSource = {
+        entryId: entry.id,
+        kind: entry.kind,
+        sourceParent,
+        generation: generationRef.current,
+      }
+      pointerGestureRef.current = {
+        source,
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        active: false,
+        captureTarget: event.currentTarget,
+      }
+      setDropTarget(null)
+      if (typeof event.currentTarget.setPointerCapture === 'function') {
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId)
+        } catch {
+          // Window-level listeners remain the single gesture owner when a
+          // browser cannot grant capture for this pointer.
+        }
+      }
+    },
+    [],
+  )
+
+  const updatePointerDrag = useCallback(
+    (event: PointerEvent) => {
+      const gesture = pointerGestureRef.current
+      if (gesture === null || gesture.pointerId !== event.pointerId) return
+
+      if (!gesture.active) {
+        const deltaX = event.clientX - gesture.startClientX
+        const deltaY = event.clientY - gesture.startClientY
+        if (
+          deltaX * deltaX + deltaY * deltaY <
+          POINTER_DRAG_THRESHOLD_PX * POINTER_DRAG_THRESHOLD_PX
+        ) {
+          return
+        }
+        gesture.active = true
+        suppressedClickRef.current = {
+          entryId: gesture.source.entryId,
+          expiresAt: Date.now() + 1000,
+        }
+      }
+
+      event.preventDefault()
+      const candidate = pointerDropCandidateAt(event.clientX, event.clientY)
+      if (candidate === null) {
+        setDropTarget(null)
+        return
+      }
+      const valid =
+        candidate.kind !== 'file' &&
+        isValidDrop(gesture.source, candidate.entryId)
+      setDropTarget({ entryId: candidate.entryId, valid })
+    },
+    [isValidDrop],
+  )
+
+  const finishPointerDrag = useCallback(
+    (event: PointerEvent) => {
+      const gesture = pointerGestureRef.current
+      if (gesture === null || gesture.pointerId !== event.pointerId) return
+
+      // Consume the local gesture before invoking the async mutation. Repeated
+      // pointerup/cancel delivery cannot call the semantic move entry twice.
+      pointerGestureRef.current = null
+      setDropTarget(null)
+      try {
+        if (gesture.captureTarget.hasPointerCapture(event.pointerId)) {
+          gesture.captureTarget.releasePointerCapture(event.pointerId)
+        }
+      } catch {
+        // The browser may release capture before dispatching pointerup.
+      }
+
+      if (!gesture.active) return
+      event.preventDefault()
+      const candidate = pointerDropCandidateAt(event.clientX, event.clientY)
+      if (
+        candidate === null ||
+        candidate.kind === 'file' ||
+        gesture.source.generation !== generationRef.current ||
+        !isValidDrop(gesture.source, candidate.entryId)
+      ) {
+        return
+      }
+
+      void performPointerMove(gesture.source, candidate.entryId)
+    },
+    [isValidDrop, performPointerMove],
+  )
+
+  const cancelPointerDrag = useCallback((event?: PointerEvent) => {
+    const gesture = pointerGestureRef.current
+    if (
+      gesture === null ||
+      (event !== undefined && gesture.pointerId !== event.pointerId)
+    ) {
+      return
+    }
+    pointerGestureRef.current = null
+    setDropTarget(null)
+    try {
+      if (gesture.captureTarget.hasPointerCapture(gesture.pointerId)) {
+        gesture.captureTarget.releasePointerCapture(gesture.pointerId)
+      }
+    } catch {
+      // Detached capture targets release automatically.
+    }
+  }, [])
+
+  useEffect(() => {
+    window.addEventListener('pointermove', updatePointerDrag, {
+      capture: true,
+      passive: false,
+    })
+    window.addEventListener('pointerup', finishPointerDrag, true)
+    window.addEventListener('pointercancel', cancelPointerDrag, true)
+    return () => {
+      window.removeEventListener('pointermove', updatePointerDrag, true)
+      window.removeEventListener('pointerup', finishPointerDrag, true)
+      window.removeEventListener('pointercancel', cancelPointerDrag, true)
+      cancelPointerDrag()
+    }
+  }, [cancelPointerDrag, finishPointerDrag, updatePointerDrag])
+
+  const suppressCompletedDragClick = useCallback(
+    (event: ReactMouseEvent<HTMLElement>, entryId: string) => {
+      const suppressed = suppressedClickRef.current
+      if (
+        suppressed === null ||
+        suppressed.entryId !== entryId ||
+        suppressed.expiresAt < Date.now()
+      ) {
+        if (
+          suppressed?.expiresAt !== undefined &&
+          suppressed.expiresAt < Date.now()
+        ) {
+          suppressedClickRef.current = null
+        }
+        return
+      }
+      suppressedClickRef.current = null
+      event.preventDefault()
+      event.stopPropagation()
+    },
+    [],
+  )
+
   const adoptFolderRef = useRef(adoptFolder)
   adoptFolderRef.current = adoptFolder
   useEffect(() => {
-    if (typeof __E2E__ === 'undefined' || !__E2E__) {
-      return
-    }
+    if (typeof __E2E__ === 'undefined' || !__E2E__) return
     ;(window as Window & {
       __alizarinFolder?: { adopt: (result: OpenedFolder) => void }
     }).__alizarinFolder = {
@@ -351,72 +956,108 @@ export function FilesSidebar({
     }
   }, [])
 
+  if (folder === null) {
+    return (
+      <div className="px-2 py-1.5" data-testid="files-tab">
+        <p
+          className="m-0 text-[10.5px] leading-[1.5] text-faint"
+          data-testid="files-empty"
+        >
+          No folder
+        </p>
+        {folderError !== null ? (
+          <InlineError testId="files-error">{folderError}</InlineError>
+        ) : null}
+      </div>
+    )
+  }
+
+  const actions: TreeActions = {
+    expanded,
+    childrenByParent,
+    loadingParents,
+    parentErrors,
+    activeEntryId,
+    inlineEdit,
+    dropTarget,
+    onToggleFolder: toggleFolder,
+    onOpenFile: (entryId) => void handleFileClick(entryId),
+    onOpenInNewWindow,
+    onBeginCreate: beginCreate,
+    onBeginRename: beginRename,
+    onReveal: (entryId) => void handleReveal(entryId),
+    onTrash: (entry, parentEntryId) => void handleTrash(entry, parentEntryId),
+    onInlineValueChange: (value) =>
+      setInlineEdit((current) =>
+        current === null ? null : { ...current, value, error: null },
+      ),
+    onCommitInlineEdit: () => void commitInlineEdit(),
+    onCancelInlineEdit: cancelInlineEdit,
+    onPointerDown: beginPointerDrag,
+    onClickCapture: suppressCompletedDragClick,
+  }
+
+  const rootDropState =
+    dropTarget !== null && dropTarget.entryId === null
+      ? dropTarget.valid
+        ? 'valid'
+        : 'invalid'
+      : undefined
+
   return (
-    <div className="px-2 py-1.5" data-testid="files-tab">
-      {folder === null ? (
-        <div className="flex flex-col gap-2">
-          <p
-            className="m-0 text-[10.5px] leading-[1.5] text-faint"
-            data-testid="files-empty"
-          >
-            No folder
-          </p>
-          {folderError !== null ? (
-            <p
-              className="m-0 text-[10px] leading-[1.5] text-accent-strong"
-              data-testid="files-error"
-            >
-              {folderError}
-            </p>
-          ) : null}
-        </div>
-      ) : (
+    <ContextMenu>
+      <ContextMenuTrigger
+        className={cn(
+          'block min-h-full px-2 py-1.5 outline-none',
+          rootDropState === 'valid' &&
+            'rounded-[7px] bg-muted ring-1 ring-signal/45',
+          rootDropState === 'invalid' &&
+            'cursor-no-drop rounded-[7px] bg-muted/50 ring-1 ring-accent-strong/30',
+        )}
+        data-testid="files-tab"
+        data-drop-state={rootDropState}
+        data-files-drop-kind="root"
+      >
         <div className="flex flex-col gap-[9px]">
           <SidebarMenu>
             <FolderHeader displayName={folder.displayName} />
           </SidebarMenu>
           {folderError !== null ? (
-            <p
-              className="m-0 text-[10px] leading-[1.5] text-accent-strong"
-              data-testid="files-error"
-            >
-              {folderError}
-            </p>
+            <InlineError testId="files-error">{folderError}</InlineError>
           ) : null}
-          <SidebarMenu>
+          <SidebarMenu data-testid="files-tree">
             {folder.children.map((child) => (
               <SidebarMenuItem key={child.id}>
                 <FileTreeNode
                   child={child}
+                  parentEntryId={null}
                   depth={0}
-                  expanded={expanded}
-                  childrenByParent={childrenByParent}
-                  loadingParents={loadingParents}
-                  parentErrors={parentErrors}
-                  activeEntryId={activeEntryId}
-                  onToggleFolder={(c, open) => void toggleFolder(c, open)}
-                  onOpenFile={(id) => void handleFileClick(id)}
+                  actions={actions}
                 />
               </SidebarMenuItem>
             ))}
+            {inlineEdit !== null &&
+            inlineEdit.kind !== 'rename' &&
+            inlineEdit.parentEntryId === null ? (
+              <SidebarMenuItem>
+                <InlineEditorRow edit={inlineEdit} depth={0} actions={actions} />
+              </SidebarMenuItem>
+            ) : null}
           </SidebarMenu>
           {entryError !== null ? (
-            <p
-              className="m-0 text-[10px] leading-[1.5] text-accent-strong"
-              data-testid="files-error"
-            >
-              {entryError}
-            </p>
+            <InlineError testId="files-error">{entryError}</InlineError>
           ) : null}
         </div>
-      )}
-    </div>
+      </ContextMenuTrigger>
+      <FilesContextMenuContent
+        kind="root"
+        onCreateFile={() => beginCreate('create-file', null)}
+        onCreateFolder={() => beginCreate('create-folder', null)}
+      />
+    </ContextMenu>
   )
 }
 
-/**
- * R8 quiet folder header: display name of current workspace/folder root.
- */
 function FolderHeader({ displayName }: { displayName: string }) {
   return (
     <SidebarMenuItem>
@@ -432,113 +1073,183 @@ function FolderHeader({ displayName }: { displayName: string }) {
   )
 }
 
-type TreeNodeProps = {
-  child: FolderChild
-  depth: number
+type TreeActions = {
   expanded: ReadonlySet<string>
   childrenByParent: ReadonlyMap<string, FolderChild[]>
   loadingParents: ReadonlySet<string>
   parentErrors: ReadonlyMap<string, string>
   activeEntryId: string | null
+  inlineEdit: InlineEdit | null
+  dropTarget: DropTarget | null
   onToggleFolder: (child: FolderChild, open: boolean) => void
   onOpenFile: (entryId: string) => void
+  onOpenInNewWindow?: OpenInNewWindowSeam
+  onBeginCreate: (
+    kind: 'create-file' | 'create-folder',
+    parentEntryId: string | null,
+  ) => void
+  onBeginRename: (entry: FolderChild, parentEntryId: string | null) => void
+  onReveal: (entryId: string) => void
+  onTrash: (entry: FolderChild, parentEntryId: string | null) => void
+  onInlineValueChange: (value: string) => void
+  onCommitInlineEdit: () => void
+  onCancelInlineEdit: () => void
+  onPointerDown: (
+    event: ReactPointerEvent<HTMLElement>,
+    entry: FolderChild,
+    sourceParent: string | null,
+  ) => void
+  onClickCapture: (
+    event: ReactMouseEvent<HTMLElement>,
+    entryId: string,
+  ) => void
 }
 
-/**
- * One lazy tree node composed from shadcn Sidebar menu + Collapsible
- * primitives: a folder row (Collapsible disclosure, lazy-loaded children) or
- * a file row (filename only, restrained active emphasis). No connector lines
- * or tree decorations (R6_FOLDER_SIDEBAR.md §7).
- */
 function FileTreeNode({
   child,
+  parentEntryId,
   depth,
-  expanded,
-  childrenByParent,
-  loadingParents,
-  parentErrors,
-  activeEntryId,
-  onToggleFolder,
-  onOpenFile,
-}: TreeNodeProps) {
-  if (child.kind === 'folder') {
-    const isExpanded = expanded.has(child.id)
-    const isLoading = loadingParents.has(child.id)
-    const error = parentErrors.get(child.id)
-    const children = childrenByParent.get(child.id)
+  actions,
+}: {
+  child: FolderChild
+  parentEntryId: string | null
+  depth: number
+  actions: TreeActions
+}) {
+  const isEditing =
+    actions.inlineEdit?.kind === 'rename' &&
+    actions.inlineEdit.entry.id === child.id
+  const targetState =
+    actions.dropTarget?.entryId === child.id
+      ? actions.dropTarget.valid
+        ? 'valid'
+        : 'invalid'
+      : undefined
+
+  if (isEditing && actions.inlineEdit?.kind === 'rename') {
     return (
-      <Collapsible
-        open={isExpanded}
-        onOpenChange={(open) => onToggleFolder(child, open)}
-        className="group/collapsible"
-      >
-        <CollapsibleTrigger
-          render={
-            <SidebarMenuButton
-              data-testid="folder-row"
-              data-entry-id={child.id}
-              className="gap-1 px-1.5"
-            >
-              <ChevronRight
-                aria-hidden="true"
-                className={cn(
-                  'size-3 shrink-0 text-faint transition-transform group-data-open/collapsible:rotate-90',
-                )}
-              />
-              <span className="truncate">{child.name}</span>
-            </SidebarMenuButton>
-          }
-        />
-        <CollapsibleContent>
-          <SidebarMenuSub>
-            {isLoading ? (
-              <SidebarMenuSubItem>
-                <span className="block px-2 py-0.5 text-[10px] leading-[1.5] text-faint">
-                  Loading…
-                </span>
-              </SidebarMenuSubItem>
-            ) : null}
-            {error !== undefined && !isLoading ? (
-              <SidebarMenuSubItem>
-                <span
-                  className="block px-2 py-0.5 text-[10px] leading-[1.5] text-accent-strong"
-                  data-testid="folder-load-error"
-                >
-                  {error}
-                </span>
-              </SidebarMenuSubItem>
-            ) : null}
-            {children !== undefined && !isLoading
-              ? children.map((nested) => (
-                  <SidebarMenuSubItem key={nested.id}>
-                    <FileTreeNode
-                      child={nested}
-                      depth={depth + 1}
-                      expanded={expanded}
-                      childrenByParent={childrenByParent}
-                      loadingParents={loadingParents}
-                      parentErrors={parentErrors}
-                      activeEntryId={activeEntryId}
-                      onToggleFolder={onToggleFolder}
-                      onOpenFile={onOpenFile}
-                    />
-                  </SidebarMenuSubItem>
-                ))
-              : null}
-          </SidebarMenuSub>
-        </CollapsibleContent>
-      </Collapsible>
+      <InlineEditorRow
+        edit={actions.inlineEdit}
+        depth={depth}
+        actions={actions}
+      />
     )
   }
 
-  const isActive = activeEntryId === child.id
+  if (child.kind === 'folder') {
+    const isExpanded = actions.expanded.has(child.id)
+    const isLoading = actions.loadingParents.has(child.id)
+    const error = actions.parentErrors.get(child.id)
+    const children = actions.childrenByParent.get(child.id)
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger className="block w-full">
+          <Collapsible
+            open={isExpanded}
+            onOpenChange={(open) => actions.onToggleFolder(child, open)}
+            className="group/collapsible"
+          >
+            <CollapsibleTrigger
+              render={
+                <SidebarMenuButton
+                  data-testid="folder-row"
+                  data-entry-id={child.id}
+                  data-drop-state={targetState}
+                  data-files-drop-kind="folder"
+                  onPointerDown={(event) =>
+                    actions.onPointerDown(event, child, parentEntryId)
+                  }
+                  onClickCapture={(event) =>
+                    actions.onClickCapture(event, child.id)
+                  }
+                  className={cn(
+                    'gap-1 px-1.5',
+                    targetState === 'valid' &&
+                      'bg-muted ring-1 ring-inset ring-signal/45',
+                    targetState === 'invalid' &&
+                      'cursor-no-drop bg-muted/50 ring-1 ring-inset ring-accent-strong/30',
+                  )}
+                >
+                  <ChevronRight
+                    aria-hidden="true"
+                    className="size-3 shrink-0 text-faint transition-transform group-data-open/collapsible:rotate-90"
+                  />
+                  <span className="truncate">{child.name}</span>
+                </SidebarMenuButton>
+              }
+            />
+            <CollapsibleContent>
+              <SidebarMenuSub>
+                {isLoading ? (
+                  <SidebarMenuSubItem>
+                    <span className="block px-2 py-0.5 text-[10px] leading-[1.5] text-faint">
+                      Loading…
+                    </span>
+                  </SidebarMenuSubItem>
+                ) : null}
+                {error !== undefined && !isLoading ? (
+                  <SidebarMenuSubItem>
+                    <InlineError testId="folder-load-error">{error}</InlineError>
+                  </SidebarMenuSubItem>
+                ) : null}
+                {children !== undefined && !isLoading
+                  ? children.map((nested) => (
+                      <SidebarMenuSubItem key={nested.id}>
+                        <FileTreeNode
+                          child={nested}
+                          parentEntryId={child.id}
+                          depth={depth + 1}
+                          actions={actions}
+                        />
+                      </SidebarMenuSubItem>
+                    ))
+                  : null}
+                {actions.inlineEdit !== null &&
+                actions.inlineEdit.kind !== 'rename' &&
+                actions.inlineEdit.parentEntryId === child.id ? (
+                  <SidebarMenuSubItem>
+                    <InlineEditorRow
+                      edit={actions.inlineEdit}
+                      depth={depth + 1}
+                      actions={actions}
+                    />
+                  </SidebarMenuSubItem>
+                ) : null}
+              </SidebarMenuSub>
+            </CollapsibleContent>
+          </Collapsible>
+        </ContextMenuTrigger>
+        <FilesContextMenuContent
+          kind="folder"
+          onCreateFile={() => actions.onBeginCreate('create-file', child.id)}
+          onCreateFolder={() => actions.onBeginCreate('create-folder', child.id)}
+          onRename={() => actions.onBeginRename(child, parentEntryId)}
+          onReveal={() => actions.onReveal(child.id)}
+          onTrash={() => actions.onTrash(child, parentEntryId)}
+        />
+      </ContextMenu>
+    )
+  }
+
+  const isActive = actions.activeEntryId === child.id
   const sharedProps = {
     'data-testid': 'file-row',
     'data-entry-id': child.id,
+    'data-drop-state': targetState,
+    'data-files-drop-kind': 'file',
     'aria-current': isActive ? ('true' as const) : undefined,
     isActive,
-    onClick: () => onOpenFile(child.id),
-    className: cn('gap-1.5 px-1.5', isActive && 'text-foreground'),
+    onClick: () => actions.onOpenFile(child.id),
+    onPointerDown: (event: ReactPointerEvent<HTMLElement>) =>
+      actions.onPointerDown(event, child, parentEntryId),
+    onClickCapture: (event: ReactMouseEvent<HTMLElement>) =>
+      actions.onClickCapture(event, child.id),
+    className: cn(
+      'gap-1.5 px-1.5',
+      isActive && 'text-foreground',
+      targetState === 'invalid' &&
+        'cursor-no-drop bg-muted/50 ring-1 ring-inset ring-accent-strong/30',
+    ),
   }
   const content = (
     <>
@@ -552,36 +1263,183 @@ function FileTreeNode({
       <span className="truncate">{child.name}</span>
     </>
   )
-  if (depth === 0) {
-    return (
-      <SidebarMenuButton {...sharedProps}>{content}</SidebarMenuButton>
-    )
-  }
+
   return (
-    <SidebarMenuSubButton render={<button type="button" />} {...sharedProps}>
+    <ContextMenu>
+      <ContextMenuTrigger className="block w-full">
+        {depth === 0 ? (
+          <SidebarMenuButton {...sharedProps}>{content}</SidebarMenuButton>
+        ) : (
+          <SidebarMenuSubButton render={<button type="button" />} {...sharedProps}>
+            {content}
+          </SidebarMenuSubButton>
+        )}
+      </ContextMenuTrigger>
+      <FilesContextMenuContent
+        kind="file"
+        showOpenInNewWindow={actions.onOpenInNewWindow !== undefined}
+        onOpen={() => actions.onOpenFile(child.id)}
+        onOpenInNewWindow={
+          actions.onOpenInNewWindow === undefined
+            ? undefined
+            : () => void actions.onOpenInNewWindow?.(child.id)
+        }
+        onRename={() => actions.onBeginRename(child, parentEntryId)}
+        onReveal={() => actions.onReveal(child.id)}
+        onTrash={() => actions.onTrash(child, parentEntryId)}
+      />
+    </ContextMenu>
+  )
+}
+
+function InlineEditorRow({
+  edit,
+  depth,
+  actions,
+}: {
+  edit: InlineEdit
+  depth: number
+  actions: TreeActions
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  useEffect(() => {
+    inputRef.current?.focus()
+    inputRef.current?.select()
+  }, [])
+
+  const content = (
+    <div
+      className="flex min-w-0 flex-1 flex-col gap-0.5 py-0.5"
+      data-testid="files-inline-editor"
+      data-edit-kind={edit.kind}
+    >
+      <Input
+        ref={inputRef}
+        value={edit.value}
+        disabled={edit.busy}
+        aria-label={edit.kind === 'rename' ? 'Rename item' : 'New item name'}
+        className="h-6 min-w-0 select-text rounded-[5px] px-1.5 text-[10.5px] shadow-none"
+        onChange={(event) => actions.onInlineValueChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            event.stopPropagation()
+            actions.onCommitInlineEdit()
+          } else if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            actions.onCancelInlineEdit()
+          }
+        }}
+        onBlur={actions.onCancelInlineEdit}
+      />
+      {edit.error !== null ? (
+        <span
+          className="px-1 text-[9px] leading-[1.35] text-accent-strong"
+          data-testid="files-inline-error"
+        >
+          {edit.error}
+        </span>
+      ) : null}
+    </div>
+  )
+
+  return depth === 0 ? (
+    <SidebarMenuButton render={<div />} className="h-auto min-h-7 px-1.5">
+      {content}
+    </SidebarMenuButton>
+  ) : (
+    <SidebarMenuSubButton render={<div />} className="h-auto min-h-7 px-1.5">
       {content}
     </SidebarMenuSubButton>
   )
 }
 
-function isOpenFolderError(
-  error: unknown,
-): error is { kind: 'read-failed' | 'recovery-error' } {
+function FilesContextMenuContent({
+  kind,
+  showOpenInNewWindow = false,
+  onOpen,
+  onOpenInNewWindow,
+  onCreateFile,
+  onCreateFolder,
+  onRename,
+  onReveal,
+  onTrash,
+}: {
+  kind: 'file' | 'folder' | 'root'
+  showOpenInNewWindow?: boolean
+  onOpen?: () => void
+  onOpenInNewWindow?: () => void
+  onCreateFile?: () => void
+  onCreateFolder?: () => void
+  onRename?: () => void
+  onReveal?: () => void
+  onTrash?: () => void
+}) {
+  const windows = document.documentElement.dataset.platform === 'windows'
+  const revealLabel = windows ? 'Show in File Explorer' : 'Show in Finder'
+  const trashLabel = windows ? 'Move to Recycle Bin' : 'Move to Trash'
+
   return (
-    typeof error === 'object' &&
-    error !== null &&
-    'kind' in error &&
-    ((error as { kind: unknown }).kind === 'read-failed' ||
-      (error as { kind: unknown }).kind === 'recovery-error')
+    <ContextMenuContent
+      data-testid={`files-context-${kind}`}
+      finalFocus={false}
+    >
+      {kind === 'file' ? (
+        <>
+          <ContextMenuItem onClick={onOpen}>Open</ContextMenuItem>
+          {showOpenInNewWindow && onOpenInNewWindow !== undefined ? (
+            <ContextMenuItem onClick={onOpenInNewWindow}>
+              Open in New Window
+            </ContextMenuItem>
+          ) : null}
+          <ContextMenuItem onClick={onRename}>Rename</ContextMenuItem>
+          <ContextMenuItem onClick={onReveal}>{revealLabel}</ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem variant="destructive" onClick={onTrash}>
+            {trashLabel}
+          </ContextMenuItem>
+        </>
+      ) : null}
+      {kind === 'folder' ? (
+        <>
+          <ContextMenuItem onClick={onCreateFile}>
+            New Markdown File
+          </ContextMenuItem>
+          <ContextMenuItem onClick={onCreateFolder}>New Folder</ContextMenuItem>
+          <ContextMenuItem onClick={onRename}>Rename</ContextMenuItem>
+          <ContextMenuItem onClick={onReveal}>{revealLabel}</ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem variant="destructive" onClick={onTrash}>
+            {trashLabel}
+          </ContextMenuItem>
+        </>
+      ) : null}
+      {kind === 'root' ? (
+        <>
+          <ContextMenuItem onClick={onCreateFile}>
+            New Markdown File
+          </ContextMenuItem>
+          <ContextMenuItem onClick={onCreateFolder}>New Folder</ContextMenuItem>
+        </>
+      ) : null}
+    </ContextMenuContent>
   )
 }
 
-/** Typed folder `recovery-error` narrow guard (review blocker 4). */
-function isRecoveryError(error: unknown): boolean {
+function InlineError({
+  children,
+  testId,
+}: {
+  children: ReactNode
+  testId: string
+}) {
   return (
-    typeof error === 'object' &&
-    error !== null &&
-    'kind' in error &&
-    (error as { kind: unknown }).kind === 'recovery-error'
+    <p
+      className="m-0 text-[10px] leading-[1.5] text-accent-strong"
+      data-testid={testId}
+    >
+      {children}
+    </p>
   )
 }

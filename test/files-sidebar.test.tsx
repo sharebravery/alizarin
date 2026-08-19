@@ -46,21 +46,122 @@ let container: HTMLElement
 let root: Root
 let onRecoveryError: ReturnType<typeof vi.fn>
 
+type SidebarCallbacks = {
+  onRenameEntry?: ReturnType<typeof vi.fn>
+  onMoveEntry?: ReturnType<typeof vi.fn>
+  onTrashActiveDocument?: ReturnType<typeof vi.fn>
+  onOpenInNewWindow?: ReturnType<typeof vi.fn>
+}
+
 function renderSidebar(
   onOpenFolderEntry: (id: string) => Promise<FolderEntryOpenOutcome>,
   sessionId: string | null = null,
+  callbacks: SidebarCallbacks = {},
 ) {
+  const onRenameEntry =
+    callbacks.onRenameEntry ??
+    vi.fn().mockResolvedValue({
+      kind: 'unchanged',
+      entryId: 'unchanged.md',
+    })
+  const onMoveEntry =
+    callbacks.onMoveEntry ??
+    vi.fn().mockResolvedValue({
+      kind: 'unchanged',
+      entryId: 'unchanged.md',
+    })
+  const onTrashActiveDocument =
+    callbacks.onTrashActiveDocument ??
+    vi.fn().mockResolvedValue({ kind: 'trashed' })
   act(() => {
     root.render(
       <SidebarProvider>
         <FilesSidebar
           sessionId={sessionId}
           onOpenFolderEntry={onOpenFolderEntry}
+          onRenameEntry={onRenameEntry}
+          onMoveEntry={onMoveEntry}
+          onTrashActiveDocument={onTrashActiveDocument}
+          onOpenInNewWindow={callbacks.onOpenInNewWindow}
           onRecoveryError={onRecoveryError}
         />
       </SidebarProvider>,
     )
   })
+}
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    'value',
+  )?.set
+  setter?.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+function key(input: HTMLInputElement, value: string): void {
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true }))
+}
+
+function contextMenu(target: Element): void {
+  target.dispatchEvent(
+    new MouseEvent('contextmenu', {
+      bubbles: true,
+      clientX: 20,
+      clientY: 20,
+    }),
+  )
+}
+
+function menuItem(label: string): HTMLElement | null {
+  return [...document.querySelectorAll<HTMLElement>('[data-slot="context-menu-item"]')]
+    .find((item) => item.textContent === label) ?? null
+}
+
+let pointerHit: Element | null = null
+
+function pointerEvent(
+  target: EventTarget,
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  options: {
+    clientX?: number
+    clientY?: number
+    pointerId?: number
+    button?: number
+    isPrimary?: boolean
+    hit?: Element | null
+  } = {},
+): void {
+  pointerHit = options.hit ?? (target instanceof Element ? target : null)
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperties(event, {
+    clientX: { value: options.clientX ?? (type === 'pointerdown' ? 0 : 10) },
+    clientY: { value: options.clientY ?? 0 },
+    pointerId: { value: options.pointerId ?? 7 },
+    button: { value: options.button ?? 0 },
+    isPrimary: { value: options.isPrimary ?? true },
+  })
+  target.dispatchEvent(event)
+}
+
+function pointerDrag(source: Element, destination: Element): void {
+  pointerEvent(source, 'pointerdown', { clientX: 0, clientY: 0 })
+  pointerEvent(window, 'pointermove', {
+    clientX: 10,
+    clientY: 0,
+    hit: destination,
+  })
+}
+
+function deferred<T>(): {
+  promise: Promise<T>
+  resolve: (value: T) => void
+} {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((next) => {
+    resolve = next
+  })
+  return { promise, resolve }
 }
 
 async function flush(count = 6): Promise<void> {
@@ -85,14 +186,16 @@ const SUB_CHILDREN: ListFolderChildrenResult = {
 }
 
 function fileRow(entryId: string): HTMLElement | null {
-  return document.querySelector(
-    `[data-testid="file-row"][data-entry-id="${entryId}"]`,
+  return (
+    [...document.querySelectorAll<HTMLElement>('[data-testid="file-row"]')]
+      .find((row) => row.dataset.entryId === entryId) ?? null
   )
 }
 
 function folderRow(entryId: string): HTMLElement | null {
-  return document.querySelector(
-    `[data-testid="folder-row"][data-entry-id="${entryId}"]`,
+  return (
+    [...document.querySelectorAll<HTMLElement>('[data-testid="folder-row"]')]
+      .find((row) => row.dataset.entryId === entryId) ?? null
   )
 }
 
@@ -115,6 +218,11 @@ describe('FilesSidebar', () => {
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
+    pointerHit = null
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: vi.fn(() => pointerHit),
+    })
   })
 
   afterEach(() => {
@@ -122,6 +230,7 @@ describe('FilesSidebar', () => {
       root?.unmount()
     })
     container?.remove()
+    delete document.documentElement.dataset.platform
   })
 
   it('shows the quiet empty state when no folder is attached', () => {
@@ -147,6 +256,7 @@ describe('FilesSidebar', () => {
 
     renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
     await flush()
+    mockedInvoke.mockClear()
 
     expect(document.querySelector('[data-testid="files-folder-name"]')?.textContent).toBe('Alizarin')
     expect(folderRow('sub')).not.toBeNull()
@@ -306,5 +416,789 @@ describe('FilesSidebar', () => {
 
     expect(onRecoveryError).not.toHaveBeenCalled()
     expect(errorText()).toBe('Could not read this folder.')
+  })
+
+  it('renders the approved file/folder/root context-menu IA with no permanent Files toolbar', async () => {
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        const parent = (args as { parentEntryId?: string } | undefined)?.parentEntryId
+        return Promise.resolve(parent === 'sub' ? SUB_CHILDREN : { kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'revealed' })
+    })
+    const onOpenInNewWindow = vi.fn()
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+      onOpenInNewWindow,
+    })
+    await flush()
+
+    expect(menuItem('New Markdown File')).toBeNull()
+
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    expect(document.querySelector('[data-testid="files-context-file"]')).not.toBeNull()
+    expect(menuItem('Open')).not.toBeNull()
+    expect(menuItem('Open in New Window')).not.toBeNull()
+    expect(menuItem('Rename')).not.toBeNull()
+    expect(menuItem('Show in Finder')).not.toBeNull()
+    expect(menuItem('Move to Trash')).not.toBeNull()
+    act(() => menuItem('Open in New Window')?.click())
+    await flush()
+    expect(onOpenInNewWindow).toHaveBeenCalledWith('a.md')
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await flush()
+    act(() => contextMenu(folderRow('sub')!))
+    await flush()
+    expect(document.querySelector('[data-testid="files-context-folder"]')).not.toBeNull()
+    expect(menuItem('New Markdown File')).not.toBeNull()
+    expect(menuItem('New Folder')).not.toBeNull()
+    expect(menuItem('Open')).toBeNull()
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await flush()
+    act(() => contextMenu(document.querySelector('[data-testid="files-tree"]')!))
+    await flush()
+    expect(document.querySelector('[data-testid="files-context-root"]')).not.toBeNull()
+    expect(menuItem('New Markdown File')).not.toBeNull()
+    expect(menuItem('New Folder')).not.toBeNull()
+    expect(menuItem('Rename')).toBeNull()
+  })
+
+  it('hides Open in New Window when the C1 callback seam is not live', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    await flush()
+
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    expect(menuItem('Open in New Window')).toBeNull()
+  })
+
+  it('creates a normalized Markdown file on Enter, refreshes its parent, then uses the existing Open lifecycle', async () => {
+    const order: string[] = []
+    let created = false
+    const onOpenFolderEntry = vi.fn().mockImplementation(async () => {
+      order.push('open')
+      return { kind: 'canceled' }
+    })
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        if (created) order.push('refresh')
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      if (cmd === 'create_markdown_file') {
+        created = true
+        return Promise.resolve({ kind: 'created', entryId: 'Notes.md' })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(onOpenFolderEntry)
+    await flush()
+
+    act(() => contextMenu(document.querySelector('[data-testid="files-tree"]')!))
+    await flush()
+    act(() => menuItem('New Markdown File')?.click())
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => setInputValue(input, 'Notes'))
+    act(() => key(input, 'Enter'))
+    await flush(12)
+
+    expect(mockedInvoke).toHaveBeenCalledWith('create_markdown_file', {
+      parentEntryId: null,
+      fileName: 'Notes.md',
+    })
+    const calls = mockedInvoke.mock.calls.map(([cmd]) => cmd)
+    expect(order).toEqual(['refresh', 'open'])
+    expect(onOpenFolderEntry).toHaveBeenCalledWith('Notes.md')
+    // Open cancellation does not issue any compensating trash/delete call.
+    expect(calls).not.toContain('trash_entry')
+  })
+
+  it('preserves existing .md and .markdown extensions when creating files', async () => {
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      if (cmd === 'create_markdown_file') {
+        return Promise.resolve({
+          kind: 'created',
+          entryId: String(args?.fileName),
+        })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    await flush()
+
+    for (const fileName of ['Already.md', 'Long.markdown']) {
+      act(() => contextMenu(document.querySelector('[data-testid="files-tree"]')!))
+      await flush()
+      act(() => menuItem('New Markdown File')?.click())
+      await flush()
+      const input = document.querySelector<HTMLInputElement>(
+        '[data-testid="files-inline-editor"] input',
+      )!
+      act(() => setInputValue(input, fileName))
+      act(() => key(input, 'Enter'))
+      await flush(12)
+    }
+
+    const createdNames = mockedInvoke.mock.calls
+      .filter(([cmd]) => cmd === 'create_markdown_file')
+      .map(([, args]) => (args as { fileName: string }).fileName)
+    expect(createdNames).toEqual(['Already.md', 'Long.markdown'])
+  })
+
+  it('creates a folder inline, refreshes only its parent, and does not Open it', async () => {
+    const onOpenFolderEntry = vi.fn().mockResolvedValue({ kind: 'canceled' })
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      if (cmd === 'create_folder') {
+        return Promise.resolve({ kind: 'created', entryId: 'Archive' })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(onOpenFolderEntry)
+    await flush()
+    mockedInvoke.mockClear()
+
+    act(() => contextMenu(document.querySelector('[data-testid="files-tree"]')!))
+    await flush()
+    act(() => menuItem('New Folder')?.click())
+    await flush()
+    const input = document.querySelector<HTMLInputElement>(
+      '[data-testid="files-inline-editor"] input',
+    )!
+    act(() => setInputValue(input, 'Archive'))
+    act(() => key(input, 'Enter'))
+    await flush(12)
+
+    expect(mockedInvoke).toHaveBeenCalledWith('create_folder', {
+      parentEntryId: null,
+      folderName: 'Archive',
+    })
+    expect(mockedInvoke).toHaveBeenCalledWith('list_folder_children')
+    expect(onOpenFolderEntry).not.toHaveBeenCalled()
+  })
+
+  it('cancels inline create on Escape or blur and keeps invalid extensions inline', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    await flush()
+    mockedInvoke.mockClear()
+
+    act(() => contextMenu(document.querySelector('[data-testid="files-tree"]')!))
+    await flush()
+    act(() => menuItem('New Markdown File')?.click())
+    await flush()
+    let input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => key(input, 'Escape'))
+    expect(document.querySelector('[data-testid="files-inline-editor"]')).toBeNull()
+
+    act(() => contextMenu(document.querySelector('[data-testid="files-tree"]')!))
+    await flush()
+    act(() => menuItem('New Markdown File')?.click())
+    await flush()
+    input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => input.blur())
+    expect(document.querySelector('[data-testid="files-inline-editor"]')).toBeNull()
+
+    act(() => contextMenu(document.querySelector('[data-testid="files-tree"]')!))
+    await flush()
+    act(() => menuItem('New Markdown File')?.click())
+    await flush()
+    input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => setInputValue(input, 'Notes.txt'))
+    act(() => key(input, 'Enter'))
+    await flush()
+    expect(document.querySelector('[data-testid="files-inline-error"]')?.textContent).toBe(
+      'Use .md or .markdown.',
+    )
+    expect(mockedInvoke.mock.calls.map(([cmd]) => cmd)).not.toContain(
+      'create_markdown_file',
+    )
+  })
+
+  it('keeps create collision/invalid-name failures inline for correction', async () => {
+    let createAttempt = 0
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      if (cmd === 'create_markdown_file') {
+        createAttempt += 1
+        return Promise.reject(
+          createAttempt === 1
+            ? { kind: 'exists', entryId: 'a.md' }
+            : { kind: 'invalid-name', message: 'reserved' },
+        )
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    await flush()
+    mockedInvoke.mockClear()
+
+    act(() => contextMenu(document.querySelector('[data-testid="files-tree"]')!))
+    await flush()
+    act(() => menuItem('New Markdown File')?.click())
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => setInputValue(input, 'a.md'))
+    act(() => key(input, 'Enter'))
+    await flush()
+
+    expect(document.querySelector('[data-testid="files-inline-editor"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="files-inline-error"]')?.textContent).toBe(
+      'That name is already in use.',
+    )
+    expect(mockedInvoke).toHaveBeenCalledWith('list_folder_children')
+    expect(mockedInvoke).toHaveBeenCalledWith('folder_snapshot')
+
+    mockedInvoke.mockClear()
+    act(() => setInputValue(input, 'reserved.md'))
+    act(() => key(input, 'Enter'))
+    await flush()
+    expect(document.querySelector('[data-testid="files-inline-editor"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="files-inline-error"]')?.textContent).toBe(
+      'Choose a valid name.',
+    )
+    expect(mockedInvoke).toHaveBeenCalledWith('list_folder_children')
+    expect(mockedInvoke).toHaveBeenCalledWith('folder_snapshot')
+  })
+
+  it('handles rename unchanged, collision correction, and case-only success through the controller seam', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: 'a.md' })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const onRenameEntry = vi
+      .fn()
+      .mockResolvedValueOnce({ kind: 'unchanged', entryId: 'a.md' })
+      .mockResolvedValueOnce({ kind: 'collision', entryId: 'A.md' })
+      .mockResolvedValueOnce({
+        kind: 'moved',
+        entryId: 'A.MD',
+        sessionId: 'session-1',
+      })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), 'session-1', {
+      onRenameEntry,
+    })
+    await flush()
+
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    act(() => menuItem('Rename')?.click())
+    await flush()
+    let input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => key(input, 'Enter'))
+    await flush()
+    expect(onRenameEntry).toHaveBeenNthCalledWith(1, 'a.md', 'a.md')
+    expect(document.querySelector('[data-testid="files-inline-editor"]')).toBeNull()
+
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    act(() => menuItem('Rename')?.click())
+    await flush()
+    input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => setInputValue(input, 'A.md'))
+    mockedInvoke.mockClear()
+    act(() => key(input, 'Enter'))
+    await flush()
+    expect(document.querySelector('[data-testid="files-inline-editor"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="files-inline-error"]')?.textContent).toBe(
+      'That name is already in use.',
+    )
+    expect(mockedInvoke).toHaveBeenCalledWith('list_folder_children')
+    expect(mockedInvoke).toHaveBeenCalledWith('folder_snapshot')
+
+    input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => setInputValue(input, 'A.MD'))
+    act(() => key(input, 'Enter'))
+    await flush(10)
+    expect(onRenameEntry).toHaveBeenNthCalledWith(3, 'a.md', 'A.MD')
+    expect(document.querySelector('[data-testid="files-inline-editor"]')).toBeNull()
+  })
+
+  it('invalidates in-flight subtree listings when a folder identity moves', async () => {
+    const oldListing = deferred<ListFolderChildrenResult>()
+    let subRequests = 0
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        const parent = (args as { parentEntryId?: string } | undefined)?.parentEntryId
+        if (parent === 'sub') {
+          subRequests += 1
+          return subRequests === 1
+            ? oldListing.promise
+            : Promise.resolve(SUB_CHILDREN)
+        }
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const onRenameEntry = vi.fn().mockResolvedValue({
+      kind: 'moved',
+      entryId: 'renamed',
+      sessionId: null,
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+      onRenameEntry,
+    })
+    await flush()
+
+    act(() => folderRow('sub')?.click())
+    await flush()
+    expect(subRequests).toBe(1)
+    act(() => contextMenu(folderRow('sub')!))
+    await flush()
+    act(() => menuItem('Rename')?.click())
+    await flush()
+    const input = document.querySelector<HTMLInputElement>(
+      '[data-testid="files-inline-editor"] input',
+    )!
+    act(() => setInputValue(input, 'renamed'))
+    act(() => key(input, 'Enter'))
+    await flush(10)
+
+    // Simulate the old relative id being recreated after the rename. The late
+    // result from its previous identity must be discarded, forcing a new Rust
+    // listing when the recreated branch expands.
+    await act(async () => {
+      oldListing.resolve({
+        kind: 'children',
+        children: [{ id: 'sub/stale.md', name: 'stale.md', kind: 'file' }],
+      })
+      await Promise.resolve()
+    })
+    act(() => folderRow('sub')?.click())
+    await flush()
+
+    expect(subRequests).toBe(2)
+    expect(fileRow('sub/stale.md')).toBeNull()
+    expect(fileRow('sub/nested.md')).not.toBeNull()
+  })
+
+  it('routes Trash from an exact-latest snapshot: active through controller, unopened directly with null guard', async () => {
+    let activeEntryId: string | null = 'a.md'
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      if (cmd === 'trash_entry') {
+        return Promise.resolve({ kind: 'trashed', followUp: null })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const onTrashActiveDocument = vi.fn().mockResolvedValue({ kind: 'trashed' })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), 'session-1', {
+      onTrashActiveDocument,
+    })
+    await flush()
+
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    act(() => menuItem('Move to Trash')?.click())
+    await flush(10)
+    expect(onTrashActiveDocument).toHaveBeenCalledWith('a.md')
+    expect(mockedInvoke.mock.calls.filter(([cmd]) => cmd === 'trash_entry')).toHaveLength(0)
+
+    activeEntryId = null
+    act(() => contextMenu(folderRow('sub')!))
+    await flush()
+    act(() => menuItem('Move to Trash')?.click())
+    await flush(10)
+    expect(mockedInvoke).toHaveBeenCalledWith('trash_entry', {
+      entryId: 'sub',
+      expectedSessionId: null,
+    })
+  })
+
+  it('fails closed on Trash protection/recovery outcomes, refreshes, and never retries mutation', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: 'a.md' })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const onTrashActiveDocument = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'protection-required',
+        message: 'stale exact-latest guard',
+      })
+      .mockResolvedValueOnce({ kind: 'recovery-error' })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), 'session-1', {
+      onTrashActiveDocument,
+    })
+    await flush()
+    const listingBefore = mockedInvoke.mock.calls.filter(
+      ([cmd]) => cmd === 'list_folder_children',
+    ).length
+
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    act(() => menuItem('Move to Trash')?.click())
+    await flush(10)
+    expect(onTrashActiveDocument).toHaveBeenCalledTimes(1)
+    expect(errorText()).toBe('The document changed. Nothing was moved to Trash.')
+    expect(
+      mockedInvoke.mock.calls.filter(([cmd]) => cmd === 'list_folder_children').length,
+    ).toBeGreaterThan(listingBefore)
+
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    act(() => menuItem('Move to Trash')?.click())
+    await flush(10)
+    expect(onTrashActiveDocument).toHaveBeenCalledTimes(2)
+    expect(onRecoveryError).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes Reveal through the typed platform seam without path data', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      if (cmd === 'reveal_entry') return Promise.resolve({ kind: 'revealed' })
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    await flush()
+
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    act(() => menuItem('Show in Finder')?.click())
+    await flush()
+    expect(mockedInvoke).toHaveBeenCalledWith('reveal_entry', { entryId: 'a.md' })
+  })
+
+  it('uses Explorer/Recycle Bin copy on Windows and keeps active-descendant rejection non-destructive', async () => {
+    document.documentElement.dataset.platform = 'windows'
+    let trashCalls = 0
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      if (cmd === 'trash_entry') {
+        trashCalls += 1
+        return Promise.reject({ kind: 'active-descendant', message: 'active child' })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    await flush()
+
+    act(() => contextMenu(folderRow('sub')!))
+    await flush()
+    expect(menuItem('Show in File Explorer')).not.toBeNull()
+    expect(menuItem('Move to Recycle Bin')).not.toBeNull()
+    act(() => menuItem('Move to Recycle Bin')?.click())
+    await flush(10)
+
+    expect(trashCalls).toBe(1)
+    expect(errorText()).toBe('Close documents in that folder first.')
+    expect(folderRow('sub')).not.toBeNull()
+  })
+
+  it('moves a file to a folder exactly once and refreshes source/destination branches plus active snapshot', async () => {
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        const parent = (args as { parentEntryId?: string } | undefined)?.parentEntryId
+        return Promise.resolve(parent === 'sub' ? SUB_CHILDREN : { kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const onMoveEntry = vi.fn().mockResolvedValue({
+      kind: 'moved',
+      entryId: 'sub/a.md',
+      sessionId: null,
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+      onMoveEntry,
+    })
+    await flush()
+    mockedInvoke.mockClear()
+    act(() => pointerDrag(fileRow('a.md')!, folderRow('sub')!))
+    expect(folderRow('sub')?.getAttribute('data-drop-state')).toBe('valid')
+    act(() => pointerEvent(window, 'pointerup', { clientX: 10, hit: folderRow('sub') }))
+    // Duplicate native delivery after the gesture is consumed is inert.
+    act(() => pointerEvent(window, 'pointerup', { clientX: 10, hit: folderRow('sub') }))
+    await flush(12)
+
+    expect(onMoveEntry).toHaveBeenCalledTimes(1)
+    expect(onMoveEntry).toHaveBeenCalledWith('a.md', 'sub')
+    expect(mockedInvoke).toHaveBeenCalledWith('list_folder_children')
+    expect(
+      mockedInvoke.mock.calls.some(
+        ([cmd, args]) =>
+          cmd === 'list_folder_children' &&
+          (args as { parentEntryId?: string } | undefined)?.parentEntryId === 'sub',
+      ),
+    ).toBe(true)
+    expect(
+      mockedInvoke.mock.calls.filter(([cmd]) => cmd === 'folder_snapshot').length,
+    ).toBe(1)
+    expect(document.querySelector('[data-drop-state="valid"]')).toBeNull()
+  })
+
+  it('supports root drops while rejecting file targets and folder self/descendants', async () => {
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        const parent = (args as { parentEntryId?: string } | undefined)?.parentEntryId
+        return Promise.resolve(parent === 'sub' ? SUB_CHILDREN : { kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const onMoveEntry = vi.fn().mockResolvedValue({
+      kind: 'moved',
+      entryId: 'nested.md',
+      sessionId: null,
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+      onMoveEntry,
+    })
+    await flush()
+    act(() => folderRow('sub')?.click())
+    await flush()
+
+    act(() =>
+      pointerDrag(
+        fileRow('sub/nested.md')!,
+        document.querySelector('[data-testid="files-tab"]')!,
+      ),
+    )
+    expect(document.querySelector('[data-testid="files-tab"]')?.getAttribute('data-drop-state')).toBe('valid')
+    act(() =>
+      pointerEvent(window, 'pointerup', {
+        clientX: 10,
+        hit: document.querySelector('[data-testid="files-tab"]'),
+      }),
+    )
+    await flush(10)
+    expect(onMoveEntry).toHaveBeenCalledWith('sub/nested.md', null)
+
+    onMoveEntry.mockClear()
+    act(() => pointerDrag(folderRow('sub')!, fileRow('a.md')!))
+    expect(fileRow('a.md')?.getAttribute('data-drop-state')).toBe('invalid')
+    act(() => pointerEvent(window, 'pointerup', { clientX: 10, hit: fileRow('a.md') }))
+    await flush()
+    expect(onMoveEntry).not.toHaveBeenCalled()
+
+    act(() => pointerDrag(folderRow('sub')!, folderRow('sub/inner')!))
+    expect(folderRow('sub/inner')?.getAttribute('data-drop-state')).toBe('invalid')
+    act(() =>
+      pointerEvent(window, 'pointerup', {
+        clientX: 10,
+        hit: folderRow('sub/inner'),
+      }),
+    )
+    await flush()
+    expect(onMoveEntry).not.toHaveBeenCalled()
+  })
+
+  it('treats Windows entry ids as opaque while refreshing structural parents and rejecting descendants', async () => {
+    const windowsRoot: FolderChild[] = [
+      { id: 'win\\sub', name: 'sub', kind: 'folder' },
+      { id: 'other', name: 'other', kind: 'folder' },
+    ]
+    const windowsChildren: FolderChild[] = [
+      { id: 'win\\sub\\inner', name: 'inner', kind: 'folder' },
+      { id: 'win\\sub\\note.md', name: 'note.md', kind: 'file' },
+    ]
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        const parent = (args as { parentEntryId?: string } | undefined)?.parentEntryId
+        return Promise.resolve({
+          kind: 'children',
+          children: parent === 'win\\sub' ? windowsChildren : windowsRoot,
+        })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const onMoveEntry = vi.fn().mockResolvedValue({
+      kind: 'moved',
+      entryId: 'note.md',
+      sessionId: null,
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+      onMoveEntry,
+    })
+    await flush()
+    act(() => folderRow('win\\sub')?.click())
+    await flush()
+
+    act(() =>
+      pointerDrag(folderRow('win\\sub')!, folderRow('win\\sub\\inner')!),
+    )
+    expect(folderRow('win\\sub\\inner')?.getAttribute('data-drop-state')).toBe(
+      'invalid',
+    )
+    act(() =>
+      pointerEvent(window, 'pointerup', {
+        clientX: 10,
+        hit: folderRow('win\\sub\\inner'),
+      }),
+    )
+    expect(onMoveEntry).not.toHaveBeenCalled()
+
+    mockedInvoke.mockClear()
+    act(() =>
+      pointerDrag(
+        fileRow('win\\sub\\note.md')!,
+        document.querySelector('[data-testid="files-tab"]')!,
+      ),
+    )
+    act(() =>
+      pointerEvent(window, 'pointerup', {
+        clientX: 10,
+        hit: document.querySelector('[data-testid="files-tab"]'),
+      }),
+    )
+    await flush(10)
+
+    expect(onMoveEntry).toHaveBeenCalledWith('win\\sub\\note.md', null)
+    expect(mockedInvoke).toHaveBeenCalledWith('list_folder_children', {
+      parentEntryId: 'win\\sub',
+    })
+    expect(mockedInvoke).toHaveBeenCalledWith('list_folder_children')
+  })
+
+  it('clears pointer presentation and consumes the gesture after a failed semantic move', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const onMoveEntry = vi.fn().mockResolvedValue({
+      kind: 'invalid-move',
+      message: 'rejected',
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+      onMoveEntry,
+    })
+    await flush()
+
+    act(() => pointerDrag(fileRow('a.md')!, folderRow('sub')!))
+    expect(folderRow('sub')?.getAttribute('data-drop-state')).toBe('valid')
+    act(() =>
+      pointerEvent(window, 'pointerup', { clientX: 10, hit: folderRow('sub') }),
+    )
+    await flush(10)
+
+    expect(onMoveEntry).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-drop-state="valid"]')).toBeNull()
+    expect(errorText()).toBe('That item can’t be moved there.')
+    act(() =>
+      pointerEvent(window, 'pointerup', { clientX: 10, hit: folderRow('sub') }),
+    )
+    expect(onMoveEntry).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores external/cross-window and stale replacement-state drops', async () => {
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    const onMoveEntry = vi.fn()
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+      onMoveEntry,
+    })
+    await flush()
+    // No local pointer gesture: external and another window's input is ignored.
+    act(() =>
+      pointerEvent(window, 'pointerup', { clientX: 10, hit: folderRow('sub') }),
+    )
+    expect(onMoveEntry).not.toHaveBeenCalled()
+
+    // A replacement Files subtree cannot retain the previous local token.
+    act(() => pointerDrag(fileRow('a.md')!, folderRow('sub')!))
+    act(() => {
+      root.unmount()
+      root = createRoot(container)
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), 'replacement', {
+      onMoveEntry,
+    })
+    await flush()
+    act(() =>
+      pointerEvent(window, 'pointerup', { clientX: 10, hit: folderRow('sub') }),
+    )
+    expect(onMoveEntry).not.toHaveBeenCalled()
   })
 })

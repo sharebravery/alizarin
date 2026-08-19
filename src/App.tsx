@@ -28,11 +28,13 @@ import {
 } from '@/platform'
 import type {
   DocumentLifecycleState,
+  FilesEntryMutationOutcome,
   FolderEntryOpenOutcome,
   LifecycleErrorChoice,
   LifecycleErrorSurface,
   NormalSaveOutcome,
   SaveAsDocumentOutcome,
+  TrashActiveDocumentOutcome,
 } from '@/lifecycle/document-lifecycle-controller'
 import { DocumentLifecycleController } from '@/lifecycle/document-lifecycle-controller'
 
@@ -552,6 +554,51 @@ function App() {
     [],
   )
 
+  const handleRenameFilesEntry = useCallback(
+    (
+      entryId: string,
+      newBasename: string,
+    ): Promise<FilesEntryMutationOutcome> => {
+      const controller = controllerRef.current
+      if (controller === null) {
+        return Promise.resolve({
+          kind: 'recovery-error',
+          message: 'document lifecycle controller unavailable',
+        })
+      }
+      return controller.renameFilesEntry(entryId, newBasename)
+    },
+    [],
+  )
+
+  const handleMoveFilesEntry = useCallback(
+    (
+      entryId: string,
+      destinationParentEntryId: string | null,
+    ): Promise<FilesEntryMutationOutcome> => {
+      const controller = controllerRef.current
+      if (controller === null) {
+        return Promise.resolve({
+          kind: 'recovery-error',
+          message: 'document lifecycle controller unavailable',
+        })
+      }
+      return controller.moveFilesEntry(entryId, destinationParentEntryId)
+    },
+    [],
+  )
+
+  const handleTrashActiveDocument = useCallback(
+    (entryId: string): Promise<TrashActiveDocumentOutcome> => {
+      const controller = controllerRef.current
+      if (controller === null) {
+        return Promise.resolve({ kind: 'recovery-error' })
+      }
+      return controller.trashActiveDocument(entryId)
+    },
+    [],
+  )
+
   const handleReportRecoveryError = useCallback(() => {
     controllerRef.current?.reportRecoveryError()
   }, [])
@@ -761,6 +808,9 @@ function App() {
         <Sidebar
           sessionId={lifecycleState?.sessionId ?? null}
           onOpenFolderEntry={handleOpenFolderEntry}
+          onRenameEntry={handleRenameFilesEntry}
+          onMoveEntry={handleMoveFilesEntry}
+          onTrashActiveDocument={handleTrashActiveDocument}
           onRecoveryError={handleReportRecoveryError}
           outlinePort={outlinePort}
           onOpenSettings={handleOpenSettings}
