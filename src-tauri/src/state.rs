@@ -17,6 +17,7 @@ use std::sync::{LockResult, Mutex, MutexGuard, RwLock};
 
 use crate::bootstrap::BootstrapCoordinator;
 use crate::documents::Documents;
+use crate::external_open::ExternalOpenCoordinator;
 use crate::files::PathLanes;
 use crate::preferences::{PreferencesState, PreferencesV1};
 use crate::recent::RecentFilesState;
@@ -38,6 +39,8 @@ pub struct AppState {
     recent: RecentFilesState,
     /// Unified bootstrap coordinator.
     coordinator: BootstrapCoordinator,
+    /// OS file associations and single-instance external open coordinator.
+    external_open: ExternalOpenCoordinator,
     /// Last focused editor window label for menu command dispatch.
     last_focused_window: RwLock<Option<String>>,
 }
@@ -51,7 +54,8 @@ impl AppState {
             workspace_runtime: WorkspaceRuntime::default_for_test(),
             preferences: PreferencesState::new(PreferencesV1::default()),
             recent: RecentFilesState::new(Vec::new()),
-            coordinator: BootstrapCoordinator::new(true),
+            coordinator: BootstrapCoordinator::new(false),
+            external_open: ExternalOpenCoordinator::new(),
             last_focused_window: RwLock::new(None),
         }
     }
@@ -67,7 +71,8 @@ impl AppState {
             workspace_runtime,
             preferences,
             recent: RecentFilesState::new(Vec::new()),
-            coordinator: BootstrapCoordinator::new(true),
+            coordinator: BootstrapCoordinator::new(false),
+            external_open: ExternalOpenCoordinator::new(),
             last_focused_window: RwLock::new(None),
         }
     }
@@ -84,7 +89,8 @@ impl AppState {
             workspace_runtime,
             preferences,
             recent,
-            coordinator: BootstrapCoordinator::new(true),
+            coordinator: BootstrapCoordinator::new(false),
+            external_open: ExternalOpenCoordinator::new(),
             last_focused_window: RwLock::new(None),
         }
     }
@@ -171,6 +177,11 @@ impl AppState {
     /// Access the unified window bootstrap coordinator.
     pub fn coordinator(&self) -> &BootstrapCoordinator {
         &self.coordinator
+    }
+
+    /// Access the OS file associations and single-instance external open coordinator.
+    pub fn external_open(&self) -> &ExternalOpenCoordinator {
+        &self.external_open
     }
 
     /// Application recent files domain.
@@ -266,6 +277,7 @@ mod tests {
             preferences,
             recent,
             coordinator,
+            external_open,
             last_focused_window,
         } = AppState::new();
         assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);
@@ -276,11 +288,13 @@ mod tests {
         assert_eq!(path_lanes.tracked_lane_count(), 0);
         assert!(workspace_runtime.effective_root().is_dir());
         assert_eq!(recent.list().len(), 0);
+        assert_eq!(preferences.get(), PreferencesV1::default());
         assert!(last_focused_window.read().unwrap().is_none());
         assert_eq!(
             coordinator.status(),
-            MainBootstrapStatus::Bootstrapping { generation: 1 }
+            MainBootstrapStatus::Absent
         );
+        assert_eq!(external_open.pending_count(), 0);
 
     }
 

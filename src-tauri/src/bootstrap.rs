@@ -56,6 +56,8 @@ pub struct EnsureMainResult {
 pub enum BootstrapSignal {
     /// Window reported ready successfully.
     Ready,
+    /// Held bootstrapping main was intentionally abandoned; waiters should retry after destruction.
+    RetryAfterAbandon,
     /// Bootstrap failed in renderer; owner must destroy the live hidden window.
     BootstrapFailed(CommandError),
     /// Window was already destroyed natively before becoming ready; do NOT destroy again.
@@ -75,6 +77,8 @@ pub enum MainBootstrapStatus {
     Destroying { generation: u64 },
     /// Destruction of `main` window failed; authority is preserved under live window.
     DestroyFailed { generation: u64, error: String },
+    /// Bootstrap failed synchronously (e.g. presentation failed) without window destruction.
+    BootstrapFailed { generation: u64, error: String },
 }
 
 /// Decision returned by `BootstrapCoordinator::prepare_ensure_main`.
@@ -113,6 +117,23 @@ pub struct SecondaryBootstrapState {
     pub tx: Sender<BootstrapSignal>,
 }
 
+/// Mode of the current main recovery request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MainRecoveryMode {
+    /// Recovery for a held bootstrapping main window.
+    HeldBootstrapping { generation: u64 },
+    /// Recovery for a running ready main window.
+    RunningReady { generation: u64 },
+}
+
+/// Single pending main recovery request tracked by the coordinator.
+#[derive(Debug)]
+pub struct PendingMainRecovery {
+    pub id: u64,
+    pub mode: MainRecoveryMode,
+    pub external_request_id: Option<u64>,
+}
+
 struct CoordinatorInner {
     generation: u64,
     status: MainBootstrapStatus,
@@ -121,6 +142,8 @@ struct CoordinatorInner {
     destroy_waiters: Vec<Sender<()>>,
     initial_owner_rx: Option<Receiver<BootstrapSignal>>,
     secondary_windows: HashMap<String, SecondaryBootstrapState>,
+    next_recovery_request_id: u64,
+    pending_recovery: Option<PendingMainRecovery>,
 }
 
 impl BootstrapCoordinator {
@@ -136,6 +159,8 @@ impl BootstrapCoordinator {
                     destroy_waiters: Vec::new(),
                     initial_owner_rx: Some(rx),
                     secondary_windows: HashMap::new(),
+                    next_recovery_request_id: 1,
+                    pending_recovery: None,
                 }),
             }
         } else {
@@ -148,6 +173,8 @@ impl BootstrapCoordinator {
                     destroy_waiters: Vec::new(),
                     initial_owner_rx: None,
                     secondary_windows: HashMap::new(),
+                    next_recovery_request_id: 1,
+                    pending_recovery: None,
                 }),
             }
         }
@@ -202,6 +229,11 @@ impl BootstrapCoordinator {
                     "main window (generation {generation}) is in an unrecoverable destroy-failed state: {error}"
                 )))
             }
+            MainBootstrapStatus::BootstrapFailed { generation, error } => {
+                Err(CommandError::window_create(format!(
+                    "main window (generation {generation}) bootstrap failed: {error}"
+                )))
+            }
         }
     }
 
@@ -232,6 +264,52 @@ impl BootstrapCoordinator {
         }
     }
 
+    /// Begin intentional abandonment of a held bootstrapping main window that was created
+    /// by hidden bootstrap but not dispatched due to post-ensure revalidation (e.g. FocusedOwner / Busy).
+    ///
+    /// Transitions status from `Bootstrapping { generation }` to `Destroying { generation }`.
+    /// Sends `RetryAfterAbandon` to all concurrent ready waiters so they retry and converge after destruction.
+    /// Returns a `destroy_rx` receiver that resolves when authoritative `WindowEvent::Destroyed` cleanup completes.
+    pub fn begin_abandon_held_bootstrapping_main(
+        &self,
+        expected_generation: u64,
+    ) -> CommandResult<Receiver<()>> {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.status {
+            MainBootstrapStatus::Bootstrapping { generation }
+                if generation == expected_generation =>
+            {
+                // Reject if a Held recovery is pending for this generation
+                if let Some(ref pending) = inner.pending_recovery {
+                    if matches!(
+                        pending.mode,
+                        MainRecoveryMode::HeldBootstrapping { generation: g } if g == expected_generation
+                    ) {
+                        return Err(CommandError::window_create(format!(
+                            "cannot abandon held main: Held recovery is pending for generation {expected_generation}"
+                        )));
+                    }
+                }
+                inner.status = MainBootstrapStatus::Destroying {
+                    generation: expected_generation,
+                };
+                inner.owner_ready_tx = None;
+                let waiters = std::mem::take(&mut inner.ready_waiters);
+                for (gen, tx) in waiters {
+                    if gen == expected_generation {
+                        let _ = tx.try_send(BootstrapSignal::RetryAfterAbandon);
+                    }
+                }
+                let (destroy_tx, destroy_rx) = channel(1);
+                inner.destroy_waiters.push(destroy_tx);
+                Ok(destroy_rx)
+            }
+            _ => Err(CommandError::window_create(format!(
+                "cannot abandon held main: coordinator is not in Bootstrapping for generation {expected_generation}"
+            ))),
+        }
+    }
+
     /// Complete bootstrap after the designated owner has successfully shown and focused `main`.
     ///
     /// Transitions status from `Bootstrapping` to `Ready` and wakes all concurrent `ensure_main` waiters.
@@ -241,6 +319,15 @@ impl BootstrapCoordinator {
             MainBootstrapStatus::Bootstrapping { generation }
                 if generation == expected_generation =>
             {
+                // Reject if a Held recovery is pending for this generation
+                if let Some(ref pending) = inner.pending_recovery {
+                    if matches!(
+                        pending.mode,
+                        MainRecoveryMode::HeldBootstrapping { generation: g } if g == expected_generation
+                    ) {
+                        return false;
+                    }
+                }
                 inner.status = MainBootstrapStatus::Ready {
                     generation: expected_generation,
                 };
@@ -263,7 +350,7 @@ impl BootstrapCoordinator {
 
     /// Fail the bootstrap for `expected_generation` with an explicit error.
     /// Fails in-flight ready waiters and transitions to `Destroying`.
-    pub fn fail_bootstrap(&self, expected_generation: u64, error: CommandError) -> bool {
+    pub fn fail_bootstrap(&self, expected_generation: u64, error: CommandError) -> (bool, Option<u64>) {
         let mut inner = self.inner.lock().unwrap();
         match inner.status {
             MainBootstrapStatus::Bootstrapping { generation }
@@ -272,6 +359,16 @@ impl BootstrapCoordinator {
                 inner.status = MainBootstrapStatus::Destroying {
                     generation: expected_generation,
                 };
+                let mut cancelled_ext_id = None;
+                if let Some(ref pending) = inner.pending_recovery {
+                    if matches!(
+                        pending.mode,
+                        MainRecoveryMode::HeldBootstrapping { generation: g } if g == expected_generation
+                    ) {
+                        cancelled_ext_id = pending.external_request_id;
+                        inner.pending_recovery = None;
+                    }
+                }
                 if let Some((gen, tx)) = inner.owner_ready_tx.take() {
                     if gen == expected_generation {
                         let _ = tx.try_send(BootstrapSignal::BootstrapFailed(error.clone()));
@@ -283,9 +380,9 @@ impl BootstrapCoordinator {
                         let _ = tx.try_send(BootstrapSignal::BootstrapFailed(error.clone()));
                     }
                 }
-                true
+                (true, cancelled_ext_id)
             }
-            _ => false,
+            _ => (false, None),
         }
     }
 
@@ -293,6 +390,8 @@ impl BootstrapCoordinator {
     pub fn on_main_destroyed(&self) -> Vec<Sender<BootstrapSignal>> {
         let mut inner = self.inner.lock().unwrap();
         let current_gen = inner.generation;
+        // Clear any pending recovery associated with the current generation
+        inner.pending_recovery = None;
         if inner.status
             == (MainBootstrapStatus::Destroying {
                 generation: current_gen,
@@ -337,6 +436,7 @@ impl BootstrapCoordinator {
         match inner.status {
             MainBootstrapStatus::Destroying { generation }
             | MainBootstrapStatus::Bootstrapping { generation }
+            | MainBootstrapStatus::BootstrapFailed { generation, .. }
                 if generation == expected_generation =>
             {
                 inner.status = MainBootstrapStatus::DestroyFailed {
@@ -372,6 +472,51 @@ impl BootstrapCoordinator {
             }
         }
     }
+
+    /// Record terminal bootstrap failure for `expected_generation` without window destruction.
+    /// Transitions status to `BootstrapFailed` and notifies waiters.
+    pub fn on_bootstrap_failed(&self, expected_generation: u64, error: String) -> Option<u64> {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.status {
+            MainBootstrapStatus::Bootstrapping { generation }
+                if generation == expected_generation =>
+            {
+                inner.status = MainBootstrapStatus::BootstrapFailed {
+                    generation: expected_generation,
+                    error: error.clone(),
+                };
+                let mut cancelled_ext_id = None;
+                if let Some(ref pending) = inner.pending_recovery {
+                    if matches!(
+                        pending.mode,
+                        MainRecoveryMode::HeldBootstrapping { generation: g } if g == expected_generation
+                    ) {
+                        cancelled_ext_id = pending.external_request_id;
+                        inner.pending_recovery = None;
+                    }
+                }
+                if let Some((gen, tx)) = inner.owner_ready_tx.take() {
+                    if gen == expected_generation {
+                        let _ = tx.try_send(BootstrapSignal::BootstrapFailed(
+                            CommandError::window_create(error.clone()),
+                        ));
+                    }
+                }
+                let waiters = std::mem::take(&mut inner.ready_waiters);
+                for (gen, tx) in waiters {
+                    if gen == expected_generation {
+                        let _ = tx.try_send(BootstrapSignal::BootstrapFailed(
+                            CommandError::window_create(error.clone()),
+                        ));
+                    }
+                }
+                cancelled_ext_id
+            }
+            _ => None,
+        }
+    }
+
+
 
     /// If the `main` window is missing at runtime while the coordinator is `Ready`,
     /// transition to `Destroying` (if still in `Ready`) and subscribe to `destroy_waiters`.
@@ -412,6 +557,11 @@ impl BootstrapCoordinator {
                     "main window (generation {generation}) is in an unrecoverable destroy-failed state: {error}"
                 )))
             }
+            MainBootstrapStatus::BootstrapFailed { generation, error } => {
+                Err(CommandError::window_create(format!(
+                    "main window (generation {generation}) bootstrap failed: {error}"
+                )))
+            }
             MainBootstrapStatus::Ready { .. } => {
                 let (tx, rx) = channel(1);
                 let _ = tx.try_send(());
@@ -420,11 +570,245 @@ impl BootstrapCoordinator {
         }
     }
 
-    /// Roll back bootstrap before a real window exists (e.g. registration/build failure).
-    pub fn rollback_bootstrap(&self, generation: u64, error: CommandError) {
+    pub fn begin_main_recovery(
+        &self,
+        mode: MainRecoveryMode,
+        external_request_id: Option<u64>,
+    ) -> Result<u64, CommandError> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.pending_recovery.is_some() {
+            return Err(CommandError::window_create(
+                "cannot begin main recovery: another recovery is already pending",
+            ));
+        }
+
+        match (&mode, &inner.status) {
+            (
+                MainRecoveryMode::HeldBootstrapping { generation: mode_gen },
+                MainBootstrapStatus::Bootstrapping { generation: status_gen },
+            ) if mode_gen == status_gen => {}
+            (
+                MainRecoveryMode::RunningReady { generation: mode_gen },
+                MainBootstrapStatus::Ready { generation: status_gen },
+            ) if mode_gen == status_gen => {}
+            _ => {
+                return Err(CommandError::window_create(format!(
+                    "cannot begin main recovery: mode {:?} does not match current status {:?}",
+                    mode, inner.status
+                )));
+            }
+        }
+
+        let id = inner.next_recovery_request_id;
+        inner.next_recovery_request_id = inner.next_recovery_request_id.wrapping_add(1);
+        inner.pending_recovery = Some(PendingMainRecovery {
+            id,
+            mode,
+            external_request_id,
+        });
+        Ok(id)
+    }
+
+    /// Inspect the pending main recovery, validating request ID and caller generation.
+    ///
+    /// Returns a reference to the pending recovery's external_request_id and mode
+    /// if validation passes, or an error if the request is stale/wrong.
+    pub fn inspect_main_recovery(
+        &self,
+        request_id: u64,
+        caller_generation: u64,
+    ) -> Result<(MainRecoveryMode, Option<u64>), CommandError> {
+        let inner = self.inner.lock().unwrap();
+        let pending = inner.pending_recovery.as_ref().ok_or_else(|| {
+            CommandError::window_create(format!(
+                "no pending main recovery for request id {request_id}"
+            ))
+        })?;
+        if pending.id != request_id {
+            return Err(CommandError::window_create(format!(
+                "recovery request id mismatch: expected {}, got {request_id}",
+                pending.id
+            )));
+        }
+        let expected_gen = match &pending.mode {
+            MainRecoveryMode::HeldBootstrapping { generation } => *generation,
+            MainRecoveryMode::RunningReady { generation } => *generation,
+        };
+        if caller_generation != expected_gen {
+            return Err(CommandError::window_create(format!(
+                "recovery generation mismatch: expected {expected_gen}, got {caller_generation}"
+            )));
+        }
+        // Validate current bootstrap status matches the mode
+        match (&pending.mode, &inner.status) {
+            (
+                MainRecoveryMode::HeldBootstrapping { generation: mode_gen },
+                MainBootstrapStatus::Bootstrapping { generation: status_gen },
+            ) if mode_gen == status_gen => {}
+            (
+                MainRecoveryMode::RunningReady { generation: mode_gen },
+                MainBootstrapStatus::Ready { generation: status_gen },
+            ) if mode_gen == status_gen => {}
+            _ => {
+                return Err(CommandError::window_create(format!(
+                    "recovery mode/status mismatch: mode={:?}, status={:?}",
+                    pending.mode, inner.status
+                )));
+            }
+        }
+        Ok((pending.mode.clone(), pending.external_request_id))
+    }
+
+    /// Commit a pending main recovery request.
+    ///
+    /// For `HeldBootstrapping`: transitions `Bootstrapping(gen)` → `Ready(gen)` and wakes waiters.
+    /// For `RunningReady`: `Ready(gen)` stays `Ready(gen)` (no-op on status).
+    ///
+    /// Returns the external_request_id if one was associated.
+    pub fn commit_main_recovery(
+        &self,
+        request_id: u64,
+        caller_generation: u64,
+    ) -> Result<Option<u64>, CommandError> {
+        let mut inner = self.inner.lock().unwrap();
+        let pending = inner.pending_recovery.as_ref().ok_or_else(|| {
+            CommandError::window_create(format!(
+                "no pending main recovery for commit request id {request_id}"
+            ))
+        })?;
+        if pending.id != request_id {
+            return Err(CommandError::window_create(format!(
+                "recovery commit id mismatch: expected {}, got {request_id}",
+                pending.id
+            )));
+        }
+        let expected_gen = match &pending.mode {
+            MainRecoveryMode::HeldBootstrapping { generation } => *generation,
+            MainRecoveryMode::RunningReady { generation } => *generation,
+        };
+        if caller_generation != expected_gen {
+            return Err(CommandError::window_create(format!(
+                "recovery commit generation mismatch: expected {expected_gen}, got {caller_generation}"
+            )));
+        }
+        match (&pending.mode, &inner.status) {
+            (
+                MainRecoveryMode::HeldBootstrapping { generation: mode_gen },
+                MainBootstrapStatus::Bootstrapping { generation: status_gen },
+            ) if mode_gen == status_gen => {
+                let gen = *mode_gen;
+                let external_id = pending.external_request_id;
+                inner.pending_recovery = None;
+                // Transition Bootstrapping → Ready
+                inner.status = MainBootstrapStatus::Ready { generation: gen };
+                inner.owner_ready_tx = None;
+                let waiters = std::mem::take(&mut inner.ready_waiters);
+                for (wgen, tx) in waiters {
+                    if wgen == gen {
+                        let _ = tx.try_send(BootstrapSignal::Ready);
+                    } else {
+                        let _ = tx.try_send(BootstrapSignal::BootstrapFailed(
+                            CommandError::window_create("bootstrap generation mismatch"),
+                        ));
+                    }
+                }
+                Ok(external_id)
+            }
+            (
+                MainRecoveryMode::RunningReady { generation: mode_gen },
+                MainBootstrapStatus::Ready { generation: status_gen },
+            ) if mode_gen == status_gen => {
+                let external_id = pending.external_request_id;
+                inner.pending_recovery = None;
+                // Ready stays Ready — no status change
+                Ok(external_id)
+            }
+            _ => Err(CommandError::window_create(format!(
+                "recovery commit mode/status mismatch: mode={:?}, status={:?}",
+                pending.mode, inner.status
+            ))),
+        }
+    }
+
+    /// Cancel a pending main recovery request.
+    ///
+    /// For `HeldBootstrapping`: transitions to `BootstrapFailed`.
+    /// For `RunningReady`: bootstrap remains `Ready`.
+    ///
+    /// Returns the external_request_id if one was associated.
+    pub fn cancel_main_recovery(
+        &self,
+        request_id: u64,
+    ) -> Result<(MainRecoveryMode, Option<u64>), CommandError> {
+        let mut inner = self.inner.lock().unwrap();
+        let pending = inner.pending_recovery.as_ref().ok_or_else(|| {
+            CommandError::window_create(format!(
+                "no pending main recovery for cancel request id {request_id}"
+            ))
+        })?;
+        if pending.id != request_id {
+            return Err(CommandError::window_create(format!(
+                "recovery cancel id mismatch: expected {}, got {request_id}",
+                pending.id
+            )));
+        }
+        let mode = pending.mode.clone();
+        let external_id = pending.external_request_id;
+        match &mode {
+            MainRecoveryMode::HeldBootstrapping { generation } => {
+                let gen = *generation;
+                inner.pending_recovery = None;
+                // Transition to BootstrapFailed
+                if inner.status == (MainBootstrapStatus::Bootstrapping { generation: gen }) {
+                    inner.status = MainBootstrapStatus::BootstrapFailed {
+                        generation: gen,
+                        error: "main recovery cancelled".to_string(),
+                    };
+                    if let Some((wgen, tx)) = inner.owner_ready_tx.take() {
+                        if wgen == gen {
+                            let _ = tx.try_send(BootstrapSignal::BootstrapFailed(
+                                CommandError::window_create("main recovery cancelled"),
+                            ));
+                        }
+                    }
+                    let waiters = std::mem::take(&mut inner.ready_waiters);
+                    for (wgen, tx) in waiters {
+                        if wgen == gen {
+                            let _ = tx.try_send(BootstrapSignal::BootstrapFailed(
+                                CommandError::window_create("main recovery cancelled"),
+                            ));
+                        }
+                    }
+                }
+            }
+            MainRecoveryMode::RunningReady { .. } => {
+                // Ready remains Ready — just clear the pending recovery
+                inner.pending_recovery = None;
+            }
+        }
+        Ok((mode, external_id))
+    }
+
+    /// Check if there is a pending main recovery.
+    pub fn has_pending_recovery(&self) -> bool {
+        self.inner.lock().unwrap().pending_recovery.is_some()
+    }
+
+    /// Get the pending recovery external request ID, if any.
+    pub fn pending_recovery_external_id(&self) -> Option<u64> {
+        self.inner
+            .lock()
+            .unwrap()
+            .pending_recovery
+            .as_ref()
+            .and_then(|p| p.external_request_id)
+    }
+
+    pub fn rollback_bootstrap(&self, generation: u64, error: CommandError) -> Option<u64> {
         let mut inner = self.inner.lock().unwrap();
         if inner.status == (MainBootstrapStatus::Bootstrapping { generation }) {
             inner.status = MainBootstrapStatus::Absent;
+            let cancelled_ext_id = inner.pending_recovery.take().and_then(|p| p.external_request_id);
             if let Some((gen, tx)) = inner.owner_ready_tx.take() {
                 if gen == generation {
                     let _ = tx.try_send(BootstrapSignal::BootstrapFailed(error.clone()));
@@ -440,6 +824,9 @@ impl BootstrapCoordinator {
             for tx in destroy_waiters {
                 let _ = tx.try_send(());
             }
+            cancelled_ext_id
+        } else {
+            None
         }
     }
 
@@ -537,7 +924,7 @@ where
                 }
             }
             Err(show_err) => {
-                if state.coordinator().fail_bootstrap(1, show_err.clone()) {
+                if state.coordinator().fail_bootstrap(1, show_err.clone()).0 {
                     if let Err(destroy_err) = destroy_window(window) {
                         state
                             .coordinator()
@@ -557,11 +944,12 @@ where
             }
             Err(err)
         }
+        Some(BootstrapSignal::RetryAfterAbandon) => Ok(()),
         Some(BootstrapSignal::WindowDestroyed(err)) => Err(err),
         None => {
             let err =
                 CommandError::window_create("initial main window closed before reporting ready");
-            if state.coordinator().fail_bootstrap(1, err.clone()) {
+            if state.coordinator().fail_bootstrap(1, err.clone()).0 {
                 if let Err(destroy_err) = destroy_window(window) {
                     state
                         .coordinator()
@@ -650,6 +1038,9 @@ where
                         "main window completed bootstrap but could not be focused",
                     ));
                 }
+                Some(BootstrapSignal::RetryAfterAbandon) => {
+                    continue;
+                }
                 Some(BootstrapSignal::BootstrapFailed(err))
                 | Some(BootstrapSignal::WindowDestroyed(err)) => return Err(err),
                 None => {
@@ -716,7 +1107,7 @@ where
                         Err(show_err) => {
                             if state
                                 .coordinator()
-                                .fail_bootstrap(generation, show_err.clone())
+                                .fail_bootstrap(generation, show_err.clone()).0
                             {
                                 if let Err(destroy_err) = destroy_window(window) {
                                     state
@@ -728,6 +1119,9 @@ where
                             return Err(show_err);
                         }
                     },
+                    Some(BootstrapSignal::RetryAfterAbandon) => {
+                        continue;
+                    }
                     Some(BootstrapSignal::BootstrapFailed(err)) => {
                         if let Err(destroy_err) = destroy_window(window) {
                             state
@@ -744,7 +1138,142 @@ where
                         let err = CommandError::window_create(
                             "main window closed before reporting ready",
                         );
-                        if state.coordinator().fail_bootstrap(generation, err.clone()) {
+                        if state.coordinator().fail_bootstrap(generation, err.clone()).0 {
+                            if let Err(destroy_err) = destroy_window(window) {
+                                state
+                                    .coordinator()
+                                    .on_destroy_failed(generation, format!("{destroy_err:?}"));
+                                return Err(destroy_err);
+                            }
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Core bootstrap executor for cold Workspace file open.
+///
+/// Ensures `main` is registered and constructed hidden, but leaves `main` hidden
+/// and in `Bootstrapping` status so that the target document is loaded before `main` is shown.
+pub async fn ensure_main_hidden_core<W, FBuild, FFocusExisting, FDestroy>(
+    state: &AppState,
+    build_window: FBuild,
+    focus_existing: FFocusExisting,
+    destroy_window: FDestroy,
+) -> CommandResult<EnsureMainResult>
+where
+    FBuild: Fn(u64) -> CommandResult<W>,
+    FFocusExisting: Fn() -> CommandResult<bool>,
+    FDestroy: Fn(W) -> CommandResult<()>,
+{
+    loop {
+        let decision = state.coordinator().prepare_ensure_main()?;
+        match decision {
+            EnsureMainDecision::FocusReady { generation } => {
+                if focus_existing()? {
+                    return Ok(EnsureMainResult {
+                        label: "main".to_string(),
+                        recreated: false,
+                    });
+                }
+                let mut destroy_rx = state
+                    .coordinator()
+                    .mark_missing_and_wait_destroy(generation)?;
+                let _ = destroy_rx.recv().await;
+            }
+            EnsureMainDecision::WaitForBootstrap {
+                generation: _,
+                mut rx,
+            } => match rx.recv().await {
+                Some(BootstrapSignal::Ready) => {
+                    return Ok(EnsureMainResult {
+                        label: "main".to_string(),
+                        recreated: false,
+                    });
+                }
+                Some(BootstrapSignal::RetryAfterAbandon) => {
+                    continue;
+                }
+                Some(BootstrapSignal::BootstrapFailed(err))
+                | Some(BootstrapSignal::WindowDestroyed(err)) => return Err(err),
+                None => {
+                    return Err(CommandError::window_create(
+                        "bootstrap readiness channel closed unexpectedly",
+                    ));
+                }
+            },
+            EnsureMainDecision::WaitForDestroy { mut rx } => {
+                let _ = rx.recv().await;
+            }
+            EnsureMainDecision::BeginBootstrap {
+                generation,
+                mut ready_rx,
+            } => {
+                let folder_context = state.workspace_runtime().create_folder_context();
+
+                let reg_res = {
+                    let mut documents = state.lock_documents().map_err(|_| {
+                        CommandError::window_create(
+                            "Documents lock is poisoned while registering main window",
+                        )
+                    })?;
+                    documents.register_window_with_folder("main".to_string(), Some(folder_context))
+                };
+
+                if let Err(err) = reg_res {
+                    let cmd_err = CommandError::window_create(format!(
+                        "failed to register main window: {err:?}"
+                    ));
+                    state
+                        .coordinator()
+                        .rollback_bootstrap(generation, cmd_err.clone());
+                    return Err(cmd_err);
+                }
+
+                let window = match build_window(generation) {
+                    Ok(w) => w,
+                    Err(err) => {
+                        if let Ok(mut documents) = state.lock_documents() {
+                            documents.remove_window(&"main".to_string());
+                        }
+                        state
+                            .coordinator()
+                            .rollback_bootstrap(generation, err.clone());
+                        return Err(err);
+                    }
+                };
+
+                match ready_rx.recv().await {
+                    Some(BootstrapSignal::Ready) => {
+                        // Return with main still hidden and coordinator in Bootstrapping
+                        return Ok(EnsureMainResult {
+                            label: "main".to_string(),
+                            recreated: true,
+                        });
+                    }
+                    Some(BootstrapSignal::RetryAfterAbandon) => {
+                        continue;
+                    }
+                    Some(BootstrapSignal::BootstrapFailed(err)) => {
+                        if let Err(destroy_err) = destroy_window(window) {
+                            state
+                                .coordinator()
+                                .on_destroy_failed(generation, format!("{destroy_err:?}"));
+                            return Err(destroy_err);
+                        }
+                        return Err(err);
+                    }
+                    Some(BootstrapSignal::WindowDestroyed(err)) => {
+                        return Err(err);
+                    }
+                    None => {
+                        let err = CommandError::window_create(
+                            "main window closed before reporting ready",
+                        );
+                        if state.coordinator().fail_bootstrap(generation, err.clone()).0 {
                             if let Err(destroy_err) = destroy_window(window) {
                                 state
                                     .coordinator()
@@ -968,7 +1497,11 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
-            // State starts in Bootstrapping { generation: 1 }
+            // Transition state to Bootstrapping { generation: 1 }
+            let mut owner_rx = match state.coordinator().prepare_ensure_main().unwrap() {
+                EnsureMainDecision::BeginBootstrap { ready_rx, .. } => ready_rx,
+                other => panic!("expected BeginBootstrap, got {:?}", other),
+            };
             assert_eq!(
                 state.coordinator().status(),
                 MainBootstrapStatus::Bootstrapping { generation: 1 }
@@ -1001,7 +1534,6 @@ mod tests {
             );
 
             // Simulate initial driver receiving ready and completing bootstrap
-            let mut owner_rx = state.coordinator().take_initial_ready_rx().unwrap();
             assert!(state.coordinator().report_ready(1));
             assert!(matches!(
                 owner_rx.recv().await.unwrap(),
@@ -1132,6 +1664,7 @@ mod tests {
                 .unwrap()
                 .register_window_with_folder("main".to_string(), Some(fc))
                 .unwrap();
+            let _ = state.coordinator().prepare_ensure_main().unwrap();
             assert!(state.coordinator().report_ready(1));
             assert!(state.coordinator().complete_bootstrap(1));
 
@@ -1209,7 +1742,8 @@ mod tests {
                 PreferencesState::new(PreferencesV1::default()),
             ));
 
-            // Generation 1 is destroyed
+            // Generation 1 begins then is destroyed
+            let _ = state.coordinator().prepare_ensure_main().unwrap();
             state.coordinator().on_main_destroyed();
             cleanup_destroyed_window(&state, "main");
             state.coordinator().finish_main_destruction();
@@ -1432,7 +1966,7 @@ mod tests {
             assert!(state.coordinator().fail_bootstrap(
                 ticket,
                 CommandError::window_create("identity resolution failed"),
-            ));
+            ).0);
 
             let res = handle.await.unwrap();
             assert!(res.is_err());
@@ -1465,10 +1999,10 @@ mod tests {
                 PreferencesState::new(PreferencesV1::default()),
             ));
 
-            let ready_rx = state
-                .coordinator()
-                .take_initial_ready_rx()
-                .expect("initial ready rx");
+            let ready_rx = match state.coordinator().prepare_ensure_main().unwrap() {
+                EnsureMainDecision::BeginBootstrap { ready_rx, .. } => ready_rx,
+                _ => panic!("expected BeginBootstrap"),
+            };
             let shown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let shown_clone = std::sync::Arc::clone(&shown);
 
@@ -1523,10 +2057,10 @@ mod tests {
                 PreferencesState::new(PreferencesV1::default()),
             ));
 
-            let ready_rx = state
-                .coordinator()
-                .take_initial_ready_rx()
-                .expect("initial ready rx");
+            let ready_rx = match state.coordinator().prepare_ensure_main().unwrap() {
+                EnsureMainDecision::BeginBootstrap { ready_rx, .. } => ready_rx,
+                _ => panic!("expected BeginBootstrap"),
+            };
             let destroyed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let destroyed_clone = std::sync::Arc::clone(&destroyed);
 
@@ -1551,7 +2085,7 @@ mod tests {
             // Renderer reports failure with ticket 1
             assert!(state
                 .coordinator()
-                .fail_bootstrap(1, CommandError::window_create("early webview crash"),));
+                .fail_bootstrap(1, CommandError::window_create("early webview crash"),).0);
 
             let res = handle.await.unwrap();
             assert!(res.is_err());
@@ -1585,10 +2119,10 @@ mod tests {
                 PreferencesState::new(PreferencesV1::default()),
             ));
 
-            let ready_rx = state
-                .coordinator()
-                .take_initial_ready_rx()
-                .expect("initial ready rx");
+            let ready_rx = match state.coordinator().prepare_ensure_main().unwrap() {
+                EnsureMainDecision::BeginBootstrap { ready_rx, .. } => ready_rx,
+                _ => panic!("expected BeginBootstrap"),
+            };
             let destroyed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let destroyed_clone = std::sync::Arc::clone(&destroyed);
 
@@ -1646,10 +2180,10 @@ mod tests {
                 PreferencesState::new(PreferencesV1::default()),
             ));
 
-            let ready_rx = state
-                .coordinator()
-                .take_initial_ready_rx()
-                .expect("initial ready rx");
+            let ready_rx = match state.coordinator().prepare_ensure_main().unwrap() {
+                EnsureMainDecision::BeginBootstrap { ready_rx, .. } => ready_rx,
+                _ => panic!("expected BeginBootstrap"),
+            };
             let destroy_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let destroy_called_clone = std::sync::Arc::clone(&destroy_called);
 
@@ -1747,7 +2281,7 @@ mod tests {
             );
 
             // fail_bootstrap on an already Ready main returns false without altering status
-            assert!(!coordinator.fail_bootstrap(1, CommandError::window_create("stale error")));
+            assert!(!coordinator.fail_bootstrap(1, CommandError::window_create("stale error")).0);
             assert_eq!(
                 coordinator.status(),
                 MainBootstrapStatus::Ready { generation: 1 }
@@ -2003,6 +2537,7 @@ mod tests {
                 .unwrap()
                 .register_window_with_folder("main".to_string(), Some(fc))
                 .unwrap();
+            let _ = state.coordinator().prepare_ensure_main().unwrap();
             assert!(state.coordinator().report_ready(1));
             assert!(state.coordinator().complete_bootstrap(1));
             assert_eq!(
@@ -2190,10 +2725,10 @@ mod tests {
                 PreferencesState::new(PreferencesV1::default()),
             ));
 
-            let ready_rx = state
-                .coordinator()
-                .take_initial_ready_rx()
-                .expect("initial ready rx");
+            let ready_rx = match state.coordinator().prepare_ensure_main().unwrap() {
+                EnsureMainDecision::BeginBootstrap { ready_rx, .. } => ready_rx,
+                _ => panic!("expected BeginBootstrap"),
+            };
             let destroy_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let destroy_called_clone = std::sync::Arc::clone(&destroy_called);
 
@@ -2492,7 +3027,7 @@ mod tests {
             // Coordinator must be in DestroyFailed state
             match state.coordinator().status() {
                 MainBootstrapStatus::DestroyFailed { generation, error } => {
-                    assert_eq!(generation, 2);
+                    assert_eq!(generation, 1);
                     assert!(error.contains("mock native destroy failed"));
                 }
                 status => panic!("expected DestroyFailed status, got {:?}", status),
@@ -2532,7 +3067,8 @@ mod tests {
                 PreferencesState::new(PreferencesV1::default()),
             ));
 
-            // Clean up initial generation 1 to Absent
+            // Start generation 1 and destroy it to Absent
+            let _ = state.coordinator().prepare_ensure_main().unwrap();
             state.coordinator().on_main_destroyed();
             state.coordinator().finish_main_destruction();
             assert_eq!(state.coordinator().status(), MainBootstrapStatus::Absent);
@@ -2590,10 +3126,10 @@ mod tests {
                 std::thread::yield_now();
             }
 
-            // Stale failure attempt with old ticket 1: must return false and NOT mutate generation 2
+            // Stale failure attempt with old ticket 1: must return None and NOT mutate generation 2
             assert!(!state
                 .coordinator()
-                .fail_bootstrap(1, CommandError::window_create("stale gen 1 failure")));
+                .fail_bootstrap(1, CommandError::window_create("stale gen 1 failure")).0);
             assert_eq!(
                 state.coordinator().status(),
                 MainBootstrapStatus::Bootstrapping { generation: 2 }
@@ -2640,28 +3176,15 @@ mod tests {
     }
 
     #[test]
-    fn initial_config_url_generation_matches_initial_coordinator_generation() {
+    fn zero_static_windows_config_and_absent_initial_status() {
         let config_str = include_str!("../tauri.conf.json");
         let val: serde_json::Value = serde_json::from_str(config_str).expect("valid json");
         let windows = val["app"]["windows"].as_array().expect("windows array");
-        let main_window = windows
-            .iter()
-            .find(|w| w["label"] == "main")
-            .expect("main window");
-        let url = main_window["url"].as_str().expect("main url string");
-        let parsed_url =
-            tauri::Url::parse(&format!("http://localhost/{}", url)).expect("valid url");
-        let gen = parse_bootstrap_generation_from_url(&parsed_url).expect("parsed generation");
-        assert_eq!(gen, INITIAL_MAIN_GENERATION);
+        assert!(windows.is_empty(), "tauri.conf.json must have zero static windows");
 
-        let coordinator = BootstrapCoordinator::new(true);
-        assert_eq!(coordinator.generation(), INITIAL_MAIN_GENERATION);
-        assert_eq!(
-            coordinator.status(),
-            MainBootstrapStatus::Bootstrapping {
-                generation: INITIAL_MAIN_GENERATION
-            }
-        );
+        let coordinator = BootstrapCoordinator::new(false);
+        assert_eq!(coordinator.generation(), 0);
+        assert_eq!(coordinator.status(), MainBootstrapStatus::Absent);
     }
 
     #[test]
@@ -2694,6 +3217,8 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
+            // Start generation 1 and destroy it
+            let _ = state.coordinator().prepare_ensure_main().unwrap();
             state.coordinator().on_main_destroyed();
             state.coordinator().finish_main_destruction();
 
@@ -2779,7 +3304,7 @@ mod tests {
             );
 
             // Failure from generation 1 cannot fail or mutate generation 2
-            assert!(!coordinator.fail_bootstrap(1, CommandError::window_create("gen 1 failure")));
+            assert!(!coordinator.fail_bootstrap(1, CommandError::window_create("gen 1 failure")).0);
             assert_eq!(
                 coordinator.status(),
                 MainBootstrapStatus::Bootstrapping { generation: 2 }
@@ -2800,5 +3325,87 @@ mod tests {
                 MainBootstrapStatus::Ready { generation: 2 }
             );
         });
+    }
+    #[test]
+    fn test_main_recovery_held_bootstrapping_commit() {
+        let coord = BootstrapCoordinator::new(true);
+        let _ = coord.prepare_ensure_main();
+        assert_eq!(coord.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
+        
+        let rec_id = coord.begin_main_recovery(MainRecoveryMode::HeldBootstrapping { generation: 1 }, Some(42)).unwrap();
+        assert!(coord.has_pending_recovery());
+        assert_eq!(coord.pending_recovery_external_id(), Some(42));
+        
+        // Waiter should not unblock yet
+        assert!(!coord.complete_bootstrap(1)); // rejected because of pending Held recovery
+        
+        // Commit
+        let ext_id = coord.commit_main_recovery(rec_id, 1).unwrap();
+        assert_eq!(ext_id, Some(42));
+        assert!(!coord.has_pending_recovery());
+        assert_eq!(coord.status(), MainBootstrapStatus::Ready { generation: 1 });
+    }
+
+    #[test]
+    fn test_main_recovery_running_ready_commit() {
+        let coord = BootstrapCoordinator::new(true);
+        let _ = coord.prepare_ensure_main();
+        assert!(coord.complete_bootstrap(1));
+        
+        let rec_id = coord.begin_main_recovery(MainRecoveryMode::RunningReady { generation: 1 }, None).unwrap();
+        assert!(coord.has_pending_recovery());
+        
+        // Commit
+        let ext_id = coord.commit_main_recovery(rec_id, 1).unwrap();
+        assert_eq!(ext_id, None);
+        assert!(!coord.has_pending_recovery());
+        assert_eq!(coord.status(), MainBootstrapStatus::Ready { generation: 1 });
+    }
+
+    #[test]
+    fn test_main_recovery_held_bootstrapping_cancel() {
+        let coord = BootstrapCoordinator::new(true);
+        let _ = coord.prepare_ensure_main();
+        
+        let rec_id = coord.begin_main_recovery(MainRecoveryMode::HeldBootstrapping { generation: 1 }, Some(99)).unwrap();
+        
+        // Cancel
+        let (mode, ext_id) = coord.cancel_main_recovery(rec_id).unwrap();
+        assert_eq!(ext_id, Some(99));
+        assert!(matches!(mode, MainRecoveryMode::HeldBootstrapping { .. }));
+        
+        assert!(!coord.has_pending_recovery());
+        assert!(matches!(coord.status(), MainBootstrapStatus::BootstrapFailed { generation: 1, .. }));
+    }
+
+    #[test]
+    fn test_main_recovery_validation_rejections() {
+        let coord = BootstrapCoordinator::new(true);
+        let _ = coord.prepare_ensure_main();
+        
+        let rec_id = coord.begin_main_recovery(MainRecoveryMode::HeldBootstrapping { generation: 1 }, None).unwrap();
+        
+        // Wrong request ID
+        assert!(coord.commit_main_recovery(999, 1).is_err());
+        
+        // Wrong generation
+        assert!(coord.commit_main_recovery(rec_id, 2).is_err());
+    }
+
+    #[test]
+    fn test_main_recovery_cleared_on_destroy_and_failure() {
+        // Destroy
+        let coord = BootstrapCoordinator::new(true);
+        let _ = coord.prepare_ensure_main();
+        coord.begin_main_recovery(MainRecoveryMode::HeldBootstrapping { generation: 1 }, None).unwrap();
+        coord.on_main_destroyed();
+        assert!(!coord.has_pending_recovery());
+        
+        // Failure
+        let coord2 = BootstrapCoordinator::new(true);
+        let _ = coord2.prepare_ensure_main();
+        coord2.begin_main_recovery(MainRecoveryMode::HeldBootstrapping { generation: 1 }, None).unwrap();
+        coord2.on_bootstrap_failed(1, "test".to_string());
+        assert!(!coord2.has_pending_recovery());
     }
 }

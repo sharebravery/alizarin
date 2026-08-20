@@ -55,6 +55,7 @@ export function isGlobalOpenError(error: unknown): error is GlobalOpenError {
 export interface RoutedOpenPayload {
   kind: 'routed'
   opId: string
+  externalRequestId?: number
 }
 
 export interface WorkspaceRevealPlan {
@@ -151,6 +152,44 @@ export async function onOpenRoutedRequested(
 }
 
 /**
+ * Recovery request payload emitted by Rust to renderer.
+ */
+export interface RecoveryRequestPayload {
+  requestId: number
+}
+
+/**
+ * Subscribe to recovery-error-requested notifications directed specifically to this window.
+ */
+export async function onRecoveryErrorRequested(
+  handler: (payload: RecoveryRequestPayload) => Promise<void> | void,
+): Promise<WindowUnlisten> {
+  const window = getCurrentWindow()
+  const unlisten = await window.listen<RecoveryRequestPayload>(
+    'recovery-error-requested',
+    (event) => {
+      void handler(event.payload)
+    },
+  )
+  return unlisten
+}
+
+/**
+ * Complete a main window recovery request, restoring readiness.
+ * Caller identity is derived strictly from the invoking WebviewWindow.
+ */
+export function completeMainRecovery(requestId: number): Promise<void> {
+  return invoke<void>('complete_main_recovery', { requestId })
+}
+
+/**
+ * Cancel a main window recovery request.
+ */
+export function cancelMainRecovery(requestId: number): Promise<void> {
+  return invoke<void>('cancel_main_recovery', { requestId })
+}
+
+/**
  * Request Rust to reveal the active file in the main Files tree.
  */
 export function showInWorkspace(): Promise<WorkspaceRevealPlan | null> {
@@ -210,6 +249,20 @@ export function reportBootstrapFailure(
   reason: string,
 ): Promise<void> {
   return invoke<void>('report_bootstrap_failure', { reason })
+}
+
+/**
+ * Report to Rust that an external open request has completed its lifecycle in this window.
+ */
+export function reportExternalOpenComplete(requestId: number): Promise<boolean> {
+  return invoke<boolean>('complete_external_open', { requestId })
+}
+
+/**
+ * Present and focus a held bootstrapping main window (R8C3 presentation seam).
+ */
+export function presentBootstrappingMain(): Promise<boolean> {
+  return invoke<boolean>('present_bootstrapping_main')
 }
 
 /**

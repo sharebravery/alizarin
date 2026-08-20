@@ -28,7 +28,7 @@
 
 use std::path::PathBuf;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
@@ -57,8 +57,7 @@ use crate::mutation::{
 };
 use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
 use crate::open::{
-    abort_open_core, commit_open_core, open_flow, AbortOpenResult, OpenCommitResult,
-    OpenDocumentError, OpenDocumentResult,
+    commit_open_core, open_flow, OpenDocumentError, OpenDocumentResult,
 };
 use crate::preferences::{PreferencesError, PreferencesUpdate, PreferencesV1};
 use crate::recent::RecentFileDto;
@@ -115,6 +114,85 @@ pub async fn ensure_main_flow<R: tauri::Runtime>(
     .await
 }
 
+/// Serialized `ensure_main_hidden` flow for cold Workspace open.
+///
+/// Prepares `main` hidden and awaits renderer readiness, but leaves `main` hidden
+/// until the target open commits successfully.
+pub async fn ensure_main_hidden_flow<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+) -> CommandResult<EnsureMainResult> {
+    crate::bootstrap::ensure_main_hidden_core(
+        state,
+        |gen| build_editor_window(app, "main", Some(gen)),
+        || {
+            if let Some(main_window) = app.get_webview_window("main") {
+                if main_window.is_minimized().map_err(to_command_error)? {
+                    main_window.unminimize().map_err(to_command_error)?;
+                }
+                main_window.show().map_err(to_command_error)?;
+                main_window.set_focus().map_err(to_command_error)?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        },
+        |w: WebviewWindow<R>| w.destroy().map_err(to_command_error),
+    )
+    .await
+}
+
+/// Authoritative intentional abandonment flow for a held bootstrapping main window.
+///
+/// 1. Validates that main has not acquired document authority (no session / no pending ops).
+/// 2. Transitions coordinator to `Destroying { generation }` and sends `RetryAfterAbandon` to concurrent waiters.
+/// 3. Destroys the native window. If native destroy fails, records `DestroyFailed` and returns error without deleting Documents.
+/// 4. Awaits authoritative `WindowEvent::Destroyed` cleanup completion.
+pub async fn abandon_held_bootstrapping_main_flow<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    expected_generation: u64,
+) -> CommandResult<()> {
+    // 1. Verify no document authority has been acquired
+    {
+        let docs = state.lock_documents().map_err(|_| {
+            CommandError::window_create("Documents lock poisoned during abandon check")
+        })?;
+        if let Some(ws) = docs.window(&"main".to_string()) {
+            if ws.active.is_some()
+                || docs.pending_ops_for_window(&"main".to_string()).next().is_some()
+            {
+                return Err(CommandError::window_create(
+                    "cannot abandon main: window has acquired active or pending document authority",
+                ));
+            }
+        }
+    }
+
+    // 2. Transition coordinator to Destroying and get destroy completion receiver
+    let mut destroy_rx = state
+        .coordinator()
+        .begin_abandon_held_bootstrapping_main(expected_generation)?;
+
+    // 3. Native destroy
+    if let Some(main_win) = app.get_webview_window("main") {
+        if let Err(err) = main_win.destroy() {
+            let cmd_err = CommandError::window_create(format!(
+                "native destroy failed for main window generation {expected_generation}: {err}"
+            ));
+            state
+                .coordinator()
+                .on_destroy_failed(expected_generation, format!("{cmd_err:?}"));
+            return Err(cmd_err);
+        }
+    }
+
+    // 4. Wait for authoritative WindowEvent::Destroyed to complete cleanup and Absent transition
+    let _ = destroy_rx.recv().await;
+    state.external_open().wake_drain();
+    Ok(())
+}
+
 /// Report from renderer that the window identity is known and the editor lifecycle is ready.
 #[tauri::command]
 pub async fn report_window_ready(
@@ -145,7 +223,18 @@ pub async fn report_window_ready(
     }
 }
 
-/// Report renderer bootstrap failure (identity resolution or early initialization error).
+pub(crate) fn report_main_bootstrap_failure_core(
+    state: &AppState,
+    generation: u64,
+    error_msg: String,
+) {
+    let cmd_err = CommandError::window_create(error_msg);
+    if let Some(ext_id) = state.coordinator().fail_bootstrap(generation, cmd_err).1 {
+        state.external_open().abort_in_flight_request(ext_id);
+    }
+}
+
+/// Renderer explicitly signals bootstrap failure.
 #[tauri::command]
 pub async fn report_bootstrap_failure(
     state: State<'_, AppState>,
@@ -156,8 +245,7 @@ pub async fn report_bootstrap_failure(
     let error_msg = reason.unwrap_or_else(|| "renderer bootstrap failed".to_string());
     if label == "main" {
         let ticket = parse_window_bootstrap_generation(&window)?;
-        let cmd_err = CommandError::window_create(error_msg);
-        let _ = state.coordinator().fail_bootstrap(ticket, cmd_err);
+        report_main_bootstrap_failure_core(&state, ticket, error_msg);
     } else {
         if state
             .coordinator()
@@ -167,7 +255,51 @@ pub async fn report_bootstrap_failure(
             window.destroy().map_err(to_command_error)?;
         }
     }
+    state.external_open().wake_drain();
     Ok(())
+}
+
+/// Present and focus a held hidden bootstrapping `main` window (R8C3 presentation seam).
+///
+/// Caller identity is derived from the invoking `WebviewWindow`.
+/// Only accepted when the caller is `main` and its bootstrap generation matches
+/// current `MainBootstrapStatus::Bootstrapping { generation }`.
+/// Performs native `show` + `set_focus`, and only after both succeed transitions
+/// coordinator status to `Ready` via `complete_bootstrap(generation)`.
+/// Returns `Ok(true)` if bootstrap was completed, or `Ok(false)` if already `Ready`.
+#[tauri::command]
+pub async fn present_bootstrapping_main(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+) -> CommandResult<bool> {
+    let label = window.label();
+    if label != "main" {
+        return Err(CommandError::window_create(
+            "only main window can present bootstrapping main",
+        ));
+    }
+    let generation = parse_window_bootstrap_generation(&window)?;
+    let status = state.coordinator().status();
+    match status {
+        crate::bootstrap::MainBootstrapStatus::Bootstrapping { generation: g } if g == generation => {
+            window.show().map_err(to_command_error)?;
+            window.set_focus().map_err(to_command_error)?;
+            if !state.coordinator().complete_bootstrap(generation) {
+                return Err(CommandError::window_create(format!(
+                    "failed to complete bootstrap for main generation {generation}"
+                )));
+            }
+            state.external_open().wake_drain();
+            Ok(true)
+        }
+        crate::bootstrap::MainBootstrapStatus::Ready { generation: g } if g == generation => {
+            // Already presented and ready
+            Ok(false)
+        }
+        _ => Err(CommandError::window_create(format!(
+            "main window bootstrap status {status:?} does not match expected Bootstrapping generation {generation}"
+        ))),
+    }
 }
 
 /// Ensure the `main` window is present, restored, brought to front, and focused.
@@ -351,7 +483,8 @@ pub async fn open_document(
             window: owner,
             display_path,
         }),
-        Ok(GlobalOpenResult::Dispatched { .. }) => {
+        Ok(GlobalOpenResult::Dispatched { .. }) 
+        | Ok(GlobalOpenResult::RecoveryPending { .. }) => {
             // Asynchronously opened in destination window; current window cancels local open
             Ok(OpenDocumentResult::Canceled)
         }
@@ -379,7 +512,7 @@ pub async fn open_document(
 
 #[tauri::command]
 pub async fn prepare_routed_open(
-    app: AppHandle,
+    _app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     op_id: Uuid,
@@ -414,7 +547,25 @@ pub async fn commit_open(
 
     let result = commit_open_core(&state, window.label(), op_id)?;
 
-    if window_label != "main" && state.coordinator().is_coordinated_secondary(&window_label) {
+    if window_label == "main" {
+        if let Ok(gen) = parse_window_bootstrap_generation(&window) {
+            if state.coordinator().status()
+                == (crate::bootstrap::MainBootstrapStatus::Bootstrapping { generation: gen })
+            {
+                window.show().map_err(|e| {
+                    OpenDocumentError::recovery_error(format!("main window show failed: {e}"))
+                })?;
+                window.set_focus().map_err(|e| {
+                    OpenDocumentError::recovery_error(format!("main window set_focus failed: {e}"))
+                })?;
+                if !state.coordinator().complete_bootstrap(gen) {
+                    return Err(OpenDocumentError::recovery_error(format!(
+                        "failed to complete main bootstrap for generation {gen}"
+                    )));
+                }
+            }
+        }
+    } else if state.coordinator().is_coordinated_secondary(&window_label) {
         if window.show().is_err() || window.set_focus().is_err() {
             if let Err(destroy_err) = window.destroy() {
                 eprintln!(
@@ -440,6 +591,7 @@ pub async fn commit_open(
         let _ = state.recent().record(&app, &canonical_path).await;
         let _ = crate::menu::refresh_app_menu(&app);
     }
+    state.external_open().wake_drain();
     Ok(result)
 }
 
@@ -459,6 +611,7 @@ pub fn abort_open(
             )));
         }
     }
+    state.external_open().wake_drain();
     res
 }
 
@@ -913,6 +1066,7 @@ pub async fn commit_save_as(
             let _ = crate::menu::refresh_app_menu(&app);
         }
     }
+    state.external_open().wake_drain();
     Ok(result)
 }
 
@@ -925,7 +1079,137 @@ pub fn abort_save_as(
     state: State<'_, AppState>,
     op_id: Uuid,
 ) -> Result<AbortSaveAsResult, SaveAsDocumentError> {
-    abort_save_as_core(&state, window.label(), op_id)
+    let res = abort_save_as_core(&state, window.label(), op_id);
+    state.external_open().wake_drain();
+    res
+}
+
+/// Complete an active external open request after the destination window renderer finishes `openRouted`.
+///
+/// Caller identity is derived strictly from the invoking `WebviewWindow`; renderer passes only `requestId`.
+/// Rust validates `requestId` and verifies caller window matches the active request destination.
+#[tauri::command]
+pub fn complete_external_open(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request_id: u64,
+) -> CommandResult<bool> {
+    let caller_label = window.label();
+    let accepted = state.external_open().complete_request(request_id, caller_label);
+    Ok(accepted)
+}
+
+/// Recovery request payload emitted by Rust to renderer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryRequestPayload {
+    pub request_id: u64,
+}
+
+/// Complete a pending main recovery request, restoring readiness.
+pub(crate) fn complete_main_recovery_core<P>(
+    state: &AppState,
+    caller_label: &str,
+    caller_generation: u64,
+    request_id: u64,
+    presentation_fn: P,
+) -> CommandResult<()>
+where
+    P: FnOnce() -> Result<(), CommandError>,
+{
+    if caller_label != "main" {
+        return Err(CommandError::window_create(
+            "only main window can complete main recovery",
+        ));
+    }
+    
+    let (mode, external_req_id) = state
+        .coordinator()
+        .inspect_main_recovery(request_id, caller_generation)?;
+
+    if let crate::bootstrap::MainRecoveryMode::HeldBootstrapping { generation } = mode {
+        if let Err(pres_err) = presentation_fn() {
+            let _ = state.coordinator().cancel_main_recovery(request_id);
+            state.coordinator().on_bootstrap_failed(
+                generation,
+                format!("presentation failed during recovery: {pres_err:?}"),
+            );
+            if let Some(ext_id) = external_req_id {
+                state.external_open().abort_in_flight_request(ext_id);
+            }
+            return Err(CommandError::window_create(format!(
+                "presentation failed during recovery: {pres_err:?}"
+            )));
+        }
+    }
+
+    let _commit_ext_id = state
+        .coordinator()
+        .commit_main_recovery(request_id, caller_generation)?;
+        
+    if let Some(ext_id) = external_req_id {
+        if !state.external_open().complete_recovery(ext_id, request_id, caller_label) {
+            state.external_open().abort_in_flight_request(ext_id);
+            return Err(CommandError::window_create(
+                "failed to complete external recovery: invalid state or tuple mismatch",
+            ));
+        }
+    }
+    
+    Ok(())
+}
+
+/// Complete a pending main recovery request, restoring readiness.
+#[tauri::command]
+pub async fn complete_main_recovery(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request_id: u64,
+) -> CommandResult<()> {
+    let caller_label = window.label().to_string();
+    let caller_generation = crate::bootstrap::parse_window_bootstrap_generation(&window)?;
+    
+    complete_main_recovery_core(
+        &state,
+        &caller_label,
+        caller_generation,
+        request_id,
+        || {
+            if window.is_minimized().map_err(|e| CommandError::window_create(format!("{e}")))? {
+                window.unminimize().map_err(|e| CommandError::window_create(format!("{e}")))?;
+            }
+            window.show().map_err(|e| CommandError::window_create(format!("{e}")))?;
+            window.set_focus().map_err(|e| CommandError::window_create(format!("{e}")))?;
+            Ok(())
+        }
+    )
+}
+
+/// Cancel a pending main recovery request.
+#[tauri::command]
+pub async fn cancel_main_recovery(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request_id: u64,
+) -> CommandResult<()> {
+    let caller_label = window.label();
+    if caller_label != "main" {
+        return Err(CommandError::window_create(
+            "only main window can cancel main recovery",
+        ));
+    }
+    
+    // Attempt to cancel the recovery in the bootstrap coordinator
+    let (_mode, external_req_id) = state
+        .coordinator()
+        .cancel_main_recovery(request_id)?;
+        
+    // If there was an associated external open request, abort it
+    if let Some(ext_id) = external_req_id {
+        state.external_open().abort_in_flight_request(ext_id);
+    }
+    
+    Ok(())
 }
 
 /// Resolve the native Open dialog to a filesystem path.
@@ -988,38 +1272,35 @@ async fn pick_save_target(
     }
 }
 
-/// Build an editor `WebviewWindow` from the configured `main` window.
-///
-/// The dynamic window clones `app.windows[0]` (`tauri.conf.json`) and only
-/// replaces the label, so geometry/titlebar policy is configured once instead
-/// of being restated per-platform in Rust. `WebviewWindowBuilder::from_config`
-/// is the supported cross-platform Tauri API; it keeps macOS-only titlebar
-/// options out of shared code (ARCHITECTURE.md §12).
+/// Build an editor `WebviewWindow` dynamically for zero-static-window startup.
 pub(crate) fn build_editor_window<R: tauri::Runtime>(
     app: &AppHandle<R>,
     label: &str,
     generation: Option<u64>,
 ) -> Result<WebviewWindow<R>, CommandError> {
-    let mut config = app
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|window| window.label == "main")
-        .cloned()
-        .ok_or_else(|| CommandError::window_create("configured `main` window not found"))?;
-    config.label = label.to_owned();
-    if label == "main" {
+    let url = if label == "main" {
         let gen = generation.unwrap_or(INITIAL_MAIN_GENERATION);
-        config.url = tauri::WebviewUrl::App(
+        tauri::WebviewUrl::App(
             format!("index.html?{}={}", BOOTSTRAP_GENERATION_QUERY_KEY, gen).into(),
-        );
+        )
     } else {
-        config.url = tauri::WebviewUrl::App("index.html".into());
-    }
+        tauri::WebviewUrl::App("index.html".into())
+    };
 
-    WebviewWindowBuilder::from_config(app, &config)
-        .and_then(|builder| builder.build())
+    let builder = WebviewWindowBuilder::new(app, label, url)
+        .title("Alizarin")
+        .inner_size(1000.0, 700.0)
+        .min_inner_size(720.0, 480.0)
+        .visible(false)
+        .decorations(true);
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+
+    builder
+        .build()
         .map_err(|err| {
             CommandError::window_create(format!("failed to build editor window {label}: {err}"))
         })
@@ -1412,5 +1693,181 @@ mod tests {
         assert_eq!(nested_plan_target_id, "nested/deep.md");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    use crate::bootstrap::{MainRecoveryMode, MainBootstrapStatus};
+    use std::sync::Arc;
+
+    fn setup_test_state() -> Arc<AppState> {
+        let temp_dir = std::env::temp_dir().join(format!("alizarin-test-cmd-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let runtime = WorkspaceRuntime::new(temp_dir, None);
+        Arc::new(AppState::with_runtime_and_preferences(
+            runtime,
+            PreferencesState::new(PreferencesV1::default()),
+        ))
+    }
+
+    #[test]
+    fn test_complete_main_recovery_held_success() {
+        let state = setup_test_state();
+        let _ = state.coordinator().prepare_ensure_main();
+        assert_eq!(state.coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
+        
+        let path = PathBuf::from("/test");
+        state.external_open().commit_startup_barrier();
+        state.external_open().enqueue(path.clone());
+        let ext_req = state.external_open().take_next_for_drain().unwrap();
+        let rec_id = state.coordinator().begin_main_recovery(MainRecoveryMode::HeldBootstrapping { generation: 1 }, Some(ext_req.id)).unwrap();
+        state.external_open().mark_recovering(ext_req.id, "main".to_string(), path, rec_id);
+        
+        let mut presented = false;
+        let res = complete_main_recovery_core(
+            &state,
+            "main",
+            1,
+            rec_id,
+            || {
+                assert_eq!(state.coordinator().status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
+                presented = true;
+                Ok(())
+            }
+        );
+        
+        assert!(res.is_ok(), "res failed: {:?}", res.err());
+        assert!(presented);
+        
+        assert!(!state.coordinator().has_pending_recovery());
+        assert!(state.external_open().in_flight_state().is_none());
+        
+        // After committing recovery, we can report Ready
+        
+        
+        assert_eq!(state.coordinator().status(), MainBootstrapStatus::Ready { generation: 1 });
+    }
+
+    #[test]
+    fn test_complete_main_recovery_held_presentation_failure() {
+        let state = setup_test_state();
+        let _ = state.coordinator().prepare_ensure_main();
+        
+        let path = PathBuf::from("/test");
+        state.external_open().commit_startup_barrier();
+        state.external_open().enqueue(path.clone());
+        let ext_req = state.external_open().take_next_for_drain().unwrap();
+        let rec_id = state.coordinator().begin_main_recovery(MainRecoveryMode::HeldBootstrapping { generation: 1 }, Some(ext_req.id)).unwrap();
+        state.external_open().mark_recovering(ext_req.id, "main".to_string(), path, rec_id);
+        
+        let res = complete_main_recovery_core(
+            &state,
+            "main",
+            1,
+            rec_id,
+            || {
+                Err(CommandError::window_create("mock fail"))
+            }
+        );
+        
+        assert!(res.is_err());
+        
+        assert!(!state.coordinator().has_pending_recovery());
+        assert!(state.external_open().in_flight_state().is_none());
+        assert!(matches!(state.coordinator().status(), MainBootstrapStatus::BootstrapFailed { .. }));
+        
+        // Subsequent completion stale rejected
+        assert!(!state.coordinator().report_ready(1));
+        assert!(!state.coordinator().complete_bootstrap(1));
+    }
+
+    #[test]
+    fn test_complete_main_recovery_running_ready() {
+        let state = setup_test_state();
+        let _ = state.coordinator().prepare_ensure_main();
+        assert!(state.coordinator().report_ready(1));
+        assert!(state.coordinator().complete_bootstrap(1));
+        
+        
+        
+        let path = PathBuf::from("/test");
+        state.external_open().commit_startup_barrier();
+        state.external_open().enqueue(path.clone());
+        let ext_req = state.external_open().take_next_for_drain().unwrap();
+        let rec_id = state.coordinator().begin_main_recovery(MainRecoveryMode::RunningReady { generation: 1 }, Some(ext_req.id)).unwrap();
+        state.external_open().mark_recovering(ext_req.id, "main".to_string(), path, rec_id);
+        
+        let mut presented = false;
+        let res = complete_main_recovery_core(
+            &state,
+            "main",
+            1,
+            rec_id,
+            || {
+                presented = true;
+                Ok(())
+            }
+        );
+        
+        assert!(res.is_ok(), "res failed: {:?}", res.err());
+        assert!(!presented); // 0 calls to presentation
+        
+        assert_eq!(state.coordinator().status(), MainBootstrapStatus::Ready { generation: 1 });
+        assert!(!state.coordinator().has_pending_recovery());
+        assert!(state.external_open().in_flight_state().is_none());
+    }
+
+    #[test]
+    fn test_bootstrap_failure_cleanup_during_held_recovery() {
+        let state = setup_test_state();
+        let _ = state.coordinator().prepare_ensure_main();
+        
+        let path = PathBuf::from("/test");
+        state.external_open().commit_startup_barrier();
+        state.external_open().enqueue(path.clone());
+        let ext_req = state.external_open().take_next_for_drain().unwrap();
+        let _rec_id = state.coordinator().begin_main_recovery(MainRecoveryMode::HeldBootstrapping { generation: 1 }, Some(ext_req.id)).unwrap();
+        state.external_open().mark_recovering(ext_req.id, "main".to_string(), path, _rec_id);
+        
+        // Fail bootstrap using the production core seam
+        report_main_bootstrap_failure_core(&state, 1, "test error".to_string());
+        
+        assert!(!state.coordinator().has_pending_recovery());
+        assert!(state.external_open().in_flight_state().is_none());
+    }
+    #[test]
+    fn test_complete_main_recovery_mismatched_external_tuple_cleanup() {
+        let state = setup_test_state();
+        let _ = state.coordinator().prepare_ensure_main();
+        
+        let path1 = PathBuf::from("/test1");
+        let path2 = PathBuf::from("/test2");
+        state.external_open().commit_startup_barrier();
+        state.external_open().enqueue(path1.clone());
+        state.external_open().enqueue(path2.clone());
+        
+        let ext_req1 = state.external_open().take_next_for_drain().unwrap();
+        let rec_id = state.coordinator().begin_main_recovery(MainRecoveryMode::HeldBootstrapping { generation: 1 }, Some(ext_req1.id)).unwrap();
+        
+        // Deliberately create a mismatched tuple: "other_window" instead of "main"
+        state.external_open().mark_recovering(ext_req1.id, "other_window".to_string(), path1, rec_id);
+        
+        // This will commit the main recovery but fail the external recovery due to caller_label mismatch ("main" != "other_window")
+        let res = complete_main_recovery_core(
+            &state,
+            "main",
+            1,
+            rec_id,
+            || Ok(())
+        );
+        
+        assert!(res.is_err());
+        assert!(!state.coordinator().has_pending_recovery());
+        assert!(state.external_open().in_flight_state().is_none());
+        
+        // Next FIFO can drain
+        let ext_req2 = state.external_open().take_next_for_drain().unwrap();
+        assert_eq!(ext_req2.path, path2);
+        
+        // No second terminalization succeeds
+        assert!(!state.external_open().complete_recovery(ext_req1.id, rec_id, "other_window"));
     }
 }
