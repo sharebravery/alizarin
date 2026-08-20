@@ -121,18 +121,21 @@ function App() {
   const [openRoutedListenerReady, setOpenRoutedListenerReady] = useState(false)
   const [nativeCommandListenerReady, setNativeCommandListenerReady] = useState(false)
   const [workspaceRevealListenerReady, setWorkspaceRevealListenerReady] = useState(false)
+  const [recoveryErrorListenerReady, setRecoveryErrorListenerReady] = useState(false)
   const [pendingRevealPlan, setPendingRevealPlan] = useState<import('@/platform/windows').WorkspaceRevealPlan | null>(null)
   const isMain = windowLabel === 'main'
   const hasNewDocumentSeam = typeof platform.windows?.onNewDocumentRequested === 'function'
   const hasOpenRoutedSeam = typeof platform.windows?.onOpenRoutedRequested === 'function'
   const hasNativeCommandSeam = typeof platform.windows?.onNativeCommandRequested === 'function'
   const hasWorkspaceRevealSeam = typeof platform.windows?.onWorkspaceRevealRequested === 'function'
+  const hasRecoveryErrorSeam = typeof platform.windows?.onRecoveryErrorRequested === 'function'
   const isReady =
     windowLabel !== null &&
     editorReady &&
     preferencesReady &&
     (!hasOpenRoutedSeam || openRoutedListenerReady) &&
     (!hasNativeCommandSeam || nativeCommandListenerReady) &&
+    (!hasRecoveryErrorSeam || recoveryErrorListenerReady) &&
     (!isMain || !hasNewDocumentSeam || newDocumentListenerReady) &&
     (!isMain || !hasWorkspaceRevealSeam || workspaceRevealListenerReady)
   const isReadyRef = useRef(isReady)
@@ -205,10 +208,42 @@ function App() {
     let unlisten: (() => void) | null = null
     if (typeof platform.windows?.onOpenRoutedRequested === 'function') {
       void platform.windows
-        .onOpenRoutedRequested((payload) => {
+        .onOpenRoutedRequested(async (payload) => {
           if (cancelled) return
           if (controllerRef.current) {
-            void controllerRef.current.openRouted(payload.opId)
+            let presentationOk = !isMain
+            try {
+              await controllerRef.current.openRouted(payload.opId, {
+                beforeRecoverableError: async () => {
+                  if (isMain && typeof platform.windows?.presentBootstrappingMain === 'function') {
+                    await platform.windows.presentBootstrappingMain()
+                    presentationOk = true
+                  }
+                },
+              })
+
+              if (isMain && !presentationOk && typeof platform.windows?.presentBootstrappingMain === 'function') {
+                try {
+                  await platform.windows.presentBootstrappingMain()
+                  presentationOk = true
+                } catch {
+                  presentationOk = false
+                }
+              }
+            } catch {
+              if (isMain && !presentationOk && typeof platform.windows?.presentBootstrappingMain === 'function') {
+                try {
+                  await platform.windows.presentBootstrappingMain()
+                  presentationOk = true
+                } catch {
+                  presentationOk = false
+                }
+              }
+            } finally {
+              if (typeof payload.externalRequestId === 'number' && presentationOk) {
+                void platform.windows.reportExternalOpenComplete?.(payload.externalRequestId)
+              }
+            }
           }
         })
         .then((unlistenFn) => {
@@ -305,6 +340,50 @@ function App() {
     return () => {
       cancelled = true
       setNativeCommandListenerReady(false)
+      unlisten?.()
+    }
+  }, [windowLabel])
+
+  // 2e. Install recovery-error-requested listener before reporting ready
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    if (typeof platform.windows?.onRecoveryErrorRequested === 'function') {
+      void platform.windows
+        .onRecoveryErrorRequested(async (payload) => {
+          if (cancelled) return
+          controllerRef.current?.reportRecoveryError()
+          if (typeof platform.windows?.completeMainRecovery === 'function') {
+            try {
+              await platform.windows.completeMainRecovery(payload.requestId)
+            } catch {
+              if (typeof platform.windows?.cancelMainRecovery === 'function') {
+                void platform.windows.cancelMainRecovery(payload.requestId)
+              }
+            }
+          }
+        })
+        .then((cleanup: () => void) => {
+          if (cancelled) {
+            cleanup()
+          } else {
+            unlisten = cleanup
+            setRecoveryErrorListenerReady(true)
+          }
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return
+          const msg = err instanceof Error ? err.message : String(err)
+          void platform.windows.reportBootstrapFailure?.(
+            `failed to register recovery error listener: ${msg}`,
+          )
+        })
+    } else {
+      setRecoveryErrorListenerReady(true)
+    }
+    return () => {
+      cancelled = true
+      setRecoveryErrorListenerReady(false)
       unlisten?.()
     }
   }, [windowLabel])

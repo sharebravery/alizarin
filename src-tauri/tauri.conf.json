@@ -11,21 +11,7 @@
   },
   "app": {
     "withGlobalTauri": false,
-    "windows": [
-      {
-        "label": "main",
-        "title": "Alizarin",
-        "url": "index.html?alizarinBootstrapGeneration=1",
-        "width": 1000,
-        "height": 700,
-        "minWidth": 720,
-        "minHeight": 480,
-        "visible": false,
-        "decorations": true,
-        "titleBarStyle": "Overlay",
-        "hiddenTitle": true
-      }
-    ],
+    "windows": [],
     "security": {
       "capabilities": ["default"],
       "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data:; script-src 'self'; style-src 'self'; connect-src 'self' ipc: http://ipc.localhost; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'",
@@ -38,6 +24,15 @@
     "macOS": {
       "minimumSystemVersion": "14.0"
     },
-    "icon": ["../build/icon.png", "../build/icon.icns", "../build/icon.ico"]
+    "icon": ["../build/icon.png", "../build/icon.icns", "../build/icon.ico"],
+    "fileAssociations": [
+      {
+        "ext": ["md", "markdown"],
+        "name": "Markdown Document",
+        "description": "Markdown Document",
+        "mimeType": "text/markdown",
+        "role": "Editor"
+      }
+    ]
   }
 }

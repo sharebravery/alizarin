@@ -45,6 +45,7 @@ pub mod bootstrap;
 mod commands;
 pub mod documents;
 mod error;
+pub mod external_open;
 pub mod files;
 mod folder;
 mod materialize;
@@ -66,13 +67,15 @@ use tauri::Manager;
 
 use commands::{
     abort_open, abort_save_as, checkpoint_recovery, choose_workspace_folder, clear_active,
-    clear_recent, clear_recovery, commit_open, commit_save_as, create_folder, create_markdown_file,
-    ensure_main, folder_snapshot, get_preferences, get_window_workspace_capabilities,
-    get_workspace_runtime, go_to_workspace, identity, list_folder_children, list_recent,
-    list_recovery_candidates, materialize_untitled, move_entry, open_document, open_in_new_window,
-    open_recent, prepare_open_folder_entry, prepare_routed_open, read_recovery, rename_entry,
-    report_bootstrap_failure, report_window_ready, reveal_entry, route_new_document,
-    save_as_document, save_document, show_in_workspace, trash_entry, update_preferences,
+    clear_recent, clear_recovery, commit_open, commit_save_as, complete_external_open,
+    create_folder, create_markdown_file, ensure_main, folder_snapshot, get_preferences,
+    get_window_workspace_capabilities, get_workspace_runtime, go_to_workspace, identity,
+    list_folder_children, list_recent, list_recovery_candidates, materialize_untitled, move_entry,
+    open_document, open_in_new_window, open_recent, prepare_open_folder_entry, prepare_routed_open,
+    read_recovery, rename_entry, report_bootstrap_failure, report_window_ready, reveal_entry,
+    present_bootstrapping_main, complete_main_recovery, cancel_main_recovery,
+    route_new_document, save_as_document, save_document, show_in_workspace, trash_entry,
+    update_preferences,
 };
 #[cfg(feature = "e2e")]
 use commands::{
@@ -103,16 +106,89 @@ fn smoke() -> SmokeResult {
     }
 }
 
-/// Application entry shared by `main.rs` and tests.
+/// Spawn the background external-open driver loop.
 ///
-/// `AppState` is managed so commands can allocate editor labels. The
-/// WebdriverIO plugins are compiled and registered ONLY with the `e2e` Cargo
-/// feature (see Cargo.toml). A normal `tauri build` (no feature) links zero
-/// WDIO code. The embedded WebDriver server (`tauri-plugin-wdio-webdriver`)
-/// is what lets the WebdriverIO harness drive the app; `tauri-plugin-wdio`
-/// provides the execute/mock API used by E2E tests.
+/// Drives the FIFO pending queue one request at a time with real event-driven waking.
+pub fn spawn_external_open_driver<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let state = app.state::<AppState>();
+
+            let req = match state.external_open().take_next_for_drain() {
+                Some(r) => r,
+                None => {
+                    state.external_open().wait_drain_signal().await;
+                    continue;
+                }
+            };
+
+            let route_res = crate::router::route_target_with_request(
+                &app,
+                &state,
+                &req.path,
+                crate::router::OpenRoutingIntent::Global,
+                Some(req.id),
+            )
+            .await;
+
+            match route_res {
+                Ok(crate::router::GlobalOpenResult::FocusedOwner { .. })
+                | Ok(crate::router::GlobalOpenResult::Canceled) => {
+                    state.external_open().complete_immediate(req.id);
+                }
+                Ok(crate::router::GlobalOpenResult::Dispatched { .. })
+                | Ok(crate::router::GlobalOpenResult::RecoveryPending { .. }) => {
+                    // Active request was already established by router before dispatching to destination window.
+                }
+                Err(crate::router::GlobalOpenError::Busy { .. }) => {
+                    state.external_open().requeue_busy_at_head(req);
+                    state.external_open().wait_drain_signal().await;
+                }
+                Err(err) => {
+                    eprintln!("[alizarin] external open request {} failed: {err}", req.id);
+                    state.external_open().complete_immediate(req.id);
+                }
+            }
+        }
+    });
+}
+
+/// Application entry shared by `main.rs` and tests.
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    let cold_paths = {
+        let args: Vec<String> = std::env::args_os()
+            .filter_map(|a| a.into_string().ok())
+            .collect();
+        let cwd = std::env::current_dir()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        crate::external_open::parse_windows_args(&args, &cwd)
+    };
+    #[cfg(not(target_os = "windows"))]
+    let cold_paths = Vec::new();
+
     let builder = tauri::Builder::default()
+        .manage(crate::external_open::ExternalOpenIngress::with_initial_paths(cold_paths))
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            #[cfg(target_os = "windows")]
+            {
+                let paths = crate::external_open::parse_windows_args(&args, &cwd);
+                if let Some(ingress) =
+                    app.try_state::<crate::external_open::ExternalOpenIngress>()
+                {
+                    ingress.push_paths(paths);
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = (args, cwd);
+                if let Some(main) = app.get_webview_window("main") {
+                    let _ = main.set_focus();
+                }
+            }
+        }))
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -147,6 +223,7 @@ pub fn run() {
                         state.coordinator().unregister_secondary_failure(&label);
                         cleanup_destroyed_window(&state, &label);
                     }
+                    state.external_open().on_window_destroyed(&label);
                     let _ = crate::menu::refresh_app_menu(window.app_handle());
                 }
                 _ => {}
@@ -166,37 +243,26 @@ pub fn run() {
             )
             .expect("resolve effective workspace runtime");
 
-            let folder_context = workspace_runtime.create_folder_context();
             let app_state = AppState::with_runtime_preferences_and_recent(
                 workspace_runtime,
                 preferences_state,
                 recent_state,
             );
-            let initial_ready_rx = app_state
-                .coordinator()
-                .take_initial_ready_rx()
-                .expect("initial ready rx on startup");
             app.manage(app_state);
 
-            // The static `main` window is the first registered document
-            // window (DOCUMENT_LIFECYCLE.md §6): every identity command
-            // derives and validates the caller against `Documents`.
-            // R8A2 attaches the initial Workspace FolderContext from effective_root.
-            app.state::<AppState>()
-                .lock_documents()
-                .expect("fresh Documents lock")
-                .register_window_with_folder("main".to_owned(), Some(folder_context))
-                .expect("register the main window once");
+            // Drain any pre-Ready external ingress targets (including cold argv) into coordinator atomically (FIFO serialized)
+            if let Some(ingress) = app.try_state::<crate::external_open::ExternalOpenIngress>() {
+                ingress.handoff_to_coordinator(app.state::<AppState>().external_open().clone());
+            }
 
             // Build and set initial application menu
             let initial_recent = app.state::<AppState>().recent().list();
             let initial_menu = crate::menu::build_app_menu(app.handle(), &initial_recent, None)?;
             app.set_menu(initial_menu)?;
 
+            // Spawn the background external-open driver loop
+            spawn_external_open_driver(app.handle().clone());
 
-            // Spawns the initial cold launch bootstrap driver for `main`.
-            // Owns initial success `show/focus` and initial failure `destroy`.
-            crate::bootstrap::spawn_initial_main_bootstrap(app.handle().clone(), initial_ready_rx);
             Ok(())
         })
         .invoke_handler(invoke_handler());
@@ -244,11 +310,14 @@ pub fn run() {
                 open_recent,
                 list_recent,
                 clear_recent,
+                complete_external_open,
+                present_bootstrapping_main,
+                complete_main_recovery,
+                cancel_main_recovery,
                 $($extra),*
             ]
         };
     }
-
 
     #[cfg(feature = "e2e")]
     fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
@@ -272,9 +341,42 @@ pub fn run() {
         .plugin(tauri_plugin_wdio_webdriver::init())
         .plugin(tauri_plugin_wdio::init());
 
-    builder
-        .run(tauri::generate_context!())
-        .expect("error while running Alizarin");
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("error while building Alizarin");
+
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::Opened { urls } => {
+            let paths = crate::external_open::parse_macos_urls(&urls);
+            if let Some(ingress) =
+                app_handle.try_state::<crate::external_open::ExternalOpenIngress>()
+            {
+                ingress.push_paths(paths);
+            }
+        }
+        tauri::RunEvent::MainEventsCleared => {
+            let state = app_handle.state::<AppState>();
+            if state.external_open().is_collecting() {
+                let outcome = crate::external_open::handle_startup_barrier(state.external_open());
+                if outcome
+                    == crate::external_open::StartupBarrierOutcome::LaunchNormalWorkspaceMain
+                {
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = handle.state::<AppState>();
+                        let _ = crate::commands::ensure_main_flow(&handle, &state).await;
+                    });
+                }
+            }
+        }
+        tauri::RunEvent::ExitRequested { api, .. } => {
+            let state = app_handle.state::<AppState>();
+            if crate::external_open::should_prevent_exit_for_external_work(state.external_open()) {
+                api.prevent_exit();
+            }
+        }
+        _ => {}
+    });
 }
 
 /// Authoritative Destroyed cleanup (DOCUMENT_LIFECYCLE.md §11).
@@ -296,6 +398,7 @@ pub(crate) fn cleanup_destroyed_window(state: &AppState, label: &str) {
             );
         }
     }
+    state.external_open().wake_drain();
 }
 
 #[cfg(test)]

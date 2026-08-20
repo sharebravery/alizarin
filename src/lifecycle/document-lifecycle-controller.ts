@@ -490,6 +490,9 @@ export class DocumentLifecycleController {
    */
   openRouted(
     opId: string,
+    options?: {
+      beforeRecoverableError?: () => Promise<void> | void
+    },
   ): Promise<OpenDocumentOutcome> {
     if (this.recoveryError) {
       // Must still clean up the routed op before returning.
@@ -510,7 +513,7 @@ export class DocumentLifecycleController {
           'opening',
           true,
           { kind: 'canceled' },
-          (context) => this.runRoutedOpen(context, opId),
+          (context) => this.runRoutedOpen(context, opId, options),
         )
       } catch {
         this.enterRecoveryError()
@@ -531,6 +534,9 @@ export class DocumentLifecycleController {
   private async runRoutedOpen(
     context: IdentityOperationContext,
     opId: string,
+    options?: {
+      beforeRecoverableError?: () => Promise<void> | void
+    },
   ): Promise<OpenDocumentOutcome> {
     let preparedRes: OpenDocumentResult
     try {
@@ -538,6 +544,9 @@ export class DocumentLifecycleController {
     } catch (error) {
       if (isOpenDocumentError(error)) {
         if (error.kind === 'read-failed') {
+          if (typeof options?.beforeRecoverableError === 'function') {
+            await options.beforeRecoverableError()
+          }
           await this.presentLifecycleError({
             kind: 'read-error',
             displayPath: this.state.displayPath,
