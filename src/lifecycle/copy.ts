@@ -22,6 +22,7 @@ export const lifecycleCopy = {
     sourceMode: 'Source Mode',
     visualMode: 'Visual Mode',
     goToWorkspace: 'Go to Workspace',
+    showInWorkspace: 'Show in Workspace',
     settings: 'Settings…',
   },
 

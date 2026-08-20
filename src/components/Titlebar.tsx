@@ -77,6 +77,8 @@ export type TitlebarProps = {
   onRecoverChanges?: () => void
   onToggleSourceMode?: () => void
   onGoToWorkspace?: () => void
+  canShowInWorkspace?: boolean
+  onShowInWorkspace?: () => void
   onOpenSettings?: () => void
   showWordCount?: boolean
   wordCount?: number | null
@@ -97,6 +99,8 @@ export function Titlebar({
   onRecoverChanges,
   onToggleSourceMode,
   onGoToWorkspace,
+  canShowInWorkspace = false,
+  onShowInWorkspace,
   onOpenSettings,
   showWordCount = false,
   wordCount = null,
@@ -122,8 +126,10 @@ export function Titlebar({
     save: isMac ? '⌘S' : 'Ctrl+S',
     saveAs: isMac ? '⇧⌘S' : 'Ctrl+Shift+S',
     toggleSourceMode: isMac ? '⌘/' : 'Ctrl+/',
+    goToWorkspace: isMac ? '⇧⌘H' : 'Ctrl+Shift+H',
     settings: isMac ? '⌘,' : 'Ctrl+,',
   }
+
   const warningLabel =
     state?.saveState === 'conflict'
       ? lifecycleCopy.titlebarStatus.conflict
@@ -326,9 +332,20 @@ export function Titlebar({
                 onClick={() => run(onGoToWorkspace)}
               >
                 <span>{lifecycleCopy.documentMenu.goToWorkspace}</span>
+                <span className="text-[9px] text-faint">{shortcut.goToWorkspace}</span>
               </DropdownMenuItem>
             </>
           )}
+          {!isMain && canShowInWorkspace && onShowInWorkspace && (
+            <DropdownMenuItem
+              className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+              data-testid="document-menu-show-in-workspace"
+              onClick={() => run(onShowInWorkspace)}
+            >
+              <span>{lifecycleCopy.documentMenu.showInWorkspace}</span>
+            </DropdownMenuItem>
+          )}
+
           {onOpenSettings && (
             <>
               <DropdownMenuSeparator className="mx-0.5 my-1 bg-hairline" />

@@ -62,6 +62,7 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 let openRoutedListener: ((payload: { opId: string }) => void) | null = null
+let nativeCommandListener: ((command: import('@/platform').NativeCommand) => void) | null = null
 
 vi.mock('@/platform', () => ({
   platform: {
@@ -79,12 +80,25 @@ vi.mock('@/platform', () => ({
           openRoutedListener = null
         })
       }),
+      onNativeCommandRequested: vi.fn((handler: (command: import('@/platform').NativeCommand) => void) => {
+        nativeCommandListener = handler
+        return Promise.resolve(() => {
+          nativeCommandListener = null
+        })
+      }),
+      getWindowWorkspaceCapabilities: vi.fn().mockResolvedValue({
+        isMain: true,
+        canGoToWorkspace: false,
+        canShowInWorkspace: false,
+      }),
+
       onWorkspaceRevealRequested: vi.fn().mockResolvedValue(() => {}),
       showInWorkspace: vi.fn(),
       onCloseRequested: vi.fn(),
       destroyCurrent: vi.fn(),
       focusByLabel: vi.fn(),
     },
+
     documents: {
       saveDocument: vi.fn(),
       clearActive: vi.fn(),
@@ -187,10 +201,40 @@ function dispatchKeydown(key: string, options: KeyboardEventInit = {}) {
 /** Dispatch a shortcut and flush the full controller promise chain inside act. */
 async function pressShortcut(key: string, options: KeyboardEventInit = {}) {
   await act(async () => {
+    if (nativeCommandListener) {
+      if (options.metaKey || options.ctrlKey) {
+        if (options.shiftKey) {
+          if (key.toLowerCase() === 's') {
+            nativeCommandListener({ kind: 'save-as' })
+          }
+        } else {
+          if (key.toLowerCase() === 's') {
+            nativeCommandListener({ kind: 'save' })
+          } else if (key.toLowerCase() === 'n') {
+            nativeCommandListener({ kind: 'new-document' })
+          } else if (key.toLowerCase() === 'o') {
+            nativeCommandListener({ kind: 'open-file' })
+          } else if (key.toLowerCase() === 'w') {
+            nativeCommandListener({ kind: 'close-window' })
+          } else if (key === ',' || key === 'Comma') {
+            nativeCommandListener({ kind: 'settings' })
+          } else if (key === '/' || key === 'Slash') {
+            nativeCommandListener({ kind: 'toggle-source-mode' })
+          } else if (key.toLowerCase() === 'f') {
+            nativeCommandListener({ kind: 'find' })
+          } else if (key.toLowerCase() === 'h') {
+            nativeCommandListener({ kind: 'replace' })
+          }
+        }
+      }
+    }
     dispatchKeydown(key, options)
     await flushTicks()
   })
 }
+
+
+
 
 async function renderApp() {
   await act(async () => {

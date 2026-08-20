@@ -21,11 +21,16 @@ import { countWords } from '@/editor'
 import { cn } from '@/lib/utils'
 import {
   platform,
+  isGlobalOpenError,
+  type NativeCommand,
   type PreferencesUpdate,
   type PreferencesV1,
   type RecoveryCandidate,
+  type WindowWorkspaceCapabilities,
   type WorkspaceRuntimeSnapshot,
 } from '@/platform'
+
+
 import type {
   DocumentLifecycleState,
   FilesEntryMutationOutcome,
@@ -114,17 +119,20 @@ function App() {
   const [preferencesReady, setPreferencesReady] = useState(false)
   const [newDocumentListenerReady, setNewDocumentListenerReady] = useState(false)
   const [openRoutedListenerReady, setOpenRoutedListenerReady] = useState(false)
+  const [nativeCommandListenerReady, setNativeCommandListenerReady] = useState(false)
   const [workspaceRevealListenerReady, setWorkspaceRevealListenerReady] = useState(false)
   const [pendingRevealPlan, setPendingRevealPlan] = useState<import('@/platform/windows').WorkspaceRevealPlan | null>(null)
   const isMain = windowLabel === 'main'
   const hasNewDocumentSeam = typeof platform.windows?.onNewDocumentRequested === 'function'
   const hasOpenRoutedSeam = typeof platform.windows?.onOpenRoutedRequested === 'function'
+  const hasNativeCommandSeam = typeof platform.windows?.onNativeCommandRequested === 'function'
   const hasWorkspaceRevealSeam = typeof platform.windows?.onWorkspaceRevealRequested === 'function'
   const isReady =
     windowLabel !== null &&
     editorReady &&
     preferencesReady &&
     (!hasOpenRoutedSeam || openRoutedListenerReady) &&
+    (!hasNativeCommandSeam || nativeCommandListenerReady) &&
     (!isMain || !hasNewDocumentSeam || newDocumentListenerReady) &&
     (!isMain || !hasWorkspaceRevealSeam || workspaceRevealListenerReady)
   const isReadyRef = useRef(isReady)
@@ -263,7 +271,44 @@ function App() {
       setWorkspaceRevealListenerReady(false)
       unlisten?.()
     }
-  }, [windowLabel, isMain])
+  }, [windowLabel, isMain, setSidebarOpen, setSidebarView])
+
+  // 2d. Install native-command-requested listener before reporting ready
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    if (typeof platform.windows?.onNativeCommandRequested === 'function') {
+      void platform.windows
+        .onNativeCommandRequested((command) => {
+          if (cancelled) return
+          handleNativeCommandRef.current?.(command)
+        })
+
+        .then((unlistenFn) => {
+          if (cancelled) {
+            unlistenFn()
+          } else {
+            unlisten = unlistenFn
+            setNativeCommandListenerReady(true)
+          }
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return
+          const msg = err instanceof Error ? err.message : String(err)
+          void platform.windows.reportBootstrapFailure?.(
+            `failed to register native command listener: ${msg}`,
+          )
+        })
+    } else {
+      setNativeCommandListenerReady(true)
+    }
+    return () => {
+      cancelled = true
+      setNativeCommandListenerReady(false)
+      unlisten?.()
+    }
+  }, [windowLabel])
+
 
   // 3. Report ready when all required readiness criteria are met
   useEffect(() => {
@@ -719,49 +764,79 @@ function App() {
     [presentRecoverableError],
   )
 
+  const [workspaceCapabilities, setWorkspaceCapabilities] =
+    useState<WindowWorkspaceCapabilities | null>(null)
+
+  const refreshCapabilities = useCallback(() => {
+    if (typeof platform.windows?.getWindowWorkspaceCapabilities === 'function') {
+      void platform.windows
+        .getWindowWorkspaceCapabilities()
+        .then((caps) => {
+          setWorkspaceCapabilities(caps)
+        })
+        .catch(() => {})
+    }
+  }, [])
+
+  useEffect(() => {
+    refreshCapabilities()
+  }, [
+    windowLabel,
+    lifecycleState?.sessionId,
+    lifecycleState?.displayPath,
+    lifecycleState?.transitionState,
+    refreshCapabilities,
+  ])
+
   const handleRenameFilesEntry = useCallback(
-    (
+    async (
       entryId: string,
       newBasename: string,
     ): Promise<FilesEntryMutationOutcome> => {
       const controller = controllerRef.current
       if (controller === null) {
-        return Promise.resolve({
+        return {
           kind: 'recovery-error',
           message: 'document lifecycle controller unavailable',
-        })
+        }
       }
-      return controller.renameFilesEntry(entryId, newBasename)
+      const outcome = await controller.renameFilesEntry(entryId, newBasename)
+      refreshCapabilities()
+      return outcome
     },
-    [],
+    [refreshCapabilities],
   )
 
   const handleMoveFilesEntry = useCallback(
-    (
+    async (
       entryId: string,
       destinationParentEntryId: string | null,
     ): Promise<FilesEntryMutationOutcome> => {
       const controller = controllerRef.current
       if (controller === null) {
-        return Promise.resolve({
+        return {
           kind: 'recovery-error',
           message: 'document lifecycle controller unavailable',
-        })
+        }
       }
-      return controller.moveFilesEntry(entryId, destinationParentEntryId)
+      const outcome = await controller.moveFilesEntry(entryId, destinationParentEntryId)
+      refreshCapabilities()
+      return outcome
     },
-    [],
+    [refreshCapabilities],
   )
 
   const handleTrashActiveDocument = useCallback(
-    (entryId: string): Promise<TrashActiveDocumentOutcome> => {
+    async (entryId: string): Promise<TrashActiveDocumentOutcome> => {
       const controller = controllerRef.current
       if (controller === null) {
-        return Promise.resolve({ kind: 'recovery-error' })
+        return { kind: 'recovery-error' }
       }
-      return controller.trashActiveDocument(entryId)
+      const outcome = await controller.trashActiveDocument(entryId)
+      refreshCapabilities()
+      return outcome
     },
-    [],
+    [refreshCapabilities],
   )
 
   const runSaveAsWithRecoverableErrors = useCallback(
@@ -808,6 +883,69 @@ function App() {
     runSaveAsWithRecoverableErrors(controller)
   }, [runSaveAsWithRecoverableErrors])
 
+  const handleOpenRecent = useCallback(
+    async (recentId: string) => {
+      const controller = controllerRef.current
+      if (controller === null || !isReadyRef.current) {
+        return
+      }
+      if (blockingDialogOpenRef.current) {
+        return
+      }
+      if (typeof platform.recent?.openRecent !== 'function') {
+        return
+      }
+      try {
+        const result = await platform.recent.openRecent(recentId)
+        if (
+          result.kind === 'canceled' ||
+          result.kind === 'focused-owner' ||
+          result.kind === 'dispatched'
+        ) {
+          return
+        }
+      } catch (err: unknown) {
+        if (isGlobalOpenError(err)) {
+          if (err.kind === 'busy') {
+
+            return
+          }
+          if (err.kind === 'recovery-error') {
+            controller.reportRecoveryError()
+            return
+          }
+          if (
+            err.kind === 'unavailable' ||
+            err.kind === 'read-failed' ||
+            err.kind === 'window-create'
+          ) {
+            presentRecoverableError(controller, {
+              kind: 'read-error',
+              displayPath: err.message,
+            })
+            return
+          }
+        }
+        const msg = err instanceof Error ? err.message : String(err)
+        presentRecoverableError(controller, {
+          kind: 'read-error',
+          displayPath: msg,
+        })
+      }
+    },
+    [presentRecoverableError],
+  )
+
+  const handleClearRecent = useCallback(async () => {
+    if (typeof platform.recent?.clearRecent === 'function') {
+      try {
+        await platform.recent.clearRecent()
+      } catch (err: unknown) {
+        console.error('Failed to clear recent files', err)
+      }
+    }
+  }, [])
+
   const handleOpenError = useCallback(() => {
     const controller = controllerRef.current
     if (controller === null) {
@@ -831,86 +969,108 @@ function App() {
     presentRecoverableError(controller, surface)
   }, [presentRecoverableError])
 
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      // A blocking lifecycle dialog owns the interaction: document
-      // shortcuts are ignored, never queued behind the active identity
-      // operation. Also ignore until window identity is ready.
-      if (!isReadyRef.current || blockingDialogOpenRef.current) {
+  const handleShowInWorkspace = useCallback(async () => {
+    if (typeof platform.windows?.showInWorkspace === 'function') {
+      try {
+        await platform.windows.showInWorkspace()
+      } catch (err: unknown) {
+        console.error('Failed to show in workspace', err)
+      }
+    }
+  }, [])
+
+  const handleNativeCommand = useCallback(
+    (command: NativeCommand) => {
+      if (!isReadyRef.current) {
         return
       }
-      const isMac = document.documentElement.dataset.platform === 'darwin'
-      const key = event.key.toLowerCase()
-
-      // Primary modifier for document commands:
-      // macOS: Cmd (metaKey=true, ctrlKey=false)
-      // Windows/Linux: Ctrl (ctrlKey=true, metaKey=false)
-      const primaryModifier = isMac
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey && !event.metaKey
-
-      if (event.shiftKey) {
-        if (primaryModifier && !event.altKey) {
-          if (key === 's') {
-            event.preventDefault()
-            handleSaveAs()
-          }
-        }
-      } else if (
-        isMac &&
-        event.metaKey &&
-        event.altKey &&
-        !event.ctrlKey &&
-        (key === 'f' || event.code === 'KeyF')
-      ) {
-        // macOS Option+Cmd+F -> open and expand Replace
-        event.preventDefault()
-        editorPaneRef.current?.openReplace()
-      } else if (
-        !isMac &&
-        event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        (key === 'h' || event.code === 'KeyH')
-      ) {
-        // Windows/Linux Ctrl+H -> open and expand Replace
-        event.preventDefault()
-        editorPaneRef.current?.openReplace()
-      } else if (primaryModifier && !event.altKey) {
-        if (key === 'f' || event.code === 'KeyF') {
-          // Cmd/Ctrl+F -> open Find
-          event.preventDefault()
-          editorPaneRef.current?.openFind()
-        } else if (key === 'n') {
-          event.preventDefault()
+      if (blockingDialogOpenRef.current && command.kind !== 'close-window') {
+        return
+      }
+      switch (command.kind) {
+        case 'new-document':
           handleNewDocument()
-        } else if (key === 'o') {
-          event.preventDefault()
-          handleOpenFile()
-        } else if (key === 's') {
-          event.preventDefault()
+          break
+        case 'open-file':
+          void handleOpenFile()
+          break
+        case 'open-recent':
+          void handleOpenRecent(command.recentId)
+          break
+        case 'clear-recent':
+          void handleClearRecent()
+          break
+        case 'save':
           handleSave()
-        } else if (key === '/' || event.code === 'Slash') {
-          event.preventDefault()
-          handleToggleSourceMode()
-        } else if (key === ',' || event.code === 'Comma') {
-          event.preventDefault()
+          break
+        case 'save-as':
+          handleSaveAs()
+          break
+        case 'close-window':
+          void controllerRef.current?.closeWindow()
+          break
+        case 'settings':
           handleOpenSettings()
+          break
+        case 'find':
+          if (!blockingDialogOpenRef.current) {
+            editorPaneRef.current?.openFind()
+          }
+          break
+        case 'replace':
+          if (!blockingDialogOpenRef.current) {
+            editorPaneRef.current?.openReplace()
+          }
+          break
+        case 'toggle-sidebar':
+          handleToggleSidebar()
+          break
+        case 'view-files':
+          setSidebarOpen(true)
+          setSidebarView('files')
+          persistSidebarSeedIfEnabled({ open: true, view: 'files' })
+          break
+        case 'view-outline':
+          setSidebarOpen(true)
+          setSidebarView('outline')
+          persistSidebarSeedIfEnabled({ open: true, view: 'outline' })
+          break
+        case 'toggle-source-mode':
+          void handleToggleSourceMode()
+          break
+        case 'go-to-workspace':
+          handleGoToWorkspace()
+          break
+        case 'show-in-workspace':
+          void handleShowInWorkspace()
+          break
+        default: {
+          const _exhaustive: never = command
+          break
         }
       }
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [
-    handleNewDocument,
-    handleOpenFile,
-    handleSave,
-    handleSaveAs,
-    handleToggleSourceMode,
-    handleOpenSettings,
-  ])
+    },
+    [
+      handleNewDocument,
+      handleOpenFile,
+      handleOpenRecent,
+      handleClearRecent,
+      handleSave,
+      handleSaveAs,
+      handleOpenSettings,
+      handleToggleSidebar,
+      setSidebarOpen,
+      setSidebarView,
+      persistSidebarSeedIfEnabled,
+      handleToggleSourceMode,
+      handleGoToWorkspace,
+      handleShowInWorkspace,
+    ],
+  )
+
+  const handleNativeCommandRef = useRef(handleNativeCommand)
+  handleNativeCommandRef.current = handleNativeCommand
+
 
   const bindDocumentPort = useCallback((port: DocumentPort) => {
     editorHostRef.current?.setActiveDelegate(port)
@@ -982,6 +1142,8 @@ function App() {
             onRecoverChanges={handleOpenRecoveryDialog}
             onToggleSourceMode={handleToggleSourceMode}
             onGoToWorkspace={handleGoToWorkspace}
+            canShowInWorkspace={workspaceCapabilities?.canShowInWorkspace ?? false}
+            onShowInWorkspace={handleShowInWorkspace}
             onOpenSettings={handleOpenSettings}
             showWordCount={preferences?.showWordCount ?? false}
             wordCount={wordCount}

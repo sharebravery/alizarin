@@ -83,6 +83,8 @@ Object.defineProperty(window, 'matchMedia', {
 
 let mockToggleMode: ReturnType<typeof vi.fn>
 
+let nativeCommandListener: ((command: import('../src/platform').NativeCommand) => void) | null = null
+
 vi.mock('../src/platform', () => ({
   platform: {
     documents: {
@@ -101,6 +103,18 @@ vi.mock('../src/platform', () => ({
       goToWorkspace: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
       routeNewDocument: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
       onNewDocumentRequested: vi.fn().mockResolvedValue(() => {}),
+      onNativeCommandRequested: vi.fn((handler: (command: import('../src/platform').NativeCommand) => void) => {
+        nativeCommandListener = handler
+        return Promise.resolve(() => {
+          nativeCommandListener = null
+        })
+      }),
+      getWindowWorkspaceCapabilities: vi.fn().mockResolvedValue({
+        isMain: true,
+        canGoToWorkspace: false,
+        canShowInWorkspace: false,
+      }),
+
       onCloseRequested: vi.fn().mockResolvedValue(() => {}),
       closeCurrentWindow: vi.fn().mockResolvedValue(undefined),
     },
@@ -184,10 +198,19 @@ function dispatchKeydown(key: string, options: KeyboardEventInit = {}) {
 
 async function pressShortcut(key: string, options: KeyboardEventInit = {}) {
   await act(async () => {
+    if (nativeCommandListener) {
+      if (options.metaKey || options.ctrlKey) {
+        if (key === '/' || key === 'Slash') {
+          nativeCommandListener({ kind: 'toggle-source-mode' })
+        }
+
+      }
+    }
     dispatchKeydown(key, options)
     await flushTicks()
   })
 }
+
 
 function renderApp() {
   act(() => {

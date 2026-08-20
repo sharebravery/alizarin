@@ -27,6 +27,8 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 })
 
+let nativeCommandListener: ((command: import('../src/platform').NativeCommand) => void) | null = null
+
 vi.mock('../src/platform', () => ({
   platform: {
     documents: {
@@ -45,9 +47,22 @@ vi.mock('../src/platform', () => ({
       goToWorkspace: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
       routeNewDocument: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
       onNewDocumentRequested: vi.fn().mockResolvedValue(() => {}),
+      onNativeCommandRequested: vi.fn((handler: (command: import('../src/platform').NativeCommand) => void) => {
+        nativeCommandListener = handler
+        return Promise.resolve(() => {
+          nativeCommandListener = null
+        })
+      }),
+      getWindowWorkspaceCapabilities: vi.fn().mockResolvedValue({
+        isMain: true,
+        canGoToWorkspace: false,
+        canShowInWorkspace: false,
+      }),
+
       onCloseRequested: vi.fn().mockResolvedValue(() => {}),
       closeCurrentWindow: vi.fn().mockResolvedValue(undefined),
     },
+
     recovery: {
       listCandidates: vi.fn().mockResolvedValue([]),
     },
@@ -210,7 +225,7 @@ describe('Find/Replace Integration', () => {
     host.destroy()
   })
 
-  it('App responds to platform-exact shortcuts and does not hijack macOS Cmd+H', async () => {
+  it('App responds to native Find/Replace commands and does not hijack macOS Cmd+H', async () => {
     // --- Test macOS (darwin) ---
     document.documentElement.dataset.platform = 'darwin'
     await act(async () => {
@@ -220,7 +235,7 @@ describe('Find/Replace Integration', () => {
     // Initially hidden
     expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
 
-    // 1. macOS: Cmd+H MUST NOT be intercepted or prevented (preserves Hide App)
+    // 1. macOS: Cmd+H MUST NOT be intercepted or prevented by DOM (preserves Hide App)
     const cmdHEvent = new KeyboardEvent('keydown', {
       key: 'h',
       code: 'KeyH',
@@ -234,120 +249,21 @@ describe('Find/Replace Integration', () => {
     expect(cmdHEvent.defaultPrevented).toBe(false)
     expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
 
-    // 2. macOS: Ctrl+H is NOT intercepted
-    const ctrlHEventMac = new KeyboardEvent('keydown', {
-      key: 'h',
-      code: 'KeyH',
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
+    // 2. native command 'find' opens Find
     await act(async () => {
-      window.dispatchEvent(ctrlHEventMac)
+      nativeCommandListener?.({ kind: 'find' })
     })
-    expect(ctrlHEventMac.defaultPrevented).toBe(false)
-    expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
-
-    // 3. macOS: Cmd+F opens Find
-    const cmdFEvent = new KeyboardEvent('keydown', {
-      key: 'f',
-      code: 'KeyF',
-      metaKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
-    await act(async () => {
-      window.dispatchEvent(cmdFEvent)
-    })
-    expect(cmdFEvent.defaultPrevented).toBe(true)
     expect(container.querySelector('[data-testid="find-replace-bar"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="replace-input"]')).toBeNull()
 
-    // 4. macOS: Option+Cmd+F opens and expands Replace
-    const optCmdFEvent = new KeyboardEvent('keydown', {
-      key: 'f',
-      code: 'KeyF',
-      metaKey: true,
-      altKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
+    // 3. native command 'replace' opens and expands Replace
     await act(async () => {
-      window.dispatchEvent(optCmdFEvent)
+      nativeCommandListener?.({ kind: 'replace' })
     })
-    expect(optCmdFEvent.defaultPrevented).toBe(true)
     expect(container.querySelector('[data-testid="replace-input"]')).not.toBeNull()
 
-    // Unmount App for Windows test
-    await act(async () => {
-      root.unmount()
-    })
-    root = createRoot(container)
-
-    // --- Test Windows (win32) ---
-    document.documentElement.dataset.platform = 'win32'
-    await act(async () => {
-      root.render(<App />)
-    })
-
-    // 5. Windows: Cmd+F is NOT intercepted
-    const winCmdF = new KeyboardEvent('keydown', {
-      key: 'f',
-      code: 'KeyF',
-      metaKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
-    await act(async () => {
-      window.dispatchEvent(winCmdF)
-    })
-    expect(winCmdF.defaultPrevented).toBe(false)
-    expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
-
-    // 6. Windows: Alt+Ctrl+F is NOT intercepted
-    const winAltCtrlF = new KeyboardEvent('keydown', {
-      key: 'f',
-      code: 'KeyF',
-      ctrlKey: true,
-      altKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
-    await act(async () => {
-      window.dispatchEvent(winAltCtrlF)
-    })
-    expect(winAltCtrlF.defaultPrevented).toBe(false)
-    expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
-
-    // 7. Windows: Ctrl+F opens Find
-    const winCtrlF = new KeyboardEvent('keydown', {
-      key: 'f',
-      code: 'KeyF',
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
-    await act(async () => {
-      window.dispatchEvent(winCtrlF)
-    })
-    expect(winCtrlF.defaultPrevented).toBe(true)
-    expect(container.querySelector('[data-testid="find-replace-bar"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="replace-input"]')).toBeNull()
-
-    // 8. Windows: Ctrl+H opens and expands Replace
-    const winCtrlH = new KeyboardEvent('keydown', {
-      key: 'h',
-      code: 'KeyH',
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
-    await act(async () => {
-      window.dispatchEvent(winCtrlH)
-    })
-    expect(winCtrlH.defaultPrevented).toBe(true)
-    expect(container.querySelector('[data-testid="replace-input"]')).not.toBeNull()
   })
+
 
   it('retains visible query across close and reopen, restoring backend search state', async () => {
     const host = new EditorDocumentHost()

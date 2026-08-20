@@ -370,6 +370,97 @@ describe('Titlebar overflow menu (R4F)', () => {
     expect(menuItem('document-menu')).toBeNull()
   })
 
+  it('renders Go to Workspace with shortcut and routes to onGoToWorkspace for secondary window', () => {
+    document.documentElement.dataset.platform = 'darwin'
+    const onGoToWorkspace = vi.fn()
+    renderTitlebar(state(), { isMain: false, onGoToWorkspace })
+    openMenu()
+
+    const goToWorkspaceItem = menuItem('document-menu-go-to-workspace')
+    expect(goToWorkspaceItem).not.toBeNull()
+    expect(goToWorkspaceItem?.textContent).toContain('Go to Workspace')
+    expect(goToWorkspaceItem?.textContent).toContain('⇧⌘H')
+
+    act(() => {
+      ;(goToWorkspaceItem as HTMLButtonElement).click()
+    })
+
+    expect(onGoToWorkspace).toHaveBeenCalledTimes(1)
+    expect(menuItem('document-menu')).toBeNull()
+  })
+
+  it('renders Show in Workspace for secondary window when canShowInWorkspace is true', () => {
+    const onShowInWorkspace = vi.fn()
+    act(() => {
+      root.render(
+        <Titlebar
+          state={state()}
+          isMain={false}
+          canShowInWorkspace={true}
+          onShowInWorkspace={onShowInWorkspace}
+          onNewDocument={vi.fn()}
+          onOpenFile={vi.fn()}
+          onSave={vi.fn()}
+          onSaveAs={vi.fn()}
+          onOpenError={vi.fn()}
+        />,
+      )
+    })
+    openMenu()
+
+    const showItem = menuItem('document-menu-show-in-workspace')
+    expect(showItem).not.toBeNull()
+    expect(showItem?.textContent).toContain('Show in Workspace')
+
+    act(() => {
+      ;(showItem as HTMLButtonElement).click()
+    })
+
+    expect(onShowInWorkspace).toHaveBeenCalledTimes(1)
+    expect(menuItem('document-menu')).toBeNull()
+  })
+
+  it('does not render Show in Workspace for main window or when canShowInWorkspace is false', () => {
+    const onShowInWorkspace = vi.fn()
+    // Main window
+    act(() => {
+      root.render(
+        <Titlebar
+          state={state()}
+          isMain={true}
+          canShowInWorkspace={true}
+          onShowInWorkspace={onShowInWorkspace}
+          onNewDocument={vi.fn()}
+          onOpenFile={vi.fn()}
+          onSave={vi.fn()}
+          onSaveAs={vi.fn()}
+          onOpenError={vi.fn()}
+        />,
+      )
+    })
+    openMenu()
+    expect(menuItem('document-menu-show-in-workspace')).toBeNull()
+
+    // Secondary window with canShowInWorkspace = false
+    act(() => {
+      root.render(
+        <Titlebar
+          state={state()}
+          isMain={false}
+          canShowInWorkspace={false}
+          onShowInWorkspace={onShowInWorkspace}
+          onNewDocument={vi.fn()}
+          onOpenFile={vi.fn()}
+          onSave={vi.fn()}
+          onSaveAs={vi.fn()}
+          onOpenError={vi.fn()}
+        />,
+      )
+    })
+    openMenu()
+    expect(menuItem('document-menu-show-in-workspace')).toBeNull()
+  })
+
   it('renders word count when showWordCount is true and wordCount is provided', () => {
     renderTitlebar(state(), { showWordCount: true, wordCount: 1 })
     const countEl = container.querySelector('[data-testid="titlebar-word-count"]')
@@ -389,4 +480,5 @@ describe('Titlebar overflow menu (R4F)', () => {
     expect(container.querySelector('[data-testid="titlebar-word-count"]')).toBeNull()
   })
 })
+
 

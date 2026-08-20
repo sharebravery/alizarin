@@ -42,16 +42,22 @@ export type {
   EnsureMainResult,
   RoutedOpenPayload,
   WorkspaceRevealPlan,
+  NativeCommand,
+  NativeCommandHandler,
+  WindowWorkspaceCapabilities,
   WindowIdentity,
   CloseRequestedHandler,
   WindowUnlisten,
 } from './windows'
+
 export {
   ensureMain,
   goToWorkspace,
   routeNewDocument,
   onOpenRoutedRequested,
   onWorkspaceRevealRequested,
+  onNativeCommandRequested,
+  getWindowWorkspaceCapabilities,
   showInWorkspace,
   reportWindowReady,
   reportBootstrapFailure,
@@ -61,7 +67,10 @@ export {
   onCloseRequested,
   destroyCurrent,
   focusByLabel,
+  isGlobalOpenError,
 } from './windows'
+
+
 
 export type { SaveDocumentResult, SaveDocumentError } from './save-document'
 export { saveDocument } from './save-document'
@@ -172,6 +181,8 @@ export const platform = {
     routeNewDocument: windows.routeNewDocument,
     onOpenRoutedRequested: windows.onOpenRoutedRequested,
     onWorkspaceRevealRequested: windows.onWorkspaceRevealRequested,
+    onNativeCommandRequested: windows.onNativeCommandRequested,
+    getWindowWorkspaceCapabilities: windows.getWindowWorkspaceCapabilities,
     showInWorkspace: windows.showInWorkspace,
     reportWindowReady: windows.reportWindowReady,
     openInNewWindow: windows.openInNewWindow,

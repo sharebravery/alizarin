@@ -117,7 +117,8 @@ For a Workspace file intentionally open in a secondary window, expose **Show in 
 - do **not** transfer canonical ownership or change the invoking secondary window;
 - this is distinct from **Go to Workspace**, which only returns/focuses the Workspace Home without targeting a file.
 
-A shortcut entry for Go to Workspace remains allowed by the approved Product Amendment, but the **exact accelerator is not frozen by this design**, and the prototype must not display an invented concrete key combination. **Before R8C2 implementation begins, ChatGPT / command-design review must freeze the concrete accelerator against the existing shortcut/conflict matrix. The execution agent must not choose the shortcut. Until that accelerator is formally frozen, implementation must not invent a temporary accelerator.**
+Go to Workspace accelerator is formally frozen as **macOS `Cmd+Shift+H` / Windows `Ctrl+Shift+H`** (R8C2).
+
 
 Window identity remains lightweight:
 
