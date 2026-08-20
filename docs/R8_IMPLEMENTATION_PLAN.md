@@ -4,22 +4,25 @@ Status: **BINDING — Architecture Gate PASS**
 
 Architecture Gate: PR #55, merge `d594f42fdcc0873e18c560abfa4bd98c79563ffe`.
 
-This is the current execution plan for R8. It does not reopen approved product, UIUX or architecture decisions. If older documents still say Architecture is proposed/not started, this status is newer. Semantic conflicts follow the precedence in `R8_ARCHITECTURE_REVIEW_RESOLUTION.md`.
+This is the current execution plan for R8. It does not reopen approved product, UIUX or architecture decisions. If older documents still say Architecture is proposed/not started, this status is newer.
+
+Conflict precedence is explicit: `R8_PRODUCT_AMENDMENT.md` remains the highest product authority; `R8_ARCHITECTURE_RECONCILIATION.md` is the latest post-R8C3 technical/concurrency authority; then `R8_ARCHITECTURE_REVIEW_RESOLUTION.md`; then the earlier architecture/design documents where not superseded.
 
 ## 1. Binding inputs
 
 Read before implementation:
 
 1. `R8_PRODUCT_AMENDMENT.md`
-2. `R8_ARCHITECTURE_REVIEW_RESOLUTION.md`
-3. `R8_ARCHITECTURE.md`
-4. `R8_DRAG_MOVE_ARCHITECTURE.md`
-5. `DOCUMENT_LIFECYCLE.md`
-6. `FILE_SAFETY.md`
-7. `ARCHITECTURE.md`
-8. `DESIGN_HANDOFF.md`
-9. `designs/alizarin/R8_UIUX_DESIGN.md`
-10. this plan
+2. `R8_ARCHITECTURE_RECONCILIATION.md`
+3. `R8_ARCHITECTURE_REVIEW_RESOLUTION.md`
+4. `R8_ARCHITECTURE.md`
+5. `R8_DRAG_MOVE_ARCHITECTURE.md`
+6. `DOCUMENT_LIFECYCLE.md`
+7. `FILE_SAFETY.md`
+8. `ARCHITECTURE.md`
+9. `DESIGN_HANDOFF.md`
+10. `designs/alizarin/R8_UIUX_DESIGN.md`
+11. this plan
 
 Do not reintroduce superseded generic `New Window`, generic `Open Folder`, old OS-open routing or old Recent behavior.
 
@@ -234,21 +237,28 @@ Targeted tests: filtering, cold/running routing, duplicate ownership, readiness 
 
 ### R8C4 — App-wide Quit
 
-Implement frozen two-phase barrier:
+Implement the frozen two-phase barrier in `R8_ARCHITECTURE_RECONCILIATION.md`. That document owns the exact post-C3 state/lease/ACK semantics; this section is only the slice summary.
 
-- one quit token/coordinator;
-- fixed participant snapshot;
-- quit-preparing blocks new windows;
-- `prepareAppQuit(token)` reuses current lifecycle lanes/protection;
-- prepared healthy windows stay readonly;
-- recovery-error approves without destroy;
-- any failure/cancel aborts all and restores healthy windows;
-- all prepared → one app exit;
-- native Quit + OS ExitRequested same path;
-- reentrant Quit coalesces;
-- OS-open during Quit follows frozen pending rule.
+Implement:
 
-Targeted tests: cancel/no destruction, participant removal, no late-window escape, recovery-error prepare, commit race.
+- one synchronization-only `AppQuitCoordinator` and one monotonic quit token;
+- `Idle → Sealing → Preparing → Committing` plus global `Preparing → Aborting → Idle` and pre-snapshot `Sealing → Idle` rollback;
+- linearizable `WindowRouteAdmission` with exactly one top-level route lease per potentially window-creating semantic route;
+- participant snapshot only after admission is closed and all prior route leases have reached membership-stable outcomes;
+- C3 `Routing` requests denied by the closed lease gate return typed `quitting` and retain exact FIFO position;
+- fixed participant labels from `Documents.windows`, with no second window authority;
+- prepare-dispatch barrier before global abort/commit evaluation;
+- caller-bound prepare/reject/abort ACK protocol;
+- `prepareAppQuit(token)` reuses the current renderer identity/write lanes, autosave promotion and exact-latest quiet-protection gate;
+- prepared healthy windows stay readonly; recovery-error at start or arising during prepare approves and remains readonly;
+- any preparation rejection/failure aborts the whole token; no participant independently restores before global abort;
+- abort waits for every surviving abort ACK or authoritative `Destroyed` before reopening route/external admission;
+- native Quit and non-committing OS `ExitRequested` enter/coalesce the same Rust app-quit seam;
+- `Committing` is the only state in which `ExitRequested` is allowed; exactly one `app.exit` is issued;
+- C4 prepare/abort listeners join the existing renderer readiness barrier;
+- zero-static-window remains authoritative; legacy static-main helpers are not C4 entry points.
+
+Targeted tests must cover the complete acceptance matrix in `R8_ARCHITECTURE_RECONCILIATION.md §15`, including route-lease linearization/lifetime, Sealing failure rollback, C3 Routing retention, listener readiness, early ACK dispatch barrier, in-flight Close/Destroyed, recovery-error preparation, full abort barrier, stale token/caller handling and exactly-once commit.
 
 **High risk — adversarial review required.**
 
