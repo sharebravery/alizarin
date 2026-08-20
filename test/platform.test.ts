@@ -53,6 +53,11 @@ import {
   onPreferencesChanged,
   focusByLabel,
   toCommandError,
+  openInNewWindow,
+  onOpenPreparedRequested,
+  listRecent,
+  openRecent,
+  clearRecent,
 } from '../src/platform'
 import { getCurrentWindow, Window } from '@tauri-apps/api/window'
 import { listen } from '@tauri-apps/api/event'
@@ -1292,5 +1297,66 @@ describe('platform.preferences boundary (R8A1)', () => {
 
     unlisten()
     expect(mockUnlisten).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('platform.recent boundary (R8C1)', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset()
+  })
+
+  it('listRecent calls list_recent and returns RecentFileDto array', async () => {
+    const mockList = [
+      { id: 'rec-1', displayName: 'doc1.md' },
+      { id: 'rec-2', displayName: 'doc2.md' },
+    ]
+    mockedInvoke.mockResolvedValueOnce(mockList)
+
+    const result = await listRecent()
+    expect(mockedInvoke).toHaveBeenCalledWith('list_recent')
+    expect(result).toEqual(mockList)
+    expect(platform.recent.listRecent).toBe(listRecent)
+  })
+
+  it('openRecent calls open_recent with opaque id', async () => {
+    const mockResult = {
+      kind: 'focused-owner' as const,
+      window: 'editor-1',
+      displayPath: 'doc1.md',
+    }
+    mockedInvoke.mockResolvedValueOnce(mockResult)
+
+    const result = await openRecent('rec-1')
+    expect(mockedInvoke).toHaveBeenCalledWith('open_recent', { id: 'rec-1' })
+    expect(result).toEqual(mockResult)
+    expect(platform.recent.openRecent).toBe(openRecent)
+  })
+
+  it('clearRecent calls clear_recent', async () => {
+    mockedInvoke.mockResolvedValueOnce(undefined)
+
+    await clearRecent()
+    expect(mockedInvoke).toHaveBeenCalledWith('clear_recent')
+    expect(platform.recent.clearRecent).toBe(clearRecent)
+  })
+})
+
+describe('platform.windows openInNewWindow boundary (R8C1)', () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset()
+  })
+
+  it('openInNewWindow calls open_in_new_window with entryId', async () => {
+    const mockResult = {
+      kind: 'opened-in-secondary' as const,
+      window: 'editor-2',
+      displayPath: 'sub/note.md',
+    }
+    mockedInvoke.mockResolvedValueOnce(mockResult)
+
+    const result = await openInNewWindow('sub/note.md')
+    expect(mockedInvoke).toHaveBeenCalledWith('open_in_new_window', { entryId: 'sub/note.md' })
+    expect(result).toEqual(mockResult)
+    expect(platform.windows.openInNewWindow).toBe(openInNewWindow)
   })
 })

@@ -480,6 +480,97 @@ export class DocumentLifecycleController {
   }
 
   /**
+   * Public entry for applying an externally-routed Open transition
+   * (e.g. from Global Open router / secondary window bootstrap).
+   *
+   * Reuses the exact same identity-lane queue, quiet protection gate,
+   * readonly admission, write-lane drain. Once protected, calls
+   * `prepareRoutedOpen` to get the target file, then does
+   * replace → commit → rollback flow.
+   */
+  openRouted(
+    opId: string,
+  ): Promise<OpenDocumentOutcome> {
+    if (this.recoveryError) {
+      // Must still clean up the routed op before returning.
+      return platform.documents
+        .abortOpen(opId)
+        .then(
+          () => ({ kind: 'recovery-error' as const }),
+          () => {
+            this.enterRecoveryError()
+            return { kind: 'recovery-error' as const }
+          },
+        )
+    }
+    return this.enqueueIdentity(async () => {
+      let outcome: OpenDocumentOutcome
+      try {
+        outcome = await this.runIdentityOperation<OpenDocumentOutcome>(
+          'opening',
+          true,
+          { kind: 'canceled' },
+          (context) => this.runRoutedOpen(context, opId),
+        )
+      } catch {
+        this.enterRecoveryError()
+        outcome = { kind: 'recovery-error' }
+      }
+      if (outcome.kind !== 'completed') {
+        try {
+          await platform.documents.abortOpen(opId)
+        } catch {
+          this.enterRecoveryError()
+          return { kind: 'recovery-error' }
+        }
+      }
+      return outcome
+    })
+  }
+
+  private async runRoutedOpen(
+    context: IdentityOperationContext,
+    opId: string,
+  ): Promise<OpenDocumentOutcome> {
+    let preparedRes: OpenDocumentResult
+    try {
+      preparedRes = await platform.documents.prepareRoutedOpen(opId)
+    } catch (error) {
+      if (isOpenDocumentError(error)) {
+        if (error.kind === 'read-failed') {
+          await this.presentLifecycleError({
+            kind: 'read-error',
+            displayPath: this.state.displayPath,
+          })
+          return { kind: 'read-failed', message: error.message }
+        }
+        if (error.kind === 'superseded') {
+          return { kind: 'superseded' }
+        }
+      }
+
+      this.enterRecoveryError()
+      return { kind: 'recovery-error' }
+    }
+
+    switch (preparedRes.kind) {
+      case 'canceled':
+        return { kind: 'canceled' }
+      case 'already-open':
+        this.requestOwnerFocus(preparedRes.window)
+        return {
+          kind: 'already-open',
+          window: preparedRes.window,
+          displayPath: preparedRes.displayPath,
+        }
+      case 'busy':
+        return { kind: 'busy', displayPath: preparedRes.displayPath }
+      case 'prepared':
+        return this.runPreparedOpen(context.port, context.previousMarkdown, preparedRes)
+    }
+  }
+
+  /**
    * Public folder-entry Open entry (R6B).
    *
    * Identical identity-lane semantics to `openDocument()` with a different

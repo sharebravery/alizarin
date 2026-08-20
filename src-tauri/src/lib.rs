@@ -45,33 +45,38 @@ pub mod bootstrap;
 mod commands;
 pub mod documents;
 mod error;
-mod folder;
 pub mod files;
+mod folder;
 mod materialize;
 mod mutation;
 mod new;
-mod open;
+pub mod open;
 pub mod preferences;
+pub mod recent;
 mod recovery;
+pub mod router;
 mod save;
 mod save_as;
 pub mod state;
 pub mod workspace;
-
 use serde::Serialize;
 use tauri::Manager;
 
 use commands::{
     abort_open, abort_save_as, checkpoint_recovery, choose_workspace_folder, clear_active,
-    clear_recovery, commit_open, commit_save_as, create_folder, create_markdown_file,
+    clear_recent, clear_recovery, commit_open, commit_save_as, create_folder, create_markdown_file,
     ensure_main, folder_snapshot, get_preferences, get_workspace_runtime, go_to_workspace,
-    identity, list_folder_children, list_recovery_candidates, materialize_untitled,
-    move_entry, open_document, prepare_open_folder_entry, read_recovery, rename_entry,
-    report_bootstrap_failure, report_window_ready, reveal_entry, route_new_document,
-    save_as_document, save_document, trash_entry, update_preferences,
+    identity, list_folder_children, list_recent, list_recovery_candidates, materialize_untitled,
+    move_entry, open_document, open_in_new_window, open_recent, prepare_open_folder_entry,
+    prepare_routed_open, read_recovery, rename_entry, report_bootstrap_failure,
+    report_window_ready, reveal_entry, route_new_document, save_as_document, save_document,
+    show_in_workspace, trash_entry, update_preferences,
 };
 #[cfg(feature = "e2e")]
-use commands::{create_editor_window_for_e2e, destroy_window_for_e2e, get_window_epoch_for_e2e, open_file_for_e2e, open_folder_for_e2e, poison_documents};
+use commands::{
+    create_editor_window_for_e2e, destroy_window_for_e2e, get_window_epoch_for_e2e,
+    open_file_for_e2e, open_folder_for_e2e, poison_documents,
+};
 use state::AppState;
 
 /// Typed result of the R0 `smoke` command. Side-effect free.
@@ -114,7 +119,7 @@ pub fn run() {
                 let label = window.label().to_owned();
                 let state = window.app_handle().state::<AppState>();
                 if label == "main" {
-                    let failed_waiters = state.main_coordinator().on_main_destroyed();
+                    let failed_waiters = state.coordinator().on_main_destroyed();
                     for tx in failed_waiters {
                         let _ = tx.try_send(crate::bootstrap::BootstrapSignal::WindowDestroyed(
                             crate::error::CommandError::window_create(
@@ -123,8 +128,11 @@ pub fn run() {
                         ));
                     }
                     cleanup_destroyed_window(&state, "main");
-                    state.main_coordinator().finish_main_destruction();
+                    state.coordinator().finish_main_destruction();
                 } else {
+                    // Clear/wake any coordinator state for this secondary before
+                    // Documents cleanup, so bootstrap waiters are unblocked.
+                    state.coordinator().unregister_secondary_failure(&label);
                     cleanup_destroyed_window(&state, &label);
                 }
             }
@@ -133,17 +141,24 @@ pub fn run() {
             // Load application preferences with safe fallback on missing or corrupt store.
             let preferences_v1 = preferences::load_from_store(app.handle());
             let preferences_state = preferences::PreferencesState::new(preferences_v1.clone());
+            let recent_items = recent::load_from_store(app.handle());
+            let recent_state = recent::RecentFilesState::new(recent_items);
 
             // Resolve effective workspace runtime (using configured workspace_folder or default).
             let workspace_runtime = workspace::resolve_workspace_runtime(
                 app.handle(),
                 preferences_v1.workspace_folder.as_deref(),
-            ).expect("resolve effective workspace runtime");
+            )
+            .expect("resolve effective workspace runtime");
 
             let folder_context = workspace_runtime.create_folder_context();
-            let app_state = AppState::with_runtime_and_preferences(workspace_runtime, preferences_state);
+            let app_state = AppState::with_runtime_preferences_and_recent(
+                workspace_runtime,
+                preferences_state,
+                recent_state,
+            );
             let initial_ready_rx = app_state
-                .main_coordinator()
+                .coordinator()
                 .take_initial_ready_rx()
                 .expect("initial ready rx on startup");
             app.manage(app_state);
@@ -165,42 +180,56 @@ pub fn run() {
         })
         .invoke_handler(invoke_handler());
 
+    macro_rules! register_handler {
+        ($($extra:ident),* $(,)?) => {
+            tauri::generate_handler![
+                smoke,
+                ensure_main,
+                go_to_workspace,
+                route_new_document,
+                report_window_ready,
+                report_bootstrap_failure,
+                prepare_routed_open,
+                show_in_workspace,
+                identity,
+                save_document,
+                materialize_untitled,
+                checkpoint_recovery,
+                clear_recovery,
+                list_recovery_candidates,
+                read_recovery,
+                open_document,
+                commit_open,
+                abort_open,
+                clear_active,
+                save_as_document,
+                commit_save_as,
+                abort_save_as,
+                list_folder_children,
+                folder_snapshot,
+                prepare_open_folder_entry,
+                create_markdown_file,
+                create_folder,
+                rename_entry,
+                move_entry,
+                trash_entry,
+                reveal_entry,
+                get_preferences,
+                update_preferences,
+                get_workspace_runtime,
+                choose_workspace_folder,
+                open_in_new_window,
+                open_recent,
+                list_recent,
+                clear_recent,
+                $($extra),*
+            ]
+        };
+    }
+
     #[cfg(feature = "e2e")]
     fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
-        tauri::generate_handler![
-            smoke,
-            ensure_main,
-            go_to_workspace,
-            route_new_document,
-            report_window_ready,
-            report_bootstrap_failure,
-            identity,
-            save_document,
-            materialize_untitled,
-            checkpoint_recovery,
-            clear_recovery,
-            list_recovery_candidates,
-            read_recovery,
-            open_document,
-            commit_open,
-            abort_open,
-            clear_active,
-            save_as_document,
-            commit_save_as,
-            abort_save_as,
-            list_folder_children,
-            folder_snapshot,
-            prepare_open_folder_entry,
-            create_markdown_file,
-            create_folder,
-            rename_entry,
-            move_entry,
-            trash_entry,
-            reveal_entry,
-            get_preferences,
-            update_preferences,
-            get_workspace_runtime,
-            choose_workspace_folder,
+        register_handler![
             poison_documents,
             open_file_for_e2e,
             open_folder_for_e2e,
@@ -212,41 +241,7 @@ pub fn run() {
 
     #[cfg(not(feature = "e2e"))]
     fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
-        tauri::generate_handler![
-            smoke,
-            ensure_main,
-            go_to_workspace,
-            route_new_document,
-            report_window_ready,
-            report_bootstrap_failure,
-            identity,
-            save_document,
-            materialize_untitled,
-            checkpoint_recovery,
-            clear_recovery,
-            list_recovery_candidates,
-            read_recovery,
-            open_document,
-            commit_open,
-            abort_open,
-            clear_active,
-            save_as_document,
-            commit_save_as,
-            abort_save_as,
-            list_folder_children,
-            folder_snapshot,
-            prepare_open_folder_entry,
-            create_markdown_file,
-            create_folder,
-            rename_entry,
-            move_entry,
-            trash_entry,
-            reveal_entry,
-            get_preferences,
-            update_preferences,
-            get_workspace_runtime,
-            choose_workspace_folder
-        ]
+        register_handler![]
     }
 
     #[cfg(feature = "e2e")]
@@ -385,5 +380,72 @@ mod tests {
             assert_eq!(docs.owner_of(&main_path), Some(&main));
             assert_eq!(docs.pending_op(&main_op_id).unwrap().window, main);
         }
+    }
+
+    #[test]
+    fn handler_surface_contains_all_core_commands() {
+        // Compile-time references ensuring that core commands cannot silently drift
+        // out of invoke_handler.
+        let _ = commands::prepare_routed_open;
+        let _ = commands::save_document;
+        let _ = commands::materialize_untitled;
+        let _ = commands::checkpoint_recovery;
+        let _ = commands::show_in_workspace::<tauri::Wry>;
+        let _ = commands::open_recent;
+        let _ = commands::list_recent;
+        let _ = commands::clear_recent;
+        let _ = commands::commit_open;
+        let _ = commands::abort_open;
+    }
+
+    #[test]
+    fn coordinated_secondary_destroyed_cleans_coordinator_and_documents() {
+        let state = AppState::new();
+        let editor = "editor-1".to_owned();
+        let editor_path = PathBuf::from("/canonical/editor.md");
+
+        let mut ready_rx = state
+            .coordinator()
+            .register_secondary(&editor, "op-routed-123");
+        assert!(state.coordinator().is_coordinated_secondary(&editor));
+
+        {
+            let mut docs = state.lock_documents().expect("fresh Documents lock");
+            docs.register_window(editor.clone()).unwrap();
+            docs.attach_session(
+                &editor,
+                FileSession {
+                    id: Uuid::new_v4(),
+                    canonical_path: editor_path.clone(),
+                    baseline: DiskSnapshot {
+                        exists: false,
+                        size: None,
+                        modified: None,
+                        raw_fingerprint: None,
+                    },
+                    envelope: TextEnvelope::new_default(),
+                },
+            )
+            .unwrap();
+        }
+
+        // Simulate WindowEvent::Destroyed for secondary:
+        state.coordinator().unregister_secondary_failure(&editor);
+        cleanup_destroyed_window(&state, &editor);
+
+        // Coordinator tracking is cleared:
+        assert!(!state.coordinator().is_coordinated_secondary(&editor));
+
+        // Bootstrap waiter is unblocked with failure:
+        let signal = ready_rx.try_recv().expect("must receive failure signal");
+        match signal {
+            crate::bootstrap::BootstrapSignal::BootstrapFailed(_) => {}
+            other => panic!("expected BootstrapFailed, got {other:?}"),
+        }
+
+        // Documents state (window + ownership) is released:
+        let docs = state.lock_documents().expect("fresh Documents lock");
+        assert!(!docs.contains_window(&editor));
+        assert_eq!(docs.owner_of(&editor_path), None);
     }
 }

@@ -79,10 +79,7 @@ pub enum SaveAsDocumentResult {
     Conflict,
     /// The target was atomically written and the pending op advanced to
     /// Written. The renderer commits the new identity with `commit_save_as`.
-    Written {
-        op_id: Uuid,
-        display_path: String,
-    },
+    Written { op_id: Uuid, display_path: String },
     /// The final canonical target is actively owned by another window. No
     /// second writer is created; `window` names the owner the renderer can
     /// focus.
@@ -208,7 +205,8 @@ pub fn save_as_core(
     let parent = selected.parent().ok_or_else(|| {
         SaveAsDocumentError::write_failed_message("Save As target has no parent directory")
     })?;
-    let parent_canonical = canonicalize_existing(parent).map_err(SaveAsDocumentError::read_failed)?;
+    let parent_canonical =
+        canonicalize_existing(parent).map_err(SaveAsDocumentError::read_failed)?;
 
     // Canonical-parent Save As resolution lane (FILE_SAFETY.md §3, §8):
     // unresolved Save As targets within one canonical parent serialize here,
@@ -270,7 +268,8 @@ fn save_as_existing_target(
     target: &Path,
     markdown: &str,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
-    let final_canonical = canonicalize_existing(target).map_err(SaveAsDocumentError::read_failed)?;
+    let final_canonical =
+        canonicalize_existing(target).map_err(SaveAsDocumentError::read_failed)?;
     let display_path = display_path(&final_canonical);
 
     // If the final canonical target is the caller's active path, Save As
@@ -319,13 +318,9 @@ fn save_as_existing_target(
     let (op_id, envelope) = {
         let mut documents = lock_documents(state)?;
         let epoch = {
-            let window = documents
-                .window(&caller.to_owned())
-                .ok_or_else(|| {
-                    SaveAsDocumentError::recovery_error(
-                        "caller window is not registered",
-                    )
-                })?;
+            let window = documents.window(&caller.to_owned()).ok_or_else(|| {
+                SaveAsDocumentError::recovery_error("caller window is not registered")
+            })?;
 
             if let Some(owner) = documents.owner_of(&final_canonical) {
                 if owner != caller {
@@ -408,9 +403,7 @@ fn save_as_missing_target(
         let mut documents = lock_documents(state)?;
         let epoch = documents
             .window(&caller.to_owned())
-            .ok_or_else(|| {
-                SaveAsDocumentError::recovery_error("caller window is not registered")
-            })?
+            .ok_or_else(|| SaveAsDocumentError::recovery_error("caller window is not registered"))?
             .epoch;
         let envelope = documents
             .window(&caller.to_owned())
@@ -753,10 +746,7 @@ fn validate_basename(selected: &Path) -> Result<std::ffi::OsString, SaveAsDocume
     let name = selected.file_name().ok_or_else(|| {
         SaveAsDocumentError::write_failed_message("Save As target has no file name")
     })?;
-    if name.is_empty()
-        || name == OsStr::new(".")
-        || name == OsStr::new("..")
-    {
+    if name.is_empty() || name == OsStr::new(".") || name == OsStr::new("..") {
         return Err(SaveAsDocumentError::write_failed_message(
             "Save As target basename is not a usable file name",
         ));
@@ -915,16 +905,20 @@ mod tests {
 
     fn expect_written(result: SaveAsDocumentResult) -> (Uuid, String) {
         match result {
-            SaveAsDocumentResult::Written { op_id, display_path } => (op_id, display_path),
+            SaveAsDocumentResult::Written {
+                op_id,
+                display_path,
+            } => (op_id, display_path),
             other => panic!("expected written, got {other:?}"),
         }
     }
 
     fn expect_committed(result: SaveAsCommitResult) -> (Uuid, String) {
         match result {
-            SaveAsCommitResult::Committed { session_id, display_path } => {
-                (session_id, display_path)
-            }
+            SaveAsCommitResult::Committed {
+                session_id,
+                display_path,
+            } => (session_id, display_path),
             other => panic!("expected committed, got {other:?}"),
         }
     }
@@ -1078,7 +1072,10 @@ mod tests {
             canonicalize_existing(&selected).expect("canonicalize written target");
         assert_eq!(final_canonical, parent_canonical.join("brand-new.md"));
         let op = op_of(&state, op_id).expect("pending op exists");
-        assert_eq!(op.target_path, final_canonical, "op carries the final canonical target");
+        assert_eq!(
+            op.target_path, final_canonical,
+            "op carries the final canonical target"
+        );
         assert_eq!(op.phase, DocumentOpPhase::Written);
         assert_eq!(
             fs::read(&final_canonical).unwrap(),
@@ -1089,8 +1086,14 @@ mod tests {
         let (session_id, _) =
             expect_committed(commit_save_as_core(&state, "editor-1", op_id).expect("commit"));
         assert_eq!(active(&state, "editor-1").unwrap().id, session_id);
-        assert_eq!(active(&state, "editor-1").unwrap().canonical_path, final_canonical);
-        assert_eq!(owner_of(&state, &final_canonical), Some("editor-1".to_owned()));
+        assert_eq!(
+            active(&state, "editor-1").unwrap().canonical_path,
+            final_canonical
+        );
+        assert_eq!(
+            owner_of(&state, &final_canonical),
+            Some("editor-1".to_owned())
+        );
     }
 
     #[test]
@@ -1102,7 +1105,12 @@ mod tests {
         let target = fixture(&dir, "target.md", b"old\n");
         attach(&state, "editor-1", &source);
 
-        let result = save_as_core(&state, "editor-1", &target, "line one\nline two\nline three");
+        let result = save_as_core(
+            &state,
+            "editor-1",
+            &target,
+            "line one\nline two\nline three",
+        );
         assert!(matches!(result, Ok(SaveAsDocumentResult::Written { .. })));
         assert_eq!(
             fs::read(&target).unwrap(),
@@ -1184,7 +1192,11 @@ mod tests {
         let result = save_as_core(&state, "editor-1", &file, "# my edit\n");
 
         assert_eq!(result, Ok(SaveAsDocumentResult::Conflict));
-        assert_eq!(fs::read(&file).unwrap(), b"# external change\n", "no overwrite");
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            b"# external change\n",
+            "no overwrite"
+        );
         assert_eq!(epoch_of(&state, "editor-1"), 0);
         assert_eq!(
             active_baseline_fingerprint(&state, "editor-1"),
@@ -1246,9 +1258,8 @@ mod tests {
             "no baseline adoption on the original before commit"
         );
 
-        let (new_session_id, _display_path) = expect_committed(
-            commit_save_as_core(&state, "editor-1", op_id).expect("commit"),
-        );
+        let (new_session_id, _display_path) =
+            expect_committed(commit_save_as_core(&state, "editor-1", op_id).expect("commit"));
         let new_canonical = canonicalize_existing(&new_target).expect("canonicalize new target");
         let session = active(&state, "editor-1").expect("new session active");
         assert_eq!(session.id, new_session_id);
@@ -1259,7 +1270,10 @@ mod tests {
             Some("editor-1".to_owned())
         );
         assert_eq!(
-            owner_of(&state, &canonicalize_existing(&original).expect("canonicalize original")),
+            owner_of(
+                &state,
+                &canonicalize_existing(&original).expect("canonicalize original")
+            ),
             None,
             "ownership moves away from the original without touching its bytes"
         );
@@ -1481,7 +1495,10 @@ mod tests {
         let result = save_as_core(&state, "editor-1", &target, "# overwrite\n");
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert!(matches!(result, Err(SaveAsDocumentError::WriteFailed { .. })));
+        assert!(matches!(
+            result,
+            Err(SaveAsDocumentError::WriteFailed { .. })
+        ));
         assert_eq!(fs::read(&target).unwrap(), b"# target\n", "no write");
         assert!(
             state
@@ -1507,7 +1524,10 @@ mod tests {
         let result = save_as_core(&state, "editor-1", &target, "# new\n");
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert!(matches!(result, Err(SaveAsDocumentError::WriteFailed { .. })));
+        assert!(matches!(
+            result,
+            Err(SaveAsDocumentError::WriteFailed { .. })
+        ));
         assert!(!target.exists(), "no file may be created on a failed write");
         assert!(
             state
@@ -1671,11 +1691,9 @@ mod tests {
         register(&state, "editor-2");
         let dir = test_dir("commit-race");
         let target = dir.join("new.md");
-        let (op_id, _) = expect_written(
-            save_as_core(&state, "editor-1", &target, "# new\n").expect("written"),
-        );
-        let final_canonical =
-            canonicalize_existing(&target).expect("canonicalize written target");
+        let (op_id, _) =
+            expect_written(save_as_core(&state, "editor-1", &target, "# new\n").expect("written"));
+        let final_canonical = canonicalize_existing(&target).expect("canonicalize written target");
 
         // Another window claims the final canonical path after our write but
         // before commit.
@@ -1701,7 +1719,11 @@ mod tests {
             }
         );
         assert_eq!(fs::read(&target).unwrap(), b"# new", "written file stays");
-        assert_eq!(active(&state, "editor-1"), None, "old Untitled identity stays");
+        assert_eq!(
+            active(&state, "editor-1"),
+            None,
+            "old Untitled identity stays"
+        );
         assert_eq!(
             owner_of(&state, &final_canonical),
             Some("editor-2".to_owned())
@@ -1764,7 +1786,10 @@ mod tests {
         assert!(commit_save_as_core(&state, "editor-1", op_id).is_ok());
         let final_canonical =
             canonicalize_existing(&target).expect("canonicalize committed target");
-        assert_eq!(active(&state, "editor-1").unwrap().canonical_path, final_canonical);
+        assert_eq!(
+            active(&state, "editor-1").unwrap().canonical_path,
+            final_canonical
+        );
     }
 
     #[test]
@@ -1870,9 +1895,7 @@ mod tests {
         });
 
         assert!(
-            done_rx
-                .recv_timeout(Duration::from_millis(200))
-                .is_err(),
+            done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
             "Save As must serialize on the canonical-parent resolution lane"
         );
 
@@ -1916,9 +1939,7 @@ mod tests {
         });
 
         assert!(
-            done_rx
-                .recv_timeout(Duration::from_millis(200))
-                .is_err(),
+            done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
             "Save As must wait for the final file lane"
         );
 
@@ -2009,18 +2030,19 @@ mod tests {
             assert_eq!(result, Ok(SaveAsDocumentResult::SavedCurrent));
             assert_eq!(epoch_of(&state, "editor-1"), epoch_before);
             assert_eq!(active(&state, "editor-1").unwrap().id, sid);
-            assert!(
-                state
-                    .lock_documents()
-                    .expect("lock Documents")
-                    .pending_ops
-                    .is_empty()
-            );
+            assert!(state
+                .lock_documents()
+                .expect("lock Documents")
+                .pending_ops
+                .is_empty());
         } else {
             let (op_id, display_path) = expect_written(result.expect("written"));
             assert_eq!(display_path, "case.md");
             let written = canonicalize_existing(&lower_spelling).expect("canonicalize written");
-            assert_ne!(written, canonical_upper, "distinct file keeps its own identity");
+            assert_ne!(
+                written, canonical_upper,
+                "distinct file keeps its own identity"
+            );
             assert!(commit_save_as_core(&state, "editor-1", op_id).is_ok());
             assert_ne!(active(&state, "editor-1").unwrap().id, sid);
             assert_eq!(active(&state, "editor-1").unwrap().canonical_path, written);

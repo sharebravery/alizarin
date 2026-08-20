@@ -42,7 +42,11 @@ pub struct WorkspaceRuntimeSnapshot {
 
 /// Errors occurring during workspace directory resolution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub enum WorkspaceError {
     DirectoryCreationFailed { message: String },
     ResolutionFailed { message: String },
@@ -64,8 +68,12 @@ impl WorkspaceError {
 impl std::fmt::Display for WorkspaceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::DirectoryCreationFailed { message } => write!(f, "cannot create workspace directory: {message}"),
-            Self::ResolutionFailed { message } => write!(f, "cannot resolve workspace directory: {message}"),
+            Self::DirectoryCreationFailed { message } => {
+                write!(f, "cannot create workspace directory: {message}")
+            }
+            Self::ResolutionFailed { message } => {
+                write!(f, "cannot resolve workspace directory: {message}")
+            }
         }
     }
 }
@@ -130,7 +138,9 @@ impl WorkspaceRuntime {
 /// Resolve the default workspace root directory (`~/Documents/Alizarin`).
 /// Under `e2e` feature, uses a process-scoped temp root to prevent polluting `~/Documents/Alizarin`.
 #[cfg(feature = "e2e")]
-pub fn resolve_default_workspace_dir<R: Runtime>(_app: &AppHandle<R>) -> Result<PathBuf, WorkspaceError> {
+pub fn resolve_default_workspace_dir<R: Runtime>(
+    _app: &AppHandle<R>,
+) -> Result<PathBuf, WorkspaceError> {
     let root = E2E_WORKSPACE_ROOT.get_or_init(|| {
         let pid = std::process::id();
         let dir = std::env::temp_dir().join(format!("alizarin-e2e-workspace-{pid}"));
@@ -142,21 +152,26 @@ pub fn resolve_default_workspace_dir<R: Runtime>(_app: &AppHandle<R>) -> Result<
 
 /// Resolve the default workspace root directory using Tauri's official Path API.
 #[cfg(not(feature = "e2e"))]
-pub fn resolve_default_workspace_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, WorkspaceError> {
-    let doc_dir = app
-        .path()
-        .document_dir()
-        .map_err(|err| WorkspaceError::resolution_failed(format!("cannot resolve document directory: {err}")))?;
+pub fn resolve_default_workspace_dir<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<PathBuf, WorkspaceError> {
+    let doc_dir = app.path().document_dir().map_err(|err| {
+        WorkspaceError::resolution_failed(format!("cannot resolve document directory: {err}"))
+    })?;
     resolve_default_workspace_dir_at(&doc_dir)
 }
 
 /// Core directory creation and canonicalization given a base documents directory.
 pub fn resolve_default_workspace_dir_at(base_dir: &Path) -> Result<PathBuf, WorkspaceError> {
     let target_dir = base_dir.join("Alizarin");
-    std::fs::create_dir_all(&target_dir)
-        .map_err(|err| WorkspaceError::creation_failed(format!("cannot create default workspace directory: {err}")))?;
-    canonicalize_existing(&target_dir)
-        .map_err(|err| WorkspaceError::resolution_failed(format!("cannot canonicalize default workspace directory: {err}")))
+    std::fs::create_dir_all(&target_dir).map_err(|err| {
+        WorkspaceError::creation_failed(format!("cannot create default workspace directory: {err}"))
+    })?;
+    canonicalize_existing(&target_dir).map_err(|err| {
+        WorkspaceError::resolution_failed(format!(
+            "cannot canonicalize default workspace directory: {err}"
+        ))
+    })
 }
 
 /// Startup resolution algorithm:
@@ -176,7 +191,8 @@ pub fn resolve_workspace_runtime<R: Runtime>(
         let default_root = resolve_default_workspace_dir(app)?;
         let notice = WorkspaceFallbackNotice {
             configured_path: configured_path.to_string_lossy().to_string(),
-            reason: "Configured workspace directory is unavailable, using default workspace.".to_string(),
+            reason: "Configured workspace directory is unavailable, using default workspace."
+                .to_string(),
         };
         return Ok(WorkspaceRuntime::new(default_root, Some(notice)));
     }
@@ -200,7 +216,8 @@ pub fn resolve_workspace_runtime_at(
         let default_root = resolve_default_workspace_dir_at(base_documents_dir)?;
         let notice = WorkspaceFallbackNotice {
             configured_path: configured_path.to_string_lossy().to_string(),
-            reason: "Configured workspace directory is unavailable, using default workspace.".to_string(),
+            reason: "Configured workspace directory is unavailable, using default workspace."
+                .to_string(),
         };
         return Ok(WorkspaceRuntime::new(default_root, Some(notice)));
     }
@@ -215,7 +232,8 @@ mod tests {
 
     #[test]
     fn resolve_default_workspace_at_path() {
-        let temp_dir = std::env::temp_dir().join(format!("alizarin-test-ws-{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("alizarin-test-ws-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
 
         let ws = resolve_workspace_runtime_at(&temp_dir, None).expect("resolve default");
@@ -228,14 +246,17 @@ mod tests {
 
     #[test]
     fn resolve_valid_configured_workspace() {
-        let temp_base = std::env::temp_dir().join(format!("alizarin-test-base-{}", uuid::Uuid::new_v4()));
-        let custom_dir = std::env::temp_dir().join(format!("alizarin-custom-ws-{}", uuid::Uuid::new_v4()));
+        let temp_base =
+            std::env::temp_dir().join(format!("alizarin-test-base-{}", uuid::Uuid::new_v4()));
+        let custom_dir =
+            std::env::temp_dir().join(format!("alizarin-custom-ws-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_base);
         let _ = std::fs::create_dir_all(&custom_dir);
 
         let canonical_custom = canonicalize_existing(&custom_dir).expect("canonicalize custom");
 
-        let ws = resolve_workspace_runtime_at(&temp_base, Some(&custom_dir)).expect("resolve custom");
+        let ws =
+            resolve_workspace_runtime_at(&temp_base, Some(&custom_dir)).expect("resolve custom");
         assert!(ws.fallback_notice().is_none());
         assert_eq!(ws.effective_root(), canonical_custom);
 
@@ -245,14 +266,20 @@ mod tests {
 
     #[test]
     fn fallback_when_configured_workspace_missing() {
-        let temp_base = std::env::temp_dir().join(format!("alizarin-test-base-{}", uuid::Uuid::new_v4()));
-        let non_existent = std::env::temp_dir().join(format!("alizarin-missing-ws-{}", uuid::Uuid::new_v4()));
+        let temp_base =
+            std::env::temp_dir().join(format!("alizarin-test-base-{}", uuid::Uuid::new_v4()));
+        let non_existent =
+            std::env::temp_dir().join(format!("alizarin-missing-ws-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_base);
 
-        let ws = resolve_workspace_runtime_at(&temp_base, Some(&non_existent)).expect("resolve fallback");
+        let ws = resolve_workspace_runtime_at(&temp_base, Some(&non_existent))
+            .expect("resolve fallback");
         assert!(ws.fallback_notice().is_some());
         let notice = ws.fallback_notice().unwrap();
-        assert_eq!(notice.configured_path, non_existent.to_string_lossy().to_string());
+        assert_eq!(
+            notice.configured_path,
+            non_existent.to_string_lossy().to_string()
+        );
         assert!(ws.effective_root().ends_with("Alizarin"));
         assert!(ws.effective_root().is_dir());
 
@@ -261,12 +288,16 @@ mod tests {
 
     #[test]
     fn snapshot_matches_runtime() {
-        let temp_dir = std::env::temp_dir().join(format!("alizarin-test-snap-{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("alizarin-test-snap-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
 
         let ws = resolve_workspace_runtime_at(&temp_dir, None).expect("resolve default");
         let snapshot = ws.snapshot();
-        assert_eq!(snapshot.effective_root, ws.effective_root().to_string_lossy().to_string());
+        assert_eq!(
+            snapshot.effective_root,
+            ws.effective_root().to_string_lossy().to_string()
+        );
         assert!(snapshot.fallback_notice.is_none());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -277,19 +308,22 @@ mod tests {
         tauri::async_runtime::block_on(async {
             use crate::preferences::{PreferencesState, PreferencesV1};
 
-            let temp_base = std::env::temp_dir().join(format!("alizarin-test-base-{}", uuid::Uuid::new_v4()));
+            let temp_base =
+                std::env::temp_dir().join(format!("alizarin-test-base-{}", uuid::Uuid::new_v4()));
             let _ = std::fs::create_dir_all(&temp_base);
 
             // Process 1 startup: resolves initial default effective root
             let initial_prefs = PreferencesV1::default();
-            let ws = resolve_workspace_runtime_at(&temp_base, initial_prefs.workspace_folder.as_deref())
-                .expect("resolve initial");
+            let ws =
+                resolve_workspace_runtime_at(&temp_base, initial_prefs.workspace_folder.as_deref())
+                    .expect("resolve initial");
             let effective_root_1 = ws.effective_root().to_path_buf();
 
             let prefs_state = PreferencesState::new(initial_prefs);
 
             // Modify preferences workspace_folder (simulating privileged folder picker during runtime)
-            let custom_dir = std::env::temp_dir().join(format!("alizarin-next-launch-ws-{}", uuid::Uuid::new_v4()));
+            let custom_dir = std::env::temp_dir()
+                .join(format!("alizarin-next-launch-ws-{}", uuid::Uuid::new_v4()));
             let _ = std::fs::create_dir_all(&custom_dir);
 
             let updated_prefs = prefs_state
@@ -303,8 +337,9 @@ mod tests {
 
             // Process 2 (next launch) startup: resolves with new persisted workspace_folder
             let canonical_custom = canonicalize_existing(&custom_dir).expect("canonicalize custom");
-            let ws_next_launch = resolve_workspace_runtime_at(&temp_base, updated_prefs.workspace_folder.as_deref())
-                .expect("resolve next launch");
+            let ws_next_launch =
+                resolve_workspace_runtime_at(&temp_base, updated_prefs.workspace_folder.as_deref())
+                    .expect("resolve next launch");
             assert_eq!(ws_next_launch.effective_root(), canonical_custom);
 
             let _ = std::fs::remove_dir_all(&temp_base);
@@ -314,7 +349,8 @@ mod tests {
 
     #[test]
     fn create_folder_context_derives_correct_root_and_display_name() {
-        let temp_dir = std::env::temp_dir().join(format!("alizarin-test-fc-{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("alizarin-test-fc-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
         let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
 
@@ -322,7 +358,10 @@ mod tests {
         let folder_context = runtime.create_folder_context();
 
         assert_eq!(folder_context.canonical_root, canonical);
-        assert_eq!(folder_context.display_name, crate::folder::display_name(&canonical));
+        assert_eq!(
+            folder_context.display_name,
+            crate::folder::display_name(&canonical)
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

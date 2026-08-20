@@ -65,6 +65,8 @@ export type OpenInNewWindowSeam = (entryId: string) => void | Promise<void>
 
 export type FilesSidebarProps = {
   sessionId: string | null
+  revealPlan?: import('@/platform/windows').WorkspaceRevealPlan | null
+  onRevealHandled?: (plan: import('@/platform/windows').WorkspaceRevealPlan) => void
   onOpenFolderEntry: (entryId: string) => Promise<FolderEntryOpenOutcome>
   onRenameEntry: (
     entryId: string,
@@ -234,6 +236,8 @@ function normalizeMarkdownName(
 
 export function FilesSidebar({
   sessionId,
+  revealPlan,
+  onRevealHandled,
   onOpenFolderEntry,
   onRenameEntry,
   onMoveEntry,
@@ -306,7 +310,7 @@ export function FilesSidebar({
     async (
       parentId: string | null,
       generation = generationRef.current,
-    ): Promise<void> => {
+    ): Promise<FolderChild[] | null> => {
       const key = parentId ?? ROOT_BRANCH
       const requestToken = (branchRequestRef.current.get(key) ?? 0) + 1
       branchRequestRef.current.set(key, requestToken)
@@ -327,7 +331,7 @@ export function FilesSidebar({
           generationRef.current !== generation ||
           branchRequestRef.current.get(key) !== requestToken
         ) {
-          return
+          return null
         }
         if (parentId === null) {
           const current = folderRef.current
@@ -342,16 +346,17 @@ export function FilesSidebar({
             new Map(previous).set(parentId, result.children),
           )
         }
+        return result.children
       } catch (error) {
         if (
           generationRef.current !== generation ||
           branchRequestRef.current.get(key) !== requestToken
         ) {
-          return
+          return null
         }
         if (isRecoveryError(error)) {
           onRecoveryError()
-          return
+          return null
         }
         const copy = compactFolderCopy(errorKind(error, 'read-failed'))
         if (parentId === null) {
@@ -359,6 +364,7 @@ export function FilesSidebar({
         } else {
           setParentErrors((previous) => new Map(previous).set(parentId, copy))
         }
+        return null
       } finally {
         if (
           parentId !== null &&
@@ -458,6 +464,73 @@ export function FilesSidebar({
     [refreshActiveEntry],
   )
 
+  const pendingRevealPlanRef = useRef<import('@/platform/windows').WorkspaceRevealPlan | null>(null)
+  const revealGenerationRef = useRef(0)
+
+  const executeRevealPlan = useCallback(
+    async (plan: import('@/platform/windows').WorkspaceRevealPlan) => {
+      const currentGen = ++revealGenerationRef.current
+
+      // 1. Expand all ancestors
+      setExpanded((prev) => {
+        const next = new Set(prev)
+        for (const id of plan.ancestorIds) {
+          next.add(id)
+        }
+        return next
+      })
+
+      // 2. Deterministically ensure root and required ancestor folders are refreshed sequentially
+      const rootChildren = await refreshParent(null)
+      if (revealGenerationRef.current !== currentGen || rootChildren === null) {
+        return
+      }
+
+      let targetParentChildren: FolderChild[] = rootChildren
+      for (const parentId of plan.ancestorIds) {
+        const children = await refreshParent(parentId)
+        if (revealGenerationRef.current !== currentGen || children === null) {
+          return
+        }
+        targetParentChildren = children
+      }
+
+      // 3. Verify target actually materialized in targetParentChildren
+      const targetFound = targetParentChildren.some(
+        (child) => child.id === plan.targetId,
+      )
+      if (!targetFound || revealGenerationRef.current !== currentGen) {
+        return
+      }
+
+      // 4. Highlight/select target entry (overriding default active entry)
+      setActiveEntryId(plan.targetId)
+
+      // 5. Scroll into view once rendered
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`files-entry-${plan.targetId}`)
+        el?.scrollIntoView({ block: 'nearest' })
+      })
+
+      if (pendingRevealPlanRef.current === plan) {
+        pendingRevealPlanRef.current = null
+      }
+      onRevealHandled?.(plan)
+    },
+    [refreshParent, onRevealHandled],
+  )
+
+  const executeRevealPlanRef = useRef(executeRevealPlan)
+  executeRevealPlanRef.current = executeRevealPlan
+
+  useEffect(() => {
+    if (!revealPlan) return
+    pendingRevealPlanRef.current = revealPlan
+    if (folderRef.current !== null) {
+      void executeRevealPlanRef.current(revealPlan)
+    }
+  }, [revealPlan])
+
   useEffect(() => {
     let disposed = false
     void (async () => {
@@ -476,6 +549,11 @@ export function FilesSidebar({
       folderRef.current = restored
       setFolder(restored)
       await refreshParent(null)
+
+      if (pendingRevealPlanRef.current !== null && !disposed) {
+        const queued = pendingRevealPlanRef.current
+        await executeRevealPlanRef.current(queued)
+      }
     })()
     return () => {
       disposed = true

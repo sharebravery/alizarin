@@ -113,13 +113,17 @@ impl MaterializeUntitledError {
 }
 
 /// Resolve default workspace root directory via unified workspace resolver.
-pub fn resolve_default_workspace_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, MaterializeUntitledError> {
+pub fn resolve_default_workspace_dir<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<PathBuf, MaterializeUntitledError> {
     crate::workspace::resolve_default_workspace_dir(app)
         .map_err(|err| MaterializeUntitledError::read_failed(err.to_string()))
 }
 
 /// Core directory creation and canonicalization given a base documents directory via unified resolver.
-pub fn resolve_default_workspace_dir_at(base_dir: &Path) -> Result<PathBuf, MaterializeUntitledError> {
+pub fn resolve_default_workspace_dir_at(
+    base_dir: &Path,
+) -> Result<PathBuf, MaterializeUntitledError> {
     crate::workspace::resolve_default_workspace_dir_at(base_dir)
         .map_err(|err| MaterializeUntitledError::read_failed(err.to_string()))
 }
@@ -147,7 +151,13 @@ pub fn materialize_untitled_flow(
     };
 
     let default_root = state.workspace_runtime().effective_root();
-    materialize_untitled_core_with_captured_epoch(state, caller, captured_epoch, default_root, markdown)
+    materialize_untitled_core_with_captured_epoch(
+        state,
+        caller,
+        captured_epoch,
+        default_root,
+        markdown,
+    )
 }
 
 /// Core materialization algorithm (R6_5_QUIET_PERSISTENCE.md §8).
@@ -175,7 +185,13 @@ pub fn materialize_untitled_core(
         window.epoch
     };
 
-    materialize_untitled_core_with_captured_epoch(state, caller, captured_epoch, default_root, markdown)
+    materialize_untitled_core_with_captured_epoch(
+        state,
+        caller,
+        captured_epoch,
+        default_root,
+        markdown,
+    )
 }
 
 /// Core materialization logic executing after caller validation and epoch capture.
@@ -191,7 +207,8 @@ pub fn materialize_untitled_core_with_captured_epoch(
     let _parent_lane = parent_lane_guard.lock();
 
     // Re-check default root while the parent lane is held.
-    let root_recheck = canonicalize_existing(default_root).map_err(MaterializeUntitledError::read_failed)?;
+    let root_recheck =
+        canonicalize_existing(default_root).map_err(MaterializeUntitledError::read_failed)?;
     if root_recheck != *default_root {
         return Err(MaterializeUntitledError::read_failed(
             "default workspace directory identity changed while holding the resolution lane",
@@ -258,8 +275,8 @@ pub fn materialize_untitled_core_with_captured_epoch(
     drop(file);
 
     // Step 5: canonicalize created file.
-    let final_canonical = canonicalize_existing(&candidate_path)
-        .map_err(MaterializeUntitledError::read_failed)?;
+    let final_canonical =
+        canonicalize_existing(&candidate_path).map_err(MaterializeUntitledError::read_failed)?;
 
     // Verify final canonical parent is strictly the canonical default workspace root.
     if final_canonical.parent() != Some(default_root) {
@@ -374,7 +391,8 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("clock before epoch")
                 .as_nanos();
-            let dir = std::env::temp_dir().join(format!("alizarin-r6-5b1-materialize-{pid}-{nanos}"));
+            let dir =
+                std::env::temp_dir().join(format!("alizarin-r6-5b1-materialize-{pid}-{nanos}"));
             fs::create_dir_all(&dir).expect("create scratch dir");
             dir
         })
@@ -538,13 +556,9 @@ mod tests {
         let lowercase = default_root_canonical.join("untitled.md");
         fs::write(&lowercase, b"# Lowercase\n").unwrap();
 
-        let result = materialize_untitled_core(
-            &state,
-            "editor-1",
-            &default_root_canonical,
-            "# Content\n",
-        )
-        .expect("materialize must succeed");
+        let result =
+            materialize_untitled_core(&state, "editor-1", &default_root_canonical, "# Content\n")
+                .expect("materialize must succeed");
 
         // The pre-existing file must not be modified
         assert_eq!(fs::read(&lowercase).unwrap(), b"# Lowercase\n");
@@ -571,15 +585,13 @@ mod tests {
 
         let s1 = Arc::clone(&state);
         let root1 = default_root_canonical.clone();
-        let t1 = thread::spawn(move || {
-            materialize_untitled_core(&s1, "editor-1", &root1, "Content 1")
-        });
+        let t1 =
+            thread::spawn(move || materialize_untitled_core(&s1, "editor-1", &root1, "Content 1"));
 
         let s2 = Arc::clone(&state);
         let root2 = default_root_canonical.clone();
-        let t2 = thread::spawn(move || {
-            materialize_untitled_core(&s2, "editor-2", &root2, "Content 2")
-        });
+        let t2 =
+            thread::spawn(move || materialize_untitled_core(&s2, "editor-2", &root2, "Content 2"));
 
         let r1 = t1.join().unwrap().expect("t1 succeed");
         let r2 = t2.join().unwrap().expect("t2 succeed");
@@ -593,7 +605,10 @@ mod tests {
             _ => panic!("t2 not materialized"),
         };
 
-        assert_ne!(p1, p2, "two windows must never allocate the same file target");
+        assert_ne!(
+            p1, p2,
+            "two windows must never allocate the same file target"
+        );
         let valid_paths = vec!["Untitled.md".to_owned(), "Untitled 2.md".to_owned()];
         assert!(valid_paths.contains(&p1));
         assert!(valid_paths.contains(&p2));
@@ -679,9 +694,19 @@ mod tests {
 
         let docs = state.lock_documents().unwrap();
         let window = docs.window(&"editor-1".to_owned()).unwrap();
-        assert!(window.active.is_none(), "session must NOT be attached on stale epoch");
-        assert_eq!(docs.owner_of(&final_canonical), None, "no path owner registered");
-        assert!(candidate_path.exists(), "written orphan draft file must be preserved");
+        assert!(
+            window.active.is_none(),
+            "session must NOT be attached on stale epoch"
+        );
+        assert_eq!(
+            docs.owner_of(&final_canonical),
+            None,
+            "no path owner registered"
+        );
+        assert!(
+            candidate_path.exists(),
+            "written orphan draft file must be preserved"
+        );
     }
 
     #[cfg(unix)]
@@ -697,21 +722,23 @@ mod tests {
         // Make root directory read-only
         fs::set_permissions(&default_root_canonical, fs::Permissions::from_mode(0o555)).unwrap();
 
-        let result = materialize_untitled_core(
-            &state,
-            "editor-1",
-            &default_root_canonical,
-            "# Content",
-        );
+        let result =
+            materialize_untitled_core(&state, "editor-1", &default_root_canonical, "# Content");
 
         // Restore permissions for cleanup
         fs::set_permissions(&default_root_canonical, fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert!(matches!(result, Err(MaterializeUntitledError::WriteFailed { .. })));
+        assert!(matches!(
+            result,
+            Err(MaterializeUntitledError::WriteFailed { .. })
+        ));
 
         let docs = state.lock_documents().unwrap();
         let window = docs.window(&"editor-1".to_owned()).unwrap();
-        assert!(window.active.is_none(), "no session attached on write failure");
+        assert!(
+            window.active.is_none(),
+            "no session attached on write failure"
+        );
         assert_eq!(docs.path_owners.len(), 0, "no path owner registered");
     }
 
@@ -721,14 +748,13 @@ mod tests {
         let default_root = test_dir("unregistered");
         let default_root_canonical = canonicalize_existing(&default_root).unwrap();
 
-        let result = materialize_untitled_core(
-            &state,
-            "editor-99",
-            &default_root_canonical,
-            "# Content",
-        );
+        let result =
+            materialize_untitled_core(&state, "editor-99", &default_root_canonical, "# Content");
 
-        assert!(matches!(result, Err(MaterializeUntitledError::RecoveryError { .. })));
+        assert!(matches!(
+            result,
+            Err(MaterializeUntitledError::RecoveryError { .. })
+        ));
     }
 
     #[test]
@@ -745,14 +771,13 @@ mod tests {
         });
         assert!(handle.join().is_err());
 
-        let result = materialize_untitled_core(
-            &state,
-            "editor-1",
-            &default_root_canonical,
-            "# Content",
-        );
+        let result =
+            materialize_untitled_core(&state, "editor-1", &default_root_canonical, "# Content");
 
-        assert!(matches!(result, Err(MaterializeUntitledError::RecoveryError { .. })));
+        assert!(matches!(
+            result,
+            Err(MaterializeUntitledError::RecoveryError { .. })
+        ));
     }
 
     #[test]
@@ -783,7 +808,10 @@ mod tests {
         )
         .expect("materialize must succeed");
 
-        assert!(matches!(result, MaterializeUntitledResult::Materialized { .. }));
+        assert!(matches!(
+            result,
+            MaterializeUntitledResult::Materialized { .. }
+        ));
 
         // FolderContext must be 100% identical before and after
         let docs = state.lock_documents().unwrap();
@@ -806,26 +834,34 @@ mod tests {
             format!(r#"{{"kind":"materialized","sessionId":"{id}","displayPath":"Untitled.md"}}"#)
         );
 
-        let serialized_sup =
-            serde_json::to_string(&MaterializeUntitledResult::Superseded).unwrap();
+        let serialized_sup = serde_json::to_string(&MaterializeUntitledResult::Superseded).unwrap();
         assert_eq!(serialized_sup, r#"{"kind":"superseded"}"#);
 
         let serialized_rf = serde_json::to_string(&MaterializeUntitledError::ReadFailed {
             message: "read err".to_owned(),
         })
         .unwrap();
-        assert_eq!(serialized_rf, r#"{"kind":"read-failed","message":"read err"}"#);
+        assert_eq!(
+            serialized_rf,
+            r#"{"kind":"read-failed","message":"read err"}"#
+        );
 
         let serialized_wf = serde_json::to_string(&MaterializeUntitledError::WriteFailed {
             message: "write err".to_owned(),
         })
         .unwrap();
-        assert_eq!(serialized_wf, r#"{"kind":"write-failed","message":"write err"}"#);
+        assert_eq!(
+            serialized_wf,
+            r#"{"kind":"write-failed","message":"write err"}"#
+        );
 
         let serialized_rec = serde_json::to_string(&MaterializeUntitledError::RecoveryError {
             message: "rec err".to_owned(),
         })
         .unwrap();
-        assert_eq!(serialized_rec, r#"{"kind":"recovery-error","message":"rec err"}"#);
+        assert_eq!(
+            serialized_rec,
+            r#"{"kind":"recovery-error","message":"rec err"}"#
+        );
     }
 }

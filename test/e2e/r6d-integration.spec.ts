@@ -300,8 +300,9 @@ describe('R6D integration journey (real folder tree + two windows)', () => {
       )
 
       // ── Window 2: independent FolderContext + already-open owner focus ──
-      await $('[data-testid="document-menu-button"]').click()
-      await $('[data-testid="document-menu-new-window"]').click()
+      await browser.tauri.execute((tauri: { core: { invoke: (cmd: string) => Promise<unknown> } }) => {
+        return tauri.core.invoke('create_editor_window_for_e2e')
+      })
       await browser.waitUntil(
         async () =>
           (await browser.tauri.listWindows()).some((w) => w.startsWith('editor-')),

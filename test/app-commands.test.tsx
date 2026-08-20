@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, StrictMode, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { platform } from '@/platform'
+import { useUiStore } from '@/stores/ui-store'
 
 const fakePortHarness = vi.hoisted(() => {
   const listeners = new Set<() => void>()
@@ -60,6 +61,8 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 })
 
+let openRoutedListener: ((payload: { opId: string }) => void) | null = null
+
 vi.mock('@/platform', () => ({
   platform: {
     windows: {
@@ -70,6 +73,14 @@ vi.mock('@/platform', () => ({
       reportWindowReady: vi.fn(),
       reportBootstrapFailure: vi.fn(),
       onNewDocumentRequested: vi.fn(),
+      onOpenRoutedRequested: vi.fn((handler: (payload: { opId: string }) => void) => {
+        openRoutedListener = handler
+        return Promise.resolve(() => {
+          openRoutedListener = null
+        })
+      }),
+      onWorkspaceRevealRequested: vi.fn().mockResolvedValue(() => {}),
+      showInWorkspace: vi.fn(),
       onCloseRequested: vi.fn(),
       destroyCurrent: vi.fn(),
       focusByLabel: vi.fn(),
@@ -78,6 +89,7 @@ vi.mock('@/platform', () => ({
       saveDocument: vi.fn(),
       clearActive: vi.fn(),
       openDocument: vi.fn(),
+      prepareRoutedOpen: vi.fn(),
       commitOpen: vi.fn(),
       abortOpen: vi.fn(),
       saveAsDocument: vi.fn(),
@@ -145,6 +157,7 @@ const mockedOnNewDocumentRequested = vi.mocked(platform.windows.onNewDocumentReq
 const mockedSaveDocument = vi.mocked(platform.documents.saveDocument)
 const mockedSaveAsDocument = vi.mocked(platform.documents.saveAsDocument)
 const mockedOpenDocument = vi.mocked(platform.documents.openDocument)
+const mockedPrepareRoutedOpen = vi.mocked(platform.documents.prepareRoutedOpen)
 const mockedCommitOpen = vi.mocked(platform.documents.commitOpen)
 const mockedClearActive = vi.mocked(platform.documents.clearActive)
 const mockedOnCloseRequested = vi.mocked(platform.windows.onCloseRequested)
@@ -186,9 +199,17 @@ async function renderApp() {
   })
 }
 
-/** Drive Open through the mocked native dialog + commit so the window has a session. */
+/** Drive Open through the routed open flow so the window has an active session. */
 async function openActiveFile() {
-  mockedOpenDocument.mockResolvedValueOnce({
+  mockedOpenDocument.mockImplementationOnce(async () => {
+    openRoutedListener?.({ opId: 'op-1' })
+    return {
+      kind: 'dispatched',
+      window: 'main',
+      displayPath: 'hello.md',
+    }
+  })
+  mockedPrepareRoutedOpen.mockResolvedValueOnce({
     kind: 'prepared',
     opId: 'op-1',
     markdown: '# hello\n',
@@ -357,12 +378,114 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
     expect(mockedReportBootstrapFailure).not.toHaveBeenCalled()
   })
 
+  it('does not call reportWindowReady until workspace reveal listener resolves', async () => {
+    let resolveRevealListener: (unlisten: () => void) => void = () => {}
+    vi.mocked(platform.windows.onWorkspaceRevealRequested).mockReturnValue(
+      new Promise((resolve) => {
+        resolveRevealListener = resolve
+      }),
+    )
+
+    await renderApp()
+    await act(async () => {
+      await flushTicks()
+    })
+
+    // While onWorkspaceRevealRequested promise is still pending, reportWindowReady must NOT be called
+    expect(mockedReportWindowReady).not.toHaveBeenCalled()
+
+    // When the listener resolves, reportWindowReady is called
+    await act(async () => {
+      resolveRevealListener(() => {})
+      await flushTicks()
+    })
+
+    expect(mockedReportWindowReady).toHaveBeenCalledTimes(1)
+  })
+
   it('Cmd/Ctrl+O routes Open through the native dialog boundary', async () => {
     await renderApp()
 
     await pressShortcut('o', { metaKey: true })
 
     expect(mockedOpenDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('Cmd+O on dirty initiator calls platform openDocument without locking or guarding initiator', async () => {
+    await renderApp()
+    await openActiveFile()
+
+    fakePortHarness.port.setEditable.mockClear()
+
+    // Mark document dirty in editor
+    act(() => {
+      fakePortHarness.emitUserEdit()
+    })
+
+    mockedOpenDocument.mockResolvedValueOnce({
+      kind: 'dispatched',
+      window: 'editor-1',
+      displayPath: 'other.md',
+    })
+
+    await pressShortcut('o', { metaKey: true })
+
+    // platform.documents.openDocument was called directly
+    expect(mockedOpenDocument).toHaveBeenCalledTimes(2) // 1 in openActiveFile, 1 from Cmd+O
+
+    // No dirty guard dialog or error dialog appeared
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+
+    // Initiator editor remains writable (never set to non-editable during global open)
+    expect(fakePortHarness.port.setEditable).not.toHaveBeenCalledWith(false)
+  })
+
+  it('Cmd+O rejecting with recovery-error transitions the controller to recovery-error', async () => {
+    await renderApp()
+    await openActiveFile()
+
+    mockedOpenDocument.mockRejectedValueOnce({
+      kind: 'recovery-error',
+      message: 'poisoned documents lock',
+    })
+
+    await pressShortcut('o', { metaKey: true })
+
+    // Controller transitions to recovery-error: RecoveryErrorBanner is displayed
+    expect(document.querySelector('[data-testid="recovery-banner"]')).not.toBeNull()
+    expect(document.querySelector('[role="alert"]')).not.toBeNull()
+
+    // Editor is locked in readonly
+    expect(fakePortHarness.port.setEditable).toHaveBeenCalledWith(false)
+  })
+
+  it('Cmd+O rejecting with read-failed presents the LifecycleErrorDialog read-error surface', async () => {
+    await renderApp()
+    await openActiveFile()
+
+    mockedOpenDocument.mockRejectedValueOnce({
+      kind: 'read-failed',
+      message: 'permission denied',
+    })
+
+    await pressShortcut('o', { metaKey: true })
+
+    // LifecycleErrorDialog opens with read-error dialog surface
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+
+    // Dismiss dialog with OK
+    act(() => {
+      ;(
+        document.querySelector(
+          '[data-testid="lifecycle-error-ok"]',
+        ) as HTMLButtonElement
+      )?.click()
+    })
+    await act(async () => {
+      await flushTicks()
+    })
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
   it('Cmd/Ctrl+S saves the active document with its session and markdown', async () => {
@@ -740,5 +863,41 @@ describe('R4F blocking dialogs disable document shortcuts', () => {
     mockedClearActive.mockResolvedValueOnce({ kind: 'cleared' })
     await pressShortcut('n', { metaKey: true })
     expect(fakePortHarness.port.replaceMarkdown).toHaveBeenCalledWith('')
+  })
+
+  it('workspace reveal opens collapsed sidebar and selects Files tab without mutating active document session', async () => {
+    let emitReveal: (plan: import('@/platform/windows').WorkspaceRevealPlan) => void = () => {}
+    vi.mocked(platform.windows.onWorkspaceRevealRequested).mockImplementation((listener) => {
+      emitReveal = listener
+      return Promise.resolve(() => {})
+    })
+
+    await renderApp()
+    await openActiveFile()
+    fakePortHarness.port.replaceMarkdown.mockClear()
+
+    // 1. Set sidebar to collapsed and Outline view
+    act(() => {
+      useUiStore.setState({ sidebarOpen: false, sidebarView: 'outline' })
+    })
+    expect(useUiStore.getState().sidebarOpen).toBe(false)
+    expect(useUiStore.getState().sidebarView).toBe('outline')
+
+    // 2. Receive a Workspace reveal request for target 'sub/note.md'
+    await act(async () => {
+      emitReveal({
+        targetId: 'sub/note.md',
+        ancestorIds: ['sub'],
+      })
+      await flushTicks()
+    })
+
+    // 3. Sidebar is now opened and switched to Files tab
+    expect(useUiStore.getState().sidebarOpen).toBe(true)
+    expect(useUiStore.getState().sidebarView).toBe('files')
+
+    // 4. Active document session and content remain completely unchanged
+    expect(fakePortHarness.port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(mockedClearActive).not.toHaveBeenCalled()
   })
 })

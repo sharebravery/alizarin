@@ -52,6 +52,8 @@ type SidebarCallbacks = {
   onMoveEntry?: ReturnType<typeof vi.fn>
   onTrashActiveDocument?: ReturnType<typeof vi.fn>
   onOpenInNewWindow?: ReturnType<typeof vi.fn>
+  revealPlan?: import('../src/platform/windows').WorkspaceRevealPlan | null
+  onRevealHandled?: () => void
 }
 
 function renderSidebar(
@@ -79,6 +81,8 @@ function renderSidebar(
       <SidebarProvider>
         <FilesSidebar
           sessionId={sessionId}
+          revealPlan={callbacks.revealPlan}
+          onRevealHandled={callbacks.onRevealHandled}
           onOpenFolderEntry={onOpenFolderEntry}
           onRenameEntry={onRenameEntry}
           onMoveEntry={onMoveEntry}
@@ -1270,5 +1274,246 @@ describe('FilesSidebar', () => {
       pointerEvent(window, 'pointerup', { clientX: 10, hit: folderRow('sub') }),
     )
     expect(onMoveEntry).not.toHaveBeenCalled()
+  })
+
+  describe('Show in Workspace reveal determinism (R8C1)', () => {
+    it('executes reveal plan arriving before initial folder snapshot resolves', async () => {
+      let resolveSnapshot: (val: unknown) => void = () => {}
+      mockedInvoke.mockImplementation((cmd, args) => {
+        if (cmd === 'folder_snapshot') {
+          return new Promise((resolve) => {
+            resolveSnapshot = resolve
+          })
+        }
+        if (cmd === 'list_folder_children') {
+          const parentId = (args as { parentEntryId?: string })?.parentEntryId
+          if (!parentId) {
+            return Promise.resolve({
+              kind: 'children',
+              children: [
+                { id: 'sub', name: 'sub', kind: 'folder' },
+                { id: 'root.md', name: 'root.md', kind: 'file' },
+              ],
+            })
+          }
+          if (parentId === 'sub') {
+            return Promise.resolve({
+              kind: 'children',
+              children: [
+                { id: 'sub/nested.md', name: 'nested.md', kind: 'file' },
+              ],
+            })
+          }
+        }
+        return Promise.resolve({ kind: 'none' })
+      })
+
+      const onRevealHandled = vi.fn()
+      // Render with reveal plan arriving before snapshot resolves
+      renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+        revealPlan: {
+          targetId: 'sub/nested.md',
+          ancestorIds: ['sub'],
+        },
+        onRevealHandled,
+      })
+
+      await flush()
+      expect(onRevealHandled).not.toHaveBeenCalled()
+
+      // Now resolve snapshot
+      act(() => {
+        resolveSnapshot({
+          kind: 'ready',
+          displayName: 'Workspace',
+          activeEntryId: 'root.md',
+        })
+      })
+      await flush()
+
+      // Ancestor folder 'sub' must be expanded
+      expect(folderRow('sub')).not.toBeNull()
+      expect(fileRow('sub/nested.md')).not.toBeNull()
+
+      // Target item must be highlighted and onRevealHandled called
+      expect(fileRow('sub/nested.md')?.getAttribute('aria-current')).toBe('true')
+      expect(onRevealHandled).toHaveBeenCalledTimes(1)
+    })
+
+    it('reveals root-level target without ancestors', async () => {
+      mockedInvoke.mockImplementation((cmd) => {
+        if (cmd === 'folder_snapshot') {
+          return Promise.resolve({
+            kind: 'ready',
+            displayName: 'Workspace',
+            activeEntryId: null,
+          })
+        }
+        if (cmd === 'list_folder_children') {
+          return Promise.resolve({
+            kind: 'children',
+            children: [
+              { id: 'root.md', name: 'root.md', kind: 'file' },
+            ],
+          })
+        }
+        return Promise.resolve({ kind: 'none' })
+      })
+
+      const onRevealHandled = vi.fn()
+      renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+        revealPlan: {
+          targetId: 'root.md',
+          ancestorIds: [],
+        },
+        onRevealHandled,
+      })
+
+      await flush()
+
+      expect(fileRow('root.md')).not.toBeNull()
+      expect(fileRow('root.md')?.getAttribute('aria-current')).toBe('true')
+      expect(onRevealHandled).toHaveBeenCalledTimes(1)
+    })
+
+    it('overlapping reveals: latest wins and stale completion cannot clear or overwrite highlight', async () => {
+      let resolveListSub1: (res: ListFolderChildrenResult) => void = () => {}
+      const listSub1Promise = new Promise<ListFolderChildrenResult>((resolve) => {
+        resolveListSub1 = resolve
+      })
+
+      mockedInvoke.mockImplementation((cmd, args) => {
+        if (cmd === 'folder_snapshot') {
+          return Promise.resolve({
+            kind: 'ready',
+            displayName: 'Workspace',
+            activeEntryId: null,
+          })
+        }
+        if (cmd === 'list_folder_children') {
+          const parent = (args as { parentEntryId?: string } | undefined)?.parentEntryId
+          if (!parent) {
+            return Promise.resolve({
+              kind: 'children',
+              children: [
+                { id: 'dir1', name: 'dir1', kind: 'folder' },
+                { id: 'dir2', name: 'dir2', kind: 'folder' },
+              ],
+            })
+          }
+          if (parent === 'dir1') {
+            return listSub1Promise
+          }
+          if (parent === 'dir2') {
+            return Promise.resolve({
+              kind: 'children',
+              children: [
+                { id: 'dir2/doc2.md', name: 'doc2.md', kind: 'file' },
+              ],
+            })
+          }
+        }
+        return Promise.resolve({ kind: 'none' })
+      })
+
+      const onRevealHandled = vi.fn()
+      // First reveal: dir1/doc1.md (async pending on listSub1Promise)
+      renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+        revealPlan: {
+          targetId: 'dir1/doc1.md',
+          ancestorIds: ['dir1'],
+        },
+        onRevealHandled,
+      })
+      await flush()
+
+      // Second reveal arrives for dir2/doc2.md before dir1 resolves
+      renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+        revealPlan: {
+          targetId: 'dir2/doc2.md',
+          ancestorIds: ['dir2'],
+        },
+        onRevealHandled,
+      })
+      await flush()
+
+      // dir2/doc2.md should be active and handled
+      expect(fileRow('dir2/doc2.md')?.getAttribute('aria-current')).toBe('true')
+      expect(onRevealHandled).toHaveBeenCalledTimes(1)
+      expect(onRevealHandled).toHaveBeenCalledWith({
+        targetId: 'dir2/doc2.md',
+        ancestorIds: ['dir2'],
+      })
+
+      // Now resolve the older dir1 promise
+      act(() => {
+        resolveListSub1({
+          kind: 'children',
+          children: [
+            { id: 'dir1/doc1.md', name: 'doc1.md', kind: 'file' },
+          ],
+        })
+      })
+      await flush()
+
+      // Active entry must REMAIN dir2/doc2.md (not overwritten by stale dir1 completion)
+      expect(fileRow('dir2/doc2.md')?.getAttribute('aria-current')).toBe('true')
+      // onRevealHandled must NOT be called for stale dir1
+      expect(onRevealHandled).toHaveBeenCalledTimes(1)
+    })
+
+    it('missing target or listing failure does not falsely highlight or declare handled', async () => {
+      mockedInvoke.mockImplementation((cmd, args) => {
+        if (cmd === 'folder_snapshot') {
+          return Promise.resolve({
+            kind: 'ready',
+            displayName: 'Workspace',
+            activeEntryId: null,
+          })
+        }
+        if (cmd === 'list_folder_children') {
+          const parent = (args as { parentEntryId?: string } | undefined)?.parentEntryId
+          if (!parent) {
+            return Promise.resolve({
+              kind: 'children',
+              children: [
+                { id: 'existing.md', name: 'existing.md', kind: 'file' },
+              ],
+            })
+          }
+          if (parent === 'broken-dir') {
+            return Promise.reject({ kind: 'read-failed', message: 'directory missing' })
+          }
+        }
+        return Promise.resolve({ kind: 'none' })
+      })
+
+      const onRevealHandled = vi.fn()
+      // 1. Reveal for missing target in root
+      renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+        revealPlan: {
+          targetId: 'missing.md',
+          ancestorIds: [],
+        },
+        onRevealHandled,
+      })
+      await flush()
+
+      expect(fileRow('missing.md')).toBeNull()
+      expect(onRevealHandled).not.toHaveBeenCalled()
+
+      // 2. Reveal for broken ancestor directory
+      renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, {
+        revealPlan: {
+          targetId: 'broken-dir/file.md',
+          ancestorIds: ['broken-dir'],
+        },
+        onRevealHandled,
+      })
+      await flush()
+
+      expect(fileRow('broken-dir/file.md')).toBeNull()
+      expect(onRevealHandled).not.toHaveBeenCalled()
+    })
   })
 })

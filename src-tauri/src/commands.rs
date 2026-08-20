@@ -34,11 +34,15 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
+use crate::bootstrap::{
+    ensure_main_core, parse_window_bootstrap_generation, EnsureMainResult,
+    BOOTSTRAP_GENERATION_QUERY_KEY, INITIAL_MAIN_GENERATION,
+};
 use crate::error::{CommandError, CommandResult};
 use crate::files::canonicalize_existing;
 use crate::folder::{
-    folder_snapshot_core, list_folder_children_core, prepare_folder_entry_core,
-    FolderSnapshot, FolderSnapshotError, ListFolderChildrenError, ListFolderChildrenResult,
+    folder_snapshot_core, list_folder_children_core, prepare_folder_entry_core, FolderSnapshot,
+    FolderSnapshotError, ListFolderChildrenError, ListFolderChildrenResult,
     PrepareFolderEntryError,
 };
 #[cfg(feature = "e2e")]
@@ -57,19 +61,17 @@ use crate::open::{
     OpenDocumentError, OpenDocumentResult,
 };
 use crate::preferences::{PreferencesError, PreferencesUpdate, PreferencesV1};
+use crate::recent::RecentFileDto;
 use crate::recovery::{
     checkpoint_recovery_flow, clear_recovery_flow, list_recovery_candidates_flow,
     read_recovery_flow, CheckpointRecoveryResult, ClearRecoveryResult, ReadRecoveryResult,
     RecoveryCandidate, RecoveryError,
 };
+use crate::router::{route_target, GlobalOpenError, GlobalOpenResult, OpenRoutingIntent};
 use crate::save::{save_document_core, SaveDocumentError, SaveDocumentResult};
 use crate::save_as::{
     abort_save_as_core, commit_save_as_core, save_as_default_file_name, save_as_flow,
     AbortSaveAsResult, SaveAsCommitResult, SaveAsDocumentError, SaveAsDocumentResult,
-};
-use crate::bootstrap::{
-    ensure_main_core, parse_window_bootstrap_generation, EnsureMainResult,
-    BOOTSTRAP_GENERATION_QUERY_KEY, INITIAL_MAIN_GENERATION,
 };
 use crate::state::AppState;
 use crate::workspace::WorkspaceRuntimeSnapshot;
@@ -84,14 +86,14 @@ fn to_command_error(err: impl std::fmt::Display) -> CommandError {
 /// Ensures the `main` window exists, is unminimized, shown, and focused.
 /// If `main` does not exist, it is recreated with the immutable current-process
 /// `effective_root` Workspace FolderContext and waits for renderer bootstrap readiness.
-pub async fn ensure_main_flow(
-    app: &AppHandle,
+pub async fn ensure_main_flow<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     state: &AppState,
 ) -> CommandResult<EnsureMainResult> {
     ensure_main_core(
         state,
         |gen| build_editor_window(app, "main", Some(gen)),
-        |w: &WebviewWindow| {
+        |w: &WebviewWindow<R>| {
             w.show().map_err(to_command_error)?;
             w.set_focus().map_err(to_command_error)?;
             Ok(())
@@ -108,7 +110,7 @@ pub async fn ensure_main_flow(
                 Ok(false)
             }
         },
-        |w: WebviewWindow| w.destroy().map_err(to_command_error),
+        |w: WebviewWindow<R>| w.destroy().map_err(to_command_error),
     )
     .await
 }
@@ -122,7 +124,7 @@ pub async fn report_window_ready(
     let label = window.label();
     if label == "main" {
         let ticket = parse_window_bootstrap_generation(&window)?;
-        if !state.main_coordinator().report_ready(ticket) {
+        if !state.coordinator().report_ready(ticket) {
             return Err(CommandError::window_create(format!(
                 "stale or mismatched bootstrap ticket {ticket} for main window readiness"
             )));
@@ -130,10 +132,16 @@ pub async fn report_window_ready(
         // Single ownership: ensure_main_core owns showing and focusing the main window.
         Ok(())
     } else {
-        // Secondary windows are not managed by ensure_main_core; show & focus directly.
-        window.show().map_err(to_command_error)?;
-        window.set_focus().map_err(to_command_error)?;
-        Ok(())
+        // Check if secondary window has a registered bootstrap waiter
+        if state.coordinator().report_secondary_ready(label) {
+            // Secondary bootstrap driver will coordinate target open and show/focus
+            Ok(())
+        } else {
+            // Fallback for uncoordinated secondary windows
+            window.show().map_err(to_command_error)?;
+            window.set_focus().map_err(to_command_error)?;
+            Ok(())
+        }
     }
 }
 
@@ -149,10 +157,15 @@ pub async fn report_bootstrap_failure(
     if label == "main" {
         let ticket = parse_window_bootstrap_generation(&window)?;
         let cmd_err = CommandError::window_create(error_msg);
-        let _ = state.main_coordinator().fail_bootstrap(ticket, cmd_err);
+        let _ = state.coordinator().fail_bootstrap(ticket, cmd_err);
     } else {
-        // Secondary window has no coordinator waiter; destroy directly.
-        window.destroy().map_err(to_command_error)?;
+        if state
+            .coordinator()
+            .unregister_secondary_failure(label)
+            .is_none()
+        {
+            window.destroy().map_err(to_command_error)?;
+        }
     }
     Ok(())
 }
@@ -185,7 +198,9 @@ pub async fn route_new_document(
 ) -> CommandResult<EnsureMainResult> {
     let result = ensure_main_flow(&app, &state).await?;
     app.emit_to("main", "new-document-requested", ())
-        .map_err(|err| CommandError::window_create(format!("failed to route New Document to main: {err}")))?;
+        .map_err(|err| {
+            CommandError::window_create(format!("failed to route New Document to main: {err}"))
+        })?;
     Ok(result)
 }
 
@@ -198,6 +213,82 @@ pub struct WindowIdentity {
 }
 
 /// Return the label of the `WebviewWindow` that invoked this command.
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRevealPlan {
+    pub target_id: String,
+    pub ancestor_ids: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn show_in_workspace<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+) -> CommandResult<Option<WorkspaceRevealPlan>> {
+    let label = window.label();
+
+    // Rust infers canonical target from active FileSession
+    let canonical_target = {
+        let docs = state
+            .lock_documents()
+            .map_err(|_| crate::error::CommandError::window_create("poisoned"))?;
+        let window_state = docs
+            .window(&label.to_string())
+            .ok_or_else(|| crate::error::CommandError::window_create("no window"))?;
+        match &window_state.active {
+            Some(session) => session.canonical_path.clone(),
+            None => return Ok(None),
+        }
+    };
+
+    let workspace_root = state.workspace_runtime().effective_root();
+
+    // Only available if target is inside the effective workspace
+    if !canonical_target.starts_with(workspace_root) || canonical_target == *workspace_root {
+        return Ok(None);
+    }
+
+    // Generate Workspace-relative opaque reveal plan
+    // In R8C1, we just return the IDs. The frontend tree will use them.
+    let mut ancestor_ids = Vec::new();
+    let mut current = canonical_target.parent();
+    while let Some(parent) = current {
+        if parent == workspace_root {
+            break;
+        }
+        if !parent.starts_with(workspace_root) {
+            break;
+        }
+        let id = crate::folder::relative_id(workspace_root, parent);
+        ancestor_ids.push(id);
+        current = parent.parent();
+    }
+    // Reverse so it's top-down
+    ancestor_ids.reverse();
+
+    let target_id = crate::folder::relative_id(workspace_root, &canonical_target);
+
+    let plan = WorkspaceRevealPlan {
+        target_id,
+        ancestor_ids,
+    };
+
+    // ensure/focus main
+    let _ = ensure_main_flow(&app, &state)
+        .await
+        .map_err(|err| crate::error::CommandError::window_create(format!("{err:?}")))?;
+
+    // Emit reveal plan to main window
+    app.emit_to("main", "workspace-reveal-requested", &plan)
+        .map_err(|err| {
+            crate::error::CommandError::window_create(format!("failed to emit: {err}"))
+        })?;
+
+    Ok(Some(plan))
+}
+
 #[tauri::command]
 pub fn identity(window: WebviewWindow) -> CommandResult<WindowIdentity> {
     let label = window.label().to_owned();
@@ -228,18 +319,127 @@ pub async fn open_document(
     state: State<'_, AppState>,
 ) -> Result<OpenDocumentResult, OpenDocumentError> {
     let picked = pick_open_target(&window, &app).await?;
-    open_flow(&state, window.label(), picked)
+    let Some(selected) = picked else {
+        return Ok(OpenDocumentResult::Canceled);
+    };
+
+    let canonical = match canonicalize_existing(&selected) {
+        Ok(c) => c,
+        Err(err) => return Err(OpenDocumentError::read_failed_message(err.to_string())),
+    };
+
+    if !canonical.is_file() {
+        return Err(OpenDocumentError::read_failed_message(
+            "selected path is not a file",
+        ));
+    }
+
+    let route_result = route_target(
+        &app,
+        &state,
+        Some(&window),
+        &canonical,
+        OpenRoutingIntent::Global,
+    )
+    .await;
+
+    match route_result {
+        Ok(GlobalOpenResult::FocusedOwner {
+            window: owner,
+            display_path,
+        }) => Ok(OpenDocumentResult::AlreadyOpen {
+            window: owner,
+            display_path,
+        }),
+        Ok(GlobalOpenResult::Dispatched { .. }) => {
+            // Asynchronously opened in destination window; current window cancels local open
+            Ok(OpenDocumentResult::Canceled)
+        }
+        Ok(GlobalOpenResult::Canceled) => Ok(OpenDocumentResult::Canceled),
+        Err(GlobalOpenError::Busy { display_path }) => {
+            Ok(OpenDocumentResult::Busy { display_path })
+        }
+        Err(GlobalOpenError::Unavailable { message }) => {
+            Err(OpenDocumentError::read_failed_message(message))
+        }
+        Err(GlobalOpenError::ReadFailed { message }) => {
+            Err(OpenDocumentError::read_failed_message(message))
+        }
+        Err(GlobalOpenError::WindowCreate { message }) => {
+            Err(OpenDocumentError::read_failed_message(message))
+        }
+        Err(GlobalOpenError::RecoveryError { message }) => {
+            Err(OpenDocumentError::recovery_error(message))
+        }
+    }
 }
 
 /// Commit a Prepared Open: attach the new `FileSession`, move path ownership,
-/// increment the epoch and remove the pending op.
+/// increment the epoch, record to Recent, and remove the pending op.
+
 #[tauri::command]
-pub fn commit_open(
+pub async fn prepare_routed_open(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     op_id: Uuid,
-) -> Result<OpenCommitResult, OpenDocumentError> {
-    commit_open_core(&state, window.label(), op_id)
+) -> Result<crate::open::OpenDocumentResult, crate::open::OpenDocumentError> {
+    let label = window.label().to_string();
+    match crate::open::prepare_routed_open_core(&state, &label, op_id) {
+        Ok(res) => Ok(res),
+        Err(err) => {
+            if label != "main" && state.coordinator().is_coordinated_secondary(&label) {
+                if let Err(destroy_err) = window.destroy() {
+                    eprintln!(
+                        "[alizarin] failed to destroy secondary window {label} on prepare error: {destroy_err}"
+                    );
+                    return Err(OpenDocumentError::recovery_error(format!(
+                        "failed to destroy secondary window {label} on prepare error: {destroy_err}"
+                    )));
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn commit_open(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    op_id: Uuid,
+) -> Result<crate::open::OpenCommitResult, OpenDocumentError> {
+    let window_label = window.label().to_owned();
+
+    let result = commit_open_core(&state, window.label(), op_id)?;
+
+    if window_label != "main" && state.coordinator().is_coordinated_secondary(&window_label) {
+        if window.show().is_err() || window.set_focus().is_err() {
+            if let Err(destroy_err) = window.destroy() {
+                eprintln!(
+                    "[alizarin] failed to destroy secondary window {window_label} after presentation failure: {destroy_err}"
+                );
+                return Err(OpenDocumentError::recovery_error(format!(
+                    "secondary window presentation failed and destroy failed: {destroy_err}"
+                )));
+            }
+            return Err(OpenDocumentError::recovery_error(
+                "secondary window presentation failed",
+            ));
+        }
+        let _ = state.coordinator().report_secondary_commit_success(&window_label);
+    }
+    if let Some(canonical_path) = {
+        let docs = state.lock_documents().ok();
+        docs.and_then(|d| {
+            d.window(&window.label().to_string())
+                .and_then(|w| w.active.as_ref().map(|s| s.canonical_path.clone()))
+        })
+    } {
+        let _ = state.recent().record(&app, &canonical_path).await;
+    }
+    Ok(result)
 }
 
 /// Abort the caller's own pending Open op. Idempotent.
@@ -248,11 +448,18 @@ pub fn abort_open(
     window: WebviewWindow,
     state: State<'_, AppState>,
     op_id: Uuid,
-) -> Result<AbortOpenResult, OpenDocumentError> {
-    abort_open_core(&state, window.label(), op_id)
+) -> Result<crate::open::AbortOpenResult, crate::open::OpenDocumentError> {
+    let label = window.label().to_string();
+    let res = crate::open::abort_open_core(&state, &label, op_id);
+    if label != "main" && state.coordinator().is_coordinated_secondary(&label) {
+        if let Err(destroy_err) = window.destroy() {
+            return Err(OpenDocumentError::recovery_error(format!(
+                "failed to destroy aborted secondary window {label}: {destroy_err}"
+            )));
+        }
+    }
+    res
 }
-
-
 
 /// Lazy immediate-children listing inside the caller window's authoritative
 /// `FolderContext`.
@@ -315,7 +522,12 @@ pub fn create_markdown_file(
     parent_entry_id: Option<String>,
     file_name: String,
 ) -> Result<CreateOutcome, FilesMutationError> {
-    create_markdown_file_core(&state, window.label(), parent_entry_id.as_deref(), &file_name)
+    create_markdown_file_core(
+        &state,
+        window.label(),
+        parent_entry_id.as_deref(),
+        &file_name,
+    )
 }
 
 /// New Folder beneath the destination parent (relative entry id, `None` =
@@ -327,7 +539,12 @@ pub fn create_folder(
     parent_entry_id: Option<String>,
     folder_name: String,
 ) -> Result<CreateOutcome, FilesMutationError> {
-    create_folder_core(&state, window.label(), parent_entry_id.as_deref(), &folder_name)
+    create_folder_core(
+        &state,
+        window.label(),
+        parent_entry_id.as_deref(),
+        &folder_name,
+    )
 }
 
 /// Rename a Files entry: same parent, new basename, through the shared
@@ -420,12 +637,25 @@ pub fn clear_active(
 /// (`invalid-session`, `read-failed`, `write-failed`, `recovery-error`).
 #[tauri::command]
 pub async fn save_document(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     session_id: Uuid,
     markdown: String,
 ) -> Result<SaveDocumentResult, SaveDocumentError> {
-    save_document_core(&state, window.label(), session_id, &markdown)
+    let result = save_document_core(&state, window.label(), session_id, &markdown)?;
+    if let SaveDocumentResult::Saved = &result {
+        if let Some(canonical_path) = {
+            let docs = state.lock_documents().ok();
+            docs.and_then(|d| {
+                d.window(&window.label().to_string())
+                    .and_then(|w| w.active.as_ref().map(|s| s.canonical_path.clone()))
+            })
+        } {
+            let _ = state.recent().record(&app, &canonical_path).await;
+        }
+    }
+    Ok(result)
 }
 
 /// Materialize a pristine Untitled document into a real safe Markdown file in
@@ -443,7 +673,19 @@ pub async fn materialize_untitled(
     state: State<'_, AppState>,
     markdown: String,
 ) -> Result<MaterializeUntitledResult, MaterializeUntitledError> {
-    materialize_untitled_flow(&state, &app, window.label(), &markdown)
+    let result = materialize_untitled_flow(&state, &app, window.label(), &markdown)?;
+    if let MaterializeUntitledResult::Materialized { .. } = &result {
+        if let Some(canonical_path) = {
+            let docs = state.lock_documents().ok();
+            docs.and_then(|d| {
+                d.window(&window.label().to_string())
+                    .and_then(|w| w.active.as_ref().map(|s| s.canonical_path.clone()))
+            })
+        } {
+            let _ = state.recent().record(&app, &canonical_path).await;
+        }
+    }
+    Ok(result)
 }
 
 /// Checkpoint the current document revision into the app-private Recovery Journal
@@ -583,7 +825,9 @@ pub fn create_editor_window_for_e2e(
         .map_err(|e| format!("window registration failed: {e:?}"))?;
 
     if let Err(e) = build_editor_window(&app, &label, None) {
-        let _ = state.lock_documents().map(|mut docs| docs.remove_window(&label));
+        let _ = state
+            .lock_documents()
+            .map(|mut docs| docs.remove_window(&label));
         return Err(format!("{e:?}"));
     }
     Ok(label)
@@ -592,10 +836,7 @@ pub fn create_editor_window_for_e2e(
 /// E2E-only window destruction: cleanly destroys the specified window.
 #[cfg(feature = "e2e")]
 #[tauri::command]
-pub fn destroy_window_for_e2e(
-    app: AppHandle,
-    label: String,
-) -> Result<(), String> {
+pub fn destroy_window_for_e2e(app: AppHandle, label: String) -> Result<(), String> {
     if let Some(w) = app.get_webview_window(&label) {
         w.destroy().map_err(|e| format!("{e:?}"))?;
     }
@@ -605,10 +846,7 @@ pub fn destroy_window_for_e2e(
 /// E2E-only window epoch reader: returns the authoritative Documents WindowState.epoch for the specified window.
 #[cfg(feature = "e2e")]
 #[tauri::command]
-pub fn get_window_epoch_for_e2e(
-    state: State<'_, AppState>,
-    label: String,
-) -> Result<u64, String> {
+pub fn get_window_epoch_for_e2e(state: State<'_, AppState>, label: String) -> Result<u64, String> {
     let docs = state
         .lock_documents()
         .map_err(|_| "documents lock poisoned".to_string())?;
@@ -635,7 +873,11 @@ pub async fn save_as_document(
     markdown: String,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
     let picked = pick_save_target(&window, &app, &state).await?;
-    save_as_flow(&state, window.label(), picked, &markdown)
+    let result = save_as_flow(&state, window.label(), picked, &markdown)?;
+    if let SaveAsDocumentResult::SavedCurrent { .. } = &result {
+        crate::recent::handle_saved_current_recent_record(&app, &state, window.label()).await;
+    }
+    Ok(result)
 }
 
 /// Commit a Written Save As: attach the new `FileSession`, move path
@@ -643,12 +885,21 @@ pub async fn save_as_document(
 /// caller's own Save As op can be committed; a written file is never deleted
 /// on failure.
 #[tauri::command]
-pub fn commit_save_as(
+pub async fn commit_save_as(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     op_id: Uuid,
 ) -> Result<SaveAsCommitResult, SaveAsDocumentError> {
-    commit_save_as_core(&state, window.label(), op_id)
+    let result = commit_save_as_core(&state, window.label(), op_id)?;
+    if let SaveAsCommitResult::Committed { .. } = &result {
+        if let Some(canonical_path) =
+            crate::recent::get_window_active_canonical_path(&state, window.label())
+        {
+            let _ = state.recent().record(&app, &canonical_path).await;
+        }
+    }
+    Ok(result)
 }
 
 /// Abort the caller's own pending Save As op. Idempotent; a foreign op or a
@@ -690,8 +941,6 @@ async fn pick_open_target(
     }
 }
 
-
-
 /// Resolve the native Save dialog to a filesystem path.
 ///
 /// The dialog is parented to the invoking `WebviewWindow` (same model as the
@@ -732,11 +981,11 @@ async fn pick_save_target(
 /// of being restated per-platform in Rust. `WebviewWindowBuilder::from_config`
 /// is the supported cross-platform Tauri API; it keeps macOS-only titlebar
 /// options out of shared code (ARCHITECTURE.md §12).
-fn build_editor_window(
-    app: &AppHandle,
+pub(crate) fn build_editor_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     label: &str,
     generation: Option<u64>,
-) -> Result<WebviewWindow, CommandError> {
+) -> Result<WebviewWindow<R>, CommandError> {
     let mut config = app
         .config()
         .app
@@ -764,7 +1013,11 @@ fn build_editor_window(
 
 /// Typed outcome of `choose_workspace_folder`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ChooseWorkspaceFolderResult {
     Selected {
         path: String,
@@ -807,10 +1060,15 @@ pub async fn choose_workspace_folder(
     let picked = pick_workspace_folder_target(&window, &app).await?;
     match picked {
         Some(path) => {
-            let canonical_path = canonicalize_existing(&path)
-                .map_err(|err| PreferencesError::invalid_path(format!("cannot canonicalize selected workspace directory: {err}")))?;
+            let canonical_path = canonicalize_existing(&path).map_err(|err| {
+                PreferencesError::invalid_path(format!(
+                    "cannot canonicalize selected workspace directory: {err}"
+                ))
+            })?;
             if !canonical_path.is_dir() {
-                return Err(PreferencesError::invalid_path("selected path is not a directory"));
+                return Err(PreferencesError::invalid_path(
+                    "selected path is not a directory",
+                ));
             }
 
             let updated_prefs = state
@@ -825,6 +1083,112 @@ pub async fn choose_workspace_folder(
         }
         None => Ok(ChooseWorkspaceFolderResult::Canceled),
     }
+}
+
+/// Open a file in a new secondary window from Files sidebar context menu.
+#[tauri::command]
+pub async fn open_in_new_window(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    entry_id: String,
+) -> Result<GlobalOpenResult, GlobalOpenError> {
+    let root = {
+        let docs = state
+            .lock_documents()
+            .map_err(|_| GlobalOpenError::RecoveryError {
+                message: "documents lock poisoned".to_string(),
+            })?;
+        let window_state = docs.window(&window.label().to_string()).ok_or_else(|| {
+            GlobalOpenError::RecoveryError {
+                message: "caller window not registered".to_string(),
+            }
+        })?;
+        let folder = window_state
+            .folder
+            .as_ref()
+            .ok_or_else(|| GlobalOpenError::Unavailable {
+                message: "caller window has no folder context".to_string(),
+            })?;
+        folder.canonical_root.clone()
+    };
+
+    let (resolved, meta) = crate::folder::resolve_entry(&root, &entry_id)
+        .map_err(|err| GlobalOpenError::Unavailable { message: err })?;
+
+    if !meta.file_type().is_file() || !crate::folder::is_markdown_file(&resolved) {
+        return Err(GlobalOpenError::Unavailable {
+            message: "entry is not a Markdown file".to_string(),
+        });
+    }
+
+    let canonical = crate::files::canonicalize_existing(&resolved).map_err(|err| {
+        GlobalOpenError::Unavailable {
+            message: err.to_string(),
+        }
+    })?;
+
+    route_target(
+        &app,
+        &state,
+        Some(&window),
+        &canonical,
+        OpenRoutingIntent::OpenInNewWindow,
+    )
+    .await
+}
+
+/// Open a recent file by its opaque id through the global router.
+#[tauri::command]
+pub async fn open_recent(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<GlobalOpenResult, GlobalOpenError> {
+    let canonical = match state.recent().get_canonical_path(&id) {
+        Some(path) => path,
+        None => {
+            return Err(GlobalOpenError::Unavailable {
+                message: "recent file entry not found".to_string(),
+            });
+        }
+    };
+
+    if !canonical.exists() || !canonical.is_file() {
+        let _ = state.recent().remove_by_id(&app, &id).await;
+        return Err(GlobalOpenError::Unavailable {
+            message: "recent file no longer exists".to_string(),
+        });
+    }
+
+    route_target(
+        &app,
+        &state,
+        Some(&window),
+        &canonical,
+        OpenRoutingIntent::Global,
+    )
+    .await
+}
+
+/// Retrieve the list of recent files (opaque id + display name only). Pure in-memory read.
+#[tauri::command]
+pub fn list_recent(state: State<'_, AppState>) -> Vec<RecentFileDto> {
+    state.recent().list()
+}
+
+/// Clear recent files history metadata.
+#[tauri::command]
+pub async fn clear_recent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), PreferencesError> {
+    state
+        .recent()
+        .clear(&app)
+        .await
+        .map_err(|err| PreferencesError::store_error(err.to_string()))
 }
 
 /// Resolve native folder picker for choose_workspace_folder.
@@ -855,12 +1219,16 @@ mod tests {
 
     #[test]
     fn main_registration_attaches_effective_root_folder_context() {
-        let temp_dir = std::env::temp_dir().join(format!("alizarin-test-cmd-ws-{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("alizarin-test-cmd-ws-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
         let canonical = canonicalize_existing(&temp_dir).expect("canonicalize");
 
         let runtime = WorkspaceRuntime::new(canonical.clone(), None);
-        let state = AppState::with_runtime_and_preferences(runtime, PreferencesState::new(PreferencesV1::default()));
+        let state = AppState::with_runtime_and_preferences(
+            runtime,
+            PreferencesState::new(PreferencesV1::default()),
+        );
 
         // Initial setup registration:
         let folder_context = state.workspace_runtime().create_folder_context();
@@ -873,7 +1241,10 @@ mod tests {
         // Verify folder snapshot for main returns Ready with effective root display name
         let snapshot = folder_snapshot_core(&state, "main").expect("snapshot");
         match snapshot {
-            FolderSnapshot::Ready { display_name, active_entry_id } => {
+            FolderSnapshot::Ready {
+                display_name,
+                active_entry_id,
+            } => {
                 assert_eq!(display_name, crate::folder::display_name(&canonical));
                 assert_eq!(active_entry_id, None);
             }
@@ -895,9 +1266,13 @@ mod tests {
             .register_window_with_folder("main".to_string(), Some(folder_context_recreated))
             .expect("re-register main");
 
-        let snapshot_recreated = folder_snapshot_core(&state, "main").expect("snapshot after recreation");
+        let snapshot_recreated =
+            folder_snapshot_core(&state, "main").expect("snapshot after recreation");
         match snapshot_recreated {
-            FolderSnapshot::Ready { display_name, active_entry_id } => {
+            FolderSnapshot::Ready {
+                display_name,
+                active_entry_id,
+            } => {
                 assert_eq!(display_name, crate::folder::display_name(&canonical));
                 assert_eq!(active_entry_id, None);
             }
@@ -909,26 +1284,39 @@ mod tests {
 
     #[test]
     fn secondary_window_folder_context_remains_independent_and_unaffected_by_main_recreation() {
-        let temp_dir_main = std::env::temp_dir().join(format!("alizarin-test-main-{}", uuid::Uuid::new_v4()));
-        let temp_dir_sec = std::env::temp_dir().join(format!("alizarin-test-sec-{}", uuid::Uuid::new_v4()));
+        let temp_dir_main =
+            std::env::temp_dir().join(format!("alizarin-test-main-{}", uuid::Uuid::new_v4()));
+        let temp_dir_sec =
+            std::env::temp_dir().join(format!("alizarin-test-sec-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir_main);
         let _ = std::fs::create_dir_all(&temp_dir_sec);
         let canonical_main = canonicalize_existing(&temp_dir_main).expect("canonicalize main");
         let canonical_sec = canonicalize_existing(&temp_dir_sec).expect("canonicalize sec");
 
         let runtime = WorkspaceRuntime::new(canonical_main.clone(), None);
-        let state = AppState::with_runtime_and_preferences(runtime, PreferencesState::new(PreferencesV1::default()));
+        let state = AppState::with_runtime_and_preferences(
+            runtime,
+            PreferencesState::new(PreferencesV1::default()),
+        );
 
         // Register main
         let main_fc = state.workspace_runtime().create_folder_context();
-        state.lock_documents().unwrap().register_window_with_folder("main".to_string(), Some(main_fc)).unwrap();
+        state
+            .lock_documents()
+            .unwrap()
+            .register_window_with_folder("main".to_string(), Some(main_fc))
+            .unwrap();
 
         // Register secondary window with its own parent directory
         let sec_fc = crate::documents::FolderContext {
             canonical_root: canonical_sec.clone(),
             display_name: crate::folder::display_name(&canonical_sec),
         };
-        state.lock_documents().unwrap().register_window_with_folder("editor-1".to_string(), Some(sec_fc)).unwrap();
+        state
+            .lock_documents()
+            .unwrap()
+            .register_window_with_folder("editor-1".to_string(), Some(sec_fc))
+            .unwrap();
 
         // Check secondary snapshot
         let sec_snap = folder_snapshot_core(&state, "editor-1").unwrap();
@@ -945,7 +1333,11 @@ mod tests {
             docs.remove_window(&"main".to_string());
         }
         let main_fc_new = state.workspace_runtime().create_folder_context();
-        state.lock_documents().unwrap().register_window_with_folder("main".to_string(), Some(main_fc_new)).unwrap();
+        state
+            .lock_documents()
+            .unwrap()
+            .register_window_with_folder("main".to_string(), Some(main_fc_new))
+            .unwrap();
 
         // Secondary window is strictly untouched
         let sec_snap_after = folder_snapshot_core(&state, "editor-1").unwrap();
@@ -958,5 +1350,30 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&temp_dir_main);
         let _ = std::fs::remove_dir_all(&temp_dir_sec);
+    }
+
+    #[test]
+    fn show_in_workspace_plan_generation() {
+        let temp_dir = std::env::temp_dir().join(format!("alizarin-reveal-test-{}", uuid::Uuid::new_v4()));
+        let sub_dir = temp_dir.join("nested");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        let canonical_root = crate::files::canonicalize_existing(&temp_dir).unwrap();
+        let canonical_nested = crate::files::canonicalize_existing(&sub_dir).unwrap();
+        let root_file = canonical_root.join("root.md");
+        let nested_file = canonical_nested.join("deep.md");
+        std::fs::write(&root_file, "# root\n").unwrap();
+        std::fs::write(&nested_file, "# deep\n").unwrap();
+        let canonical_root_file = crate::files::canonicalize_existing(&root_file).unwrap();
+        let canonical_nested_file = crate::files::canonicalize_existing(&nested_file).unwrap();
+
+        // 1. Root-level file reveal plan: ancestor_ids is empty, target_id is relative
+        let root_plan_target_id = crate::folder::relative_id(&canonical_root, &canonical_root_file);
+        assert_eq!(root_plan_target_id, "root.md");
+
+        // 2. Nested file reveal plan: ancestor_ids contains parent folder
+        let nested_plan_target_id = crate::folder::relative_id(&canonical_root, &canonical_nested_file);
+        assert_eq!(nested_plan_target_id, "nested/deep.md");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

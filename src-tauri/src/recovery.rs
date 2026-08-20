@@ -120,9 +120,7 @@ pub(crate) fn display_name_from_source(source: &RecoverySourceV1) -> String {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum CheckpointRecoveryResult {
-    Checkpointed {
-        recovery_id: Uuid,
-    },
+    Checkpointed { recovery_id: Uuid },
 }
 
 /// Typed outcome of `clear_recovery`.
@@ -204,29 +202,30 @@ pub(crate) fn resolve_recovery_dir(_app: &AppHandle) -> Result<PathBuf, Recovery
 #[cfg(not(feature = "e2e"))]
 #[allow(dead_code)]
 pub(crate) fn resolve_recovery_dir(app: &AppHandle) -> Result<PathBuf, RecoveryError> {
-    let local_data_dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|err| RecoveryError::read_failed(format!("cannot resolve app local data directory: {err}")))?;
+    let local_data_dir = app.path().app_local_data_dir().map_err(|err| {
+        RecoveryError::read_failed(format!("cannot resolve app local data directory: {err}"))
+    })?;
     resolve_recovery_dir_at(&local_data_dir)
 }
 
 /// Core directory creation and canonicalization given a base app local data directory.
 pub(crate) fn resolve_recovery_dir_at(base_dir: &Path) -> Result<PathBuf, RecoveryError> {
     let target_dir = base_dir.join("recovery").join("v1");
-    std::fs::create_dir_all(&target_dir)
-        .map_err(|err| RecoveryError::write_failed(format!("cannot create recovery directory: {err}")))?;
-    canonicalize_existing(&target_dir)
-        .map_err(|err| RecoveryError::read_failed(format!("cannot canonicalize recovery directory: {err}")))
+    std::fs::create_dir_all(&target_dir).map_err(|err| {
+        RecoveryError::write_failed(format!("cannot create recovery directory: {err}"))
+    })?;
+    canonicalize_existing(&target_dir).map_err(|err| {
+        RecoveryError::read_failed(format!("cannot canonicalize recovery directory: {err}"))
+    })
 }
 
 fn validate_caller_and_capture_provenance(
     state: &AppState,
     caller: &str,
 ) -> Result<RecoverySourceV1, RecoveryError> {
-    let docs = state.lock_documents().map_err(|_| {
-        RecoveryError::recovery_error("Documents lock is poisoned")
-    })?;
+    let docs = state
+        .lock_documents()
+        .map_err(|_| RecoveryError::recovery_error("Documents lock is poisoned"))?;
     let window = docs.window(&caller.to_owned()).ok_or_else(|| {
         RecoveryError::recovery_error(format!("caller window {caller} is not registered"))
     })?;
@@ -241,13 +240,10 @@ fn validate_caller_and_capture_provenance(
     Ok(source)
 }
 
-fn validate_caller_registered(
-    state: &AppState,
-    caller: &str,
-) -> Result<(), RecoveryError> {
-    let docs = state.lock_documents().map_err(|_| {
-        RecoveryError::recovery_error("Documents lock is poisoned")
-    })?;
+fn validate_caller_registered(state: &AppState, caller: &str) -> Result<(), RecoveryError> {
+    let docs = state
+        .lock_documents()
+        .map_err(|_| RecoveryError::recovery_error("Documents lock is poisoned"))?;
     if !docs.contains_window(&caller.to_owned()) {
         return Err(RecoveryError::recovery_error(format!(
             "caller window {caller} is not registered"
@@ -291,11 +287,11 @@ where
             updated_at_unix_ms,
         };
 
-        let json_bytes = serde_json::to_vec(&record)
-            .map_err(|err| RecoveryError::write_failed(format!("failed to serialize recovery record: {err}")))?;
+        let json_bytes = serde_json::to_vec(&record).map_err(|err| {
+            RecoveryError::write_failed(format!("failed to serialize recovery record: {err}"))
+        })?;
 
-        atomic_write(record_path, &json_bytes)
-            .map_err(|err| RecoveryError::write_failed(err))?;
+        atomic_write(record_path, &json_bytes).map_err(|err| RecoveryError::write_failed(err))?;
 
         Ok(())
     };
@@ -369,8 +365,9 @@ pub(crate) fn clear_recovery_at(
         return Ok(ClearRecoveryResult::Cleared);
     }
 
-    let canonical_recovery_dir = canonicalize_existing(&recovery_dir)
-        .map_err(|err| RecoveryError::read_failed(format!("cannot canonicalize recovery directory: {err}")))?;
+    let canonical_recovery_dir = canonicalize_existing(&recovery_dir).map_err(|err| {
+        RecoveryError::read_failed(format!("cannot canonicalize recovery directory: {err}"))
+    })?;
 
     // 3. Derive record path
     let record_path = canonical_recovery_dir.join(format!("{recovery_id}.json"));
@@ -419,11 +416,17 @@ pub(crate) fn checkpoint_recovery_flow(
     edit_revision: u64,
     markdown: &str,
 ) -> Result<CheckpointRecoveryResult, RecoveryError> {
-    let local_data_dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|err| RecoveryError::read_failed(format!("cannot resolve app local data directory: {err}")))?;
-    checkpoint_recovery_at(state, &local_data_dir, caller, recovery_id, edit_revision, markdown)
+    let local_data_dir = app.path().app_local_data_dir().map_err(|err| {
+        RecoveryError::read_failed(format!("cannot resolve app local data directory: {err}"))
+    })?;
+    checkpoint_recovery_at(
+        state,
+        &local_data_dir,
+        caller,
+        recovery_id,
+        edit_revision,
+        markdown,
+    )
 }
 
 /// Clear recovery flow for the Tauri command.
@@ -451,10 +454,9 @@ pub(crate) fn clear_recovery_flow(
     caller: &str,
     recovery_id: Uuid,
 ) -> Result<ClearRecoveryResult, RecoveryError> {
-    let local_data_dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|err| RecoveryError::read_failed(format!("cannot resolve app local data directory: {err}")))?;
+    let local_data_dir = app.path().app_local_data_dir().map_err(|err| {
+        RecoveryError::read_failed(format!("cannot resolve app local data directory: {err}"))
+    })?;
     clear_recovery_at(state, &local_data_dir, caller, recovery_id)
 }
 
@@ -478,8 +480,9 @@ pub(crate) fn list_recovery_candidates_at(
         }
     }
 
-    let canonical_recovery_dir = canonicalize_existing(&recovery_dir)
-        .map_err(|err| RecoveryError::read_failed(format!("cannot canonicalize recovery directory: {err}")))?;
+    let canonical_recovery_dir = canonicalize_existing(&recovery_dir).map_err(|err| {
+        RecoveryError::read_failed(format!("cannot canonicalize recovery directory: {err}"))
+    })?;
 
     let read_dir = match std::fs::read_dir(&canonical_recovery_dir) {
         Ok(rd) => rd,
@@ -586,8 +589,9 @@ pub(crate) fn read_recovery_at(
         }
     }
 
-    let canonical_recovery_dir = canonicalize_existing(&recovery_dir)
-        .map_err(|err| RecoveryError::read_failed(format!("cannot canonicalize recovery directory: {err}")))?;
+    let canonical_recovery_dir = canonicalize_existing(&recovery_dir).map_err(|err| {
+        RecoveryError::read_failed(format!("cannot canonicalize recovery directory: {err}"))
+    })?;
 
     let record_path = canonical_recovery_dir.join(format!("{recovery_id}.json"));
 
@@ -628,10 +632,9 @@ pub(crate) fn list_recovery_candidates_flow(
     app: &AppHandle,
     caller: &str,
 ) -> Result<Vec<RecoveryCandidate>, RecoveryError> {
-    let local_data_dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|err| RecoveryError::read_failed(format!("cannot resolve app local data directory: {err}")))?;
+    let local_data_dir = app.path().app_local_data_dir().map_err(|err| {
+        RecoveryError::read_failed(format!("cannot resolve app local data directory: {err}"))
+    })?;
     list_recovery_candidates_at(state, &local_data_dir, caller)
 }
 
@@ -660,10 +663,9 @@ pub(crate) fn read_recovery_flow(
     caller: &str,
     recovery_id: Uuid,
 ) -> Result<ReadRecoveryResult, RecoveryError> {
-    let local_data_dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|err| RecoveryError::read_failed(format!("cannot resolve app local data directory: {err}")))?;
+    let local_data_dir = app.path().app_local_data_dir().map_err(|err| {
+        RecoveryError::read_failed(format!("cannot resolve app local data directory: {err}"))
+    })?;
     read_recovery_at(state, &local_data_dir, caller, recovery_id)
 }
 
@@ -691,11 +693,19 @@ pub(crate) fn read_recovery_record_file(
     record_path: &Path,
     expected_recovery_id: Uuid,
 ) -> Result<RecoveryRecordV1, RecoveryError> {
-    let bytes = std::fs::read(record_path)
-        .map_err(|err| RecoveryError::read_failed(format!("cannot read recovery record {}: {err}", record_path.display())))?;
+    let bytes = std::fs::read(record_path).map_err(|err| {
+        RecoveryError::read_failed(format!(
+            "cannot read recovery record {}: {err}",
+            record_path.display()
+        ))
+    })?;
 
-    let record: RecoveryRecordV1 = serde_json::from_slice(&bytes)
-        .map_err(|err| RecoveryError::read_failed(format!("malformed recovery record {}: {err}", record_path.display())))?;
+    let record: RecoveryRecordV1 = serde_json::from_slice(&bytes).map_err(|err| {
+        RecoveryError::read_failed(format!(
+            "malformed recovery record {}: {err}",
+            record_path.display()
+        ))
+    })?;
 
     if record.version != 1 {
         return Err(RecoveryError::read_failed(format!(
@@ -767,12 +777,18 @@ mod tests {
         let state = setup_state_with_window("main");
         let base_dir = test_dir("lazy-root");
         let recovery_v1 = base_dir.join("recovery").join("v1");
-        assert!(!recovery_v1.exists(), "recovery dir must not exist before first checkpoint");
+        assert!(
+            !recovery_v1.exists(),
+            "recovery dir must not exist before first checkpoint"
+        );
 
         let res = checkpoint_recovery_at(&state, &base_dir, "main", None, 1, "# Hello")
             .expect("checkpoint succeeds");
         let CheckpointRecoveryResult::Checkpointed { recovery_id } = res;
-        assert!(recovery_v1.exists(), "recovery dir must be created after first checkpoint");
+        assert!(
+            recovery_v1.exists(),
+            "recovery dir must be created after first checkpoint"
+        );
         assert!(recovery_v1.join(format!("{recovery_id}.json")).exists());
     }
 
@@ -803,8 +819,9 @@ mod tests {
             .expect("first checkpoint");
         let CheckpointRecoveryResult::Checkpointed { recovery_id } = res1;
 
-        let res2 = checkpoint_recovery_at(&state, &base_dir, "main", Some(recovery_id), 2, "# Rev 2")
-            .expect("second checkpoint");
+        let res2 =
+            checkpoint_recovery_at(&state, &base_dir, "main", Some(recovery_id), 2, "# Rev 2")
+                .expect("second checkpoint");
         let CheckpointRecoveryResult::Checkpointed { recovery_id: id2 } = res2;
         assert_eq!(id2, recovery_id, "same recovery id must be preserved");
 
@@ -826,9 +843,12 @@ mod tests {
         let base_dir = test_dir("skip-existing-candidate");
 
         // 1. Create an existing recovery record with ID A
-        let existing_res = checkpoint_recovery_at(&state, &base_dir, "main", None, 100, "# Existing work")
-            .expect("create existing record");
-        let CheckpointRecoveryResult::Checkpointed { recovery_id: existing_id } = existing_res;
+        let existing_res =
+            checkpoint_recovery_at(&state, &base_dir, "main", None, 100, "# Existing work")
+                .expect("create existing record");
+        let CheckpointRecoveryResult::Checkpointed {
+            recovery_id: existing_id,
+        } = existing_res;
 
         // 2. Next checkpoint provides a generator that first yields existing_id, then fresh_id
         let fresh_id = Uuid::new_v4();
@@ -846,11 +866,17 @@ mod tests {
         )
         .expect("checkpoint with candidate collision must succeed by picking second id");
 
-        let CheckpointRecoveryResult::Checkpointed { recovery_id: chosen_id } = new_res;
-        assert_eq!(chosen_id, fresh_id, "must choose the fresh ID that didn't exist");
+        let CheckpointRecoveryResult::Checkpointed {
+            recovery_id: chosen_id,
+        } = new_res;
+        assert_eq!(
+            chosen_id, fresh_id,
+            "must choose the fresh ID that didn't exist"
+        );
 
         // 3. Existing record must NOT be overwritten
-        let existing_record = read_recovery_record_at(&base_dir, existing_id).expect("read existing record");
+        let existing_record =
+            read_recovery_record_at(&base_dir, existing_id).expect("read existing record");
         assert_eq!(existing_record.markdown, "# Existing work");
         assert_eq!(existing_record.edit_revision, 100);
 
@@ -927,7 +953,10 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().to_string())
             .filter(|name| name.contains(".alizarin-tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "no temp files should remain: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "no temp files should remain: {leftovers:?}"
+        );
         assert!(recovery_v1.join(format!("{recovery_id}.json")).exists());
     }
 
@@ -936,7 +965,8 @@ mod tests {
         let state = Arc::new(setup_state_with_window("main"));
         let base_dir = Arc::new(test_dir("concurrent-same-id"));
 
-        let initial = checkpoint_recovery_at(&state, &base_dir, "main", None, 0, "initial").unwrap();
+        let initial =
+            checkpoint_recovery_at(&state, &base_dir, "main", None, 0, "initial").unwrap();
         let CheckpointRecoveryResult::Checkpointed { recovery_id } = initial;
 
         let threads = 8;
@@ -999,7 +1029,10 @@ mod tests {
         let res = checkpoint_recovery_at(&state, &base_dir, "main", None, 1, "doc").unwrap();
         let CheckpointRecoveryResult::Checkpointed { recovery_id } = res;
 
-        let record_path = base_dir.join("recovery").join("v1").join(format!("{recovery_id}.json"));
+        let record_path = base_dir
+            .join("recovery")
+            .join("v1")
+            .join(format!("{recovery_id}.json"));
         assert!(record_path.exists());
 
         // First clear removes file
@@ -1029,7 +1062,9 @@ mod tests {
             exists: true,
             size: Some(36),
             modified: Some(std::time::SystemTime::now()),
-            raw_fingerprint: Some(DiskSnapshot::raw_fingerprint(b"# Important user work\nDo not delete")),
+            raw_fingerprint: Some(DiskSnapshot::raw_fingerprint(
+                b"# Important user work\nDo not delete",
+            )),
         };
 
         {
@@ -1053,7 +1088,10 @@ mod tests {
 
         // Source file must be completely untouched
         assert!(source_file.exists());
-        assert_eq!(fs::read_to_string(&source_file).unwrap(), "# Important user work\nDo not delete");
+        assert_eq!(
+            fs::read_to_string(&source_file).unwrap(),
+            "# Important user work\nDo not delete"
+        );
     }
 
     #[test]
@@ -1069,7 +1107,10 @@ mod tests {
 
         let err = read_recovery_record_at(&base_dir, malformed_id).expect_err("must fail");
         assert!(matches!(err, RecoveryError::ReadFailed { .. }));
-        assert!(malformed_path.exists(), "malformed record file must not be deleted");
+        assert!(
+            malformed_path.exists(),
+            "malformed record file must not be deleted"
+        );
 
         // 2. Version mismatch
         let mismatch_id = Uuid::new_v4();
@@ -1088,7 +1129,10 @@ mod tests {
 
         let err2 = read_recovery_record_at(&base_dir, mismatch_id).expect_err("must fail");
         assert!(matches!(err2, RecoveryError::ReadFailed { .. }));
-        assert!(mismatch_path.exists(), "version mismatch record file must not be deleted");
+        assert!(
+            mismatch_path.exists(),
+            "version mismatch record file must not be deleted"
+        );
     }
 
     #[test]
@@ -1113,9 +1157,13 @@ mod tests {
         );
         fs::write(&file_path, &mismatch_json).unwrap();
 
-        let err = read_recovery_record_at(&base_dir, file_id).expect_err("must fail on identity mismatch");
+        let err = read_recovery_record_at(&base_dir, file_id)
+            .expect_err("must fail on identity mismatch");
         assert!(matches!(err, RecoveryError::ReadFailed { .. }));
-        assert!(file_path.exists(), "identity mismatched file must not be deleted");
+        assert!(
+            file_path.exists(),
+            "identity mismatched file must not be deleted"
+        );
         assert_eq!(fs::read_to_string(&file_path).unwrap(), mismatch_json);
     }
 
@@ -1128,12 +1176,18 @@ mod tests {
         let err = checkpoint_recovery_at(&state, &base_dir, "ghost-window", None, 1, "test")
             .expect_err("unregistered caller must fail");
         assert!(matches!(err, RecoveryError::RecoveryError { .. }));
-        assert!(!recovery_dir.exists(), "no recovery directory should be created");
+        assert!(
+            !recovery_dir.exists(),
+            "no recovery directory should be created"
+        );
 
         let clear_err = clear_recovery_at(&state, &base_dir, "ghost-window", Uuid::new_v4())
             .expect_err("unregistered caller must fail");
         assert!(matches!(clear_err, RecoveryError::RecoveryError { .. }));
-        assert!(!recovery_dir.exists(), "no recovery directory should be created");
+        assert!(
+            !recovery_dir.exists(),
+            "no recovery directory should be created"
+        );
     }
 
     #[test]
@@ -1166,7 +1220,10 @@ mod tests {
         let candidates = list_recovery_candidates_at(&state, &base_dir, "main")
             .expect("list candidates succeeds");
         assert!(candidates.is_empty(), "candidates must be empty");
-        assert!(!recovery_v1.exists(), "directory must not be created by list");
+        assert!(
+            !recovery_v1.exists(),
+            "directory must not be created by list"
+        );
     }
 
     #[test]
@@ -1211,8 +1268,8 @@ mod tests {
             .expect("second checkpoint");
         let CheckpointRecoveryResult::Checkpointed { recovery_id: id2 } = res2;
 
-        let candidates = list_recovery_candidates_at(&state, &base_dir, "main")
-            .expect("list candidates");
+        let candidates =
+            list_recovery_candidates_at(&state, &base_dir, "main").expect("list candidates");
         assert_eq!(candidates.len(), 2);
 
         // id2 was created later, so it must be first
@@ -1235,7 +1292,9 @@ mod tests {
         // 1. Valid record
         let res1 = checkpoint_recovery_at(&state, &base_dir, "main", None, 1, "# Valid")
             .expect("checkpoint");
-        let CheckpointRecoveryResult::Checkpointed { recovery_id: valid_id } = res1;
+        let CheckpointRecoveryResult::Checkpointed {
+            recovery_id: valid_id,
+        } = res1;
 
         let recovery_v1 = base_dir.join("recovery").join("v1");
 
@@ -1248,20 +1307,33 @@ mod tests {
         let non_uuid_path = recovery_v1.join("random_file.json");
         fs::write(&non_uuid_path, "not a uuid").unwrap();
 
-        let candidates = list_recovery_candidates_at(&state, &base_dir, "main")
-            .expect("list candidates");
+        let candidates =
+            list_recovery_candidates_at(&state, &base_dir, "main").expect("list candidates");
 
-        assert_eq!(candidates.len(), 2, "must find valid and corrupt uuid records, ignoring non-uuid");
-        let valid_cand = candidates.iter().find(|c| c.recovery_id == valid_id).unwrap();
+        assert_eq!(
+            candidates.len(),
+            2,
+            "must find valid and corrupt uuid records, ignoring non-uuid"
+        );
+        let valid_cand = candidates
+            .iter()
+            .find(|c| c.recovery_id == valid_id)
+            .unwrap();
         assert_eq!(valid_cand.status, RecoveryCandidateStatus::Ready);
         assert_eq!(valid_cand.display_name, "Untitled");
 
-        let corrupt_cand = candidates.iter().find(|c| c.recovery_id == corrupt_id).unwrap();
+        let corrupt_cand = candidates
+            .iter()
+            .find(|c| c.recovery_id == corrupt_id)
+            .unwrap();
         assert_eq!(corrupt_cand.status, RecoveryCandidateStatus::Unreadable);
         assert_eq!(corrupt_cand.display_name, "Untitled");
 
         // Verify files still exist on disk
-        assert!(corrupt_path.exists(), "corrupt record file must not be deleted by list");
+        assert!(
+            corrupt_path.exists(),
+            "corrupt record file must not be deleted by list"
+        );
         assert!(recovery_v1.join(format!("{valid_id}.json")).exists());
     }
 
@@ -1294,8 +1366,15 @@ mod tests {
             .unwrap();
         }
 
-        let res = checkpoint_recovery_at(&state, &base_dir, "main", None, 77, "# Recovered Text\nLine 2")
-            .expect("checkpoint");
+        let res = checkpoint_recovery_at(
+            &state,
+            &base_dir,
+            "main",
+            None,
+            77,
+            "# Recovered Text\nLine 2",
+        )
+        .expect("checkpoint");
         let CheckpointRecoveryResult::Checkpointed { recovery_id } = res;
 
         let read_result = read_recovery_at(&state, &base_dir, "main", recovery_id)
@@ -1323,7 +1402,8 @@ mod tests {
         assert!(bad_path.exists(), "bad file must not be deleted");
 
         let missing_id = Uuid::new_v4();
-        let err2 = read_recovery_at(&state, &base_dir, "main", missing_id).expect_err("missing id must fail");
+        let err2 = read_recovery_at(&state, &base_dir, "main", missing_id)
+            .expect_err("missing id must fail");
         assert!(matches!(err2, RecoveryError::ReadFailed { .. }));
     }
 
@@ -1332,12 +1412,12 @@ mod tests {
         let state = AppState::new(); // unregistered
         let base_dir = test_dir("unregistered-caller-list");
 
-        let err_list = list_recovery_candidates_at(&state, &base_dir, "ghost")
-            .expect_err("must fail");
+        let err_list =
+            list_recovery_candidates_at(&state, &base_dir, "ghost").expect_err("must fail");
         assert!(matches!(err_list, RecoveryError::RecoveryError { .. }));
 
-        let err_read = read_recovery_at(&state, &base_dir, "ghost", Uuid::new_v4())
-            .expect_err("must fail");
+        let err_read =
+            read_recovery_at(&state, &base_dir, "ghost", Uuid::new_v4()).expect_err("must fail");
         assert!(matches!(err_read, RecoveryError::RecoveryError { .. }));
     }
 
@@ -1352,7 +1432,9 @@ mod tests {
         // 1. Regular valid record
         let valid_res = checkpoint_recovery_at(&state, &base_dir, "main", None, 1, "# Valid")
             .expect("checkpoint");
-        let CheckpointRecoveryResult::Checkpointed { recovery_id: valid_id } = valid_res;
+        let CheckpointRecoveryResult::Checkpointed {
+            recovery_id: valid_id,
+        } = valid_res;
 
         // 2. Symlink to a valid json file with a UUID name
         let symlink_id = Uuid::new_v4();
@@ -1366,11 +1448,10 @@ mod tests {
         let subdir_path = recovery_v1.join(format!("{subdir_id}.json"));
         fs::create_dir(&subdir_path).unwrap();
 
-        let candidates = list_recovery_candidates_at(&state, &base_dir, "main")
-            .expect("list candidates");
+        let candidates =
+            list_recovery_candidates_at(&state, &base_dir, "main").expect("list candidates");
 
         assert_eq!(candidates.len(), 1, "must skip symlinks and subdirectories");
         assert_eq!(candidates[0].recovery_id, valid_id);
     }
 }
-

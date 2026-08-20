@@ -111,7 +111,10 @@ fn read_markdown_exposes_logical_text_and_raw_bytes_with_envelope() {
     assert!(read.envelope.bom);
     assert_eq!(read.envelope.line_ending, LineEnding::Crlf);
     assert!(!read.envelope.final_newline);
-    assert!(!read.markdown.starts_with('\u{FEFF}'), "logical text strips BOM");
+    assert!(
+        !read.markdown.starts_with('\u{FEFF}'),
+        "logical text strips BOM"
+    );
     assert!(
         !read.markdown.contains('\r'),
         "logical text normalizes CRLF to LF"
@@ -169,7 +172,10 @@ fn envelope_restores_editor_canonical_output() {
     assert!(!editor_canonical.starts_with('\u{FEFF}'));
 
     let re_encoded = e.encode(&editor_canonical);
-    assert_eq!(re_encoded, raw, "envelope must restore BOM + CRLF + no final newline");
+    assert_eq!(
+        re_encoded, raw,
+        "envelope must restore BOM + CRLF + no final newline"
+    );
 }
 
 /// final_newline=false is authoritative: the save never writes a trailing
@@ -189,7 +195,11 @@ fn absent_final_newline_is_authoritative() {
 fn mixed_line_endings_normalize_to_detected_policy() {
     let mixed = b"a\r\nb\nc\r\n";
     let e = TextEnvelope::detect(mixed);
-    assert_eq!(e.line_ending, LineEnding::Crlf, "any CRLF pair selects CRLF");
+    assert_eq!(
+        e.line_ending,
+        LineEnding::Crlf,
+        "any CRLF pair selects CRLF"
+    );
     assert!(e.final_newline);
     let decoded = e.decode(mixed).expect("decode");
     assert_eq!(&*decoded, "a\nb\nc\n");

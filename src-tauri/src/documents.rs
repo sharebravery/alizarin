@@ -289,6 +289,55 @@ impl Documents {
 
         Ok(())
     }
+
+    /// Validates a `Routed` open op and rebinds its epoch to the caller window's current live epoch.
+    ///
+    /// This prevents legitimate Global Opens from becoming stale when earlier renderer-queued
+    /// identity work (e.g. New / Save As / Folder Open) completed on the destination window
+    /// before the routed open reached the head of the destination's identity queue.
+    pub fn validate_and_rebind_routed_op(
+        &mut self,
+        op_id: Uuid,
+        caller: &WindowLabel,
+    ) -> Result<(), DocumentsError> {
+        if !self.windows.contains_key(caller) {
+            return Err(DocumentsError::WindowNotFound {
+                window: caller.clone(),
+            });
+        }
+
+        let Some(op) = self.pending_ops.get_mut(&op_id) else {
+            return Err(DocumentsError::PendingOpNotFound { id: op_id });
+        };
+
+        if &op.window != caller {
+            return Err(DocumentsError::PendingOpCallerMismatch {
+                id: op_id,
+                caller: caller.clone(),
+                window: op.window.clone(),
+            });
+        }
+
+        if op.kind != DocumentOpKind::Open {
+            return Err(DocumentsError::PendingOpKindMismatch {
+                id: op_id,
+                expected: DocumentOpKind::Open,
+                actual: op.kind,
+            });
+        }
+
+        if op.phase != DocumentOpPhase::Routed {
+            return Err(DocumentsError::PendingOpPhaseMismatch {
+                id: op_id,
+                expected: DocumentOpPhase::Routed,
+                actual: op.phase,
+            });
+        }
+
+        let window = self.windows.get(caller).expect("window exists");
+        op.epoch = window.epoch;
+        Ok(())
+    }
 }
 
 impl Default for Documents {
@@ -378,6 +427,7 @@ pub enum DocumentOpKind {
 /// no second reservation/candidate/token registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentOpPhase {
+    Routed,
     Reserved,
     Prepared,
     Written,
@@ -421,7 +471,11 @@ pub enum DocumentsError {
         window: WindowLabel,
     },
     /// The window's epoch no longer matches the op's captured epoch.
-    PendingOpEpochMismatch { id: Uuid, expected: u64, actual: u64 },
+    PendingOpEpochMismatch {
+        id: Uuid,
+        expected: u64,
+        actual: u64,
+    },
     /// The op has a different kind than the step expects.
     PendingOpKindMismatch {
         id: Uuid,
@@ -562,7 +616,15 @@ mod tests {
         docs.attach_session(&w1, s2).expect("w1 moves to b.md");
         assert_eq!(docs.owner_of(&a), None, "old ownership must be released");
         assert_eq!(docs.owner_of(&b), Some(&w1));
-        assert_eq!(docs.window(&w1).unwrap().active.as_ref().unwrap().canonical_path, b);
+        assert_eq!(
+            docs.window(&w1)
+                .unwrap()
+                .active
+                .as_ref()
+                .unwrap()
+                .canonical_path,
+            b
+        );
 
         // Detach releases ownership but keeps the window registered.
         let detached = docs.detach_session(&w1).expect("detach");
@@ -572,7 +634,8 @@ mod tests {
         assert_eq!(docs.window(&w1).unwrap().active, None);
 
         // After release, the second window may claim the path.
-        docs.attach_session(&w2, session(&b)).expect("w2 claims b.md");
+        docs.attach_session(&w2, session(&b))
+            .expect("w2 claims b.md");
         assert_eq!(docs.owner_of(&b), Some(&w2));
     }
 
@@ -584,8 +647,22 @@ mod tests {
         let op_a_id = Uuid::new_v4();
         let op_b_id = Uuid::new_v4();
 
-        let op_a = op(op_a_id, &w1, 0, &a, DocumentOpKind::Open, DocumentOpPhase::Reserved);
-        let op_b = op(op_b_id, &w2, 0, &b, DocumentOpKind::SaveAs, DocumentOpPhase::Reserved);
+        let op_a = op(
+            op_a_id,
+            &w1,
+            0,
+            &a,
+            DocumentOpKind::Open,
+            DocumentOpPhase::Reserved,
+        );
+        let op_b = op(
+            op_b_id,
+            &w2,
+            0,
+            &b,
+            DocumentOpKind::SaveAs,
+            DocumentOpPhase::Reserved,
+        );
 
         docs.insert_pending_op(op_a.clone()).expect("insert w1 op");
         docs.insert_pending_op(op_b.clone()).expect("insert w2 op");
@@ -611,14 +688,29 @@ mod tests {
         );
 
         // Each window validates its own op at its own phase.
-        docs.validate_op_advance(op_a_id, &w1, DocumentOpKind::Open, DocumentOpPhase::Reserved)
-            .expect("w1 advances its own Open");
-        docs.validate_op_advance(op_b_id, &w2, DocumentOpKind::SaveAs, DocumentOpPhase::Reserved)
-            .expect("w2 advances its own SaveAs");
+        docs.validate_op_advance(
+            op_a_id,
+            &w1,
+            DocumentOpKind::Open,
+            DocumentOpPhase::Reserved,
+        )
+        .expect("w1 advances its own Open");
+        docs.validate_op_advance(
+            op_b_id,
+            &w2,
+            DocumentOpKind::SaveAs,
+            DocumentOpPhase::Reserved,
+        )
+        .expect("w2 advances its own SaveAs");
 
         // A foreign caller can never advance another window's op.
         assert_eq!(
-            docs.validate_op_advance(op_a_id, &w2, DocumentOpKind::Open, DocumentOpPhase::Reserved),
+            docs.validate_op_advance(
+                op_a_id,
+                &w2,
+                DocumentOpKind::Open,
+                DocumentOpPhase::Reserved
+            ),
             Err(DocumentsError::PendingOpCallerMismatch {
                 id: op_a_id,
                 caller: w2.clone(),
@@ -626,7 +718,12 @@ mod tests {
             })
         );
         assert_eq!(
-            docs.validate_op_advance(op_b_id, &w1, DocumentOpKind::SaveAs, DocumentOpPhase::Reserved),
+            docs.validate_op_advance(
+                op_b_id,
+                &w1,
+                DocumentOpKind::SaveAs,
+                DocumentOpPhase::Reserved
+            ),
             Err(DocumentsError::PendingOpCallerMismatch {
                 id: op_b_id,
                 caller: w1.clone(),
@@ -637,7 +734,12 @@ mod tests {
         // Unknown op id is rejected.
         let unknown_id = Uuid::new_v4();
         assert_eq!(
-            docs.validate_op_advance(unknown_id, &w1, DocumentOpKind::Open, DocumentOpPhase::Reserved),
+            docs.validate_op_advance(
+                unknown_id,
+                &w1,
+                DocumentOpKind::Open,
+                DocumentOpPhase::Reserved
+            ),
             Err(DocumentsError::PendingOpNotFound { id: unknown_id })
         );
 
@@ -654,8 +756,13 @@ mod tests {
         assert_eq!(removed.id, op_a_id);
         assert_eq!(docs.pending_op(&op_a_id), None);
         assert!(docs.pending_ops_for_window(&w1).next().is_none());
-        docs.validate_op_advance(op_b_id, &w2, DocumentOpKind::SaveAs, DocumentOpPhase::Reserved)
-            .expect("op B unaffected by removing op A");
+        docs.validate_op_advance(
+            op_b_id,
+            &w2,
+            DocumentOpKind::SaveAs,
+            DocumentOpPhase::Reserved,
+        )
+        .expect("op B unaffected by removing op A");
     }
 
     #[test]
@@ -663,8 +770,15 @@ mod tests {
         let (mut docs, w1, _) = two_windows();
         let a = path("a.md");
         let op_id = Uuid::new_v4();
-        docs.insert_pending_op(op(op_id, &w1, 0, &a, DocumentOpKind::Open, DocumentOpPhase::Reserved))
-            .expect("insert op");
+        docs.insert_pending_op(op(
+            op_id,
+            &w1,
+            0,
+            &a,
+            DocumentOpKind::Open,
+            DocumentOpPhase::Reserved,
+        ))
+        .expect("insert op");
 
         // A stale epoch supersedes the op.
         docs.window_mut(&w1).unwrap().epoch = 1;
@@ -680,7 +794,12 @@ mod tests {
         // Restore the epoch; wrong kind/phase are then rejected.
         docs.window_mut(&w1).unwrap().epoch = 0;
         assert_eq!(
-            docs.validate_op_advance(op_id, &w1, DocumentOpKind::SaveAs, DocumentOpPhase::Reserved),
+            docs.validate_op_advance(
+                op_id,
+                &w1,
+                DocumentOpKind::SaveAs,
+                DocumentOpPhase::Reserved
+            ),
             Err(DocumentsError::PendingOpKindMismatch {
                 id: op_id,
                 expected: DocumentOpKind::SaveAs,
@@ -699,7 +818,12 @@ mod tests {
         // A caller that is not a registered window is rejected up front.
         let ghost = window("editor-99");
         assert_eq!(
-            docs.validate_op_advance(op_id, &ghost, DocumentOpKind::Open, DocumentOpPhase::Reserved),
+            docs.validate_op_advance(
+                op_id,
+                &ghost,
+                DocumentOpKind::Open,
+                DocumentOpPhase::Reserved
+            ),
             Err(DocumentsError::WindowNotFound { window: ghost })
         );
     }
@@ -756,10 +880,24 @@ mod tests {
 
         let w1_op_id = Uuid::new_v4();
         let w2_op_id = Uuid::new_v4();
-        docs.insert_pending_op(op(w1_op_id, &w1, 0, &a, DocumentOpKind::Open, DocumentOpPhase::Prepared))
-            .expect("w1 op");
-        docs.insert_pending_op(op(w2_op_id, &w2, 0, &b, DocumentOpKind::SaveAs, DocumentOpPhase::Reserved))
-            .expect("w2 op");
+        docs.insert_pending_op(op(
+            w1_op_id,
+            &w1,
+            0,
+            &a,
+            DocumentOpKind::Open,
+            DocumentOpPhase::Prepared,
+        ))
+        .expect("w1 op");
+        docs.insert_pending_op(op(
+            w2_op_id,
+            &w2,
+            0,
+            &b,
+            DocumentOpKind::SaveAs,
+            DocumentOpPhase::Reserved,
+        ))
+        .expect("w2 op");
 
         // Authoritative Destroyed cleanup for w1 only.
         docs.remove_window(&w1).expect("w1 removed");
@@ -778,8 +916,13 @@ mod tests {
         );
         assert_eq!(docs.owner_of(&b), Some(&w2));
         assert_eq!(docs.pending_op(&w2_op_id).unwrap().window, w2);
-        docs.validate_op_advance(w2_op_id, &w2, DocumentOpKind::SaveAs, DocumentOpPhase::Reserved)
-            .expect("w2 op still valid after w1 destruction");
+        docs.validate_op_advance(
+            w2_op_id,
+            &w2,
+            DocumentOpKind::SaveAs,
+            DocumentOpPhase::Reserved,
+        )
+        .expect("w2 op still valid after w1 destruction");
     }
 
     #[test]
@@ -797,7 +940,11 @@ mod tests {
         assert!(path_owners.is_empty());
         assert!(pending_ops.is_empty());
 
-        let WindowState { epoch, active, folder } = WindowState::new();
+        let WindowState {
+            epoch,
+            active,
+            folder,
+        } = WindowState::new();
         assert_eq!(epoch, 0);
         assert!(active.is_none());
         assert!(folder.is_none());
@@ -854,7 +1001,14 @@ mod tests {
             kind,
             phase,
             candidate,
-        } = op(op_id, &w1, 0, &a, DocumentOpKind::Open, DocumentOpPhase::Reserved);
+        } = op(
+            op_id,
+            &w1,
+            0,
+            &a,
+            DocumentOpKind::Open,
+            DocumentOpPhase::Reserved,
+        );
         assert_eq!(op_uuid, op_id);
         assert_eq!(op_window, w1);
         assert_eq!(op_epoch, 0);

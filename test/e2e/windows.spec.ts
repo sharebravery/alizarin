@@ -46,13 +46,10 @@ describe('Alizarin R1 multi-window boundary', () => {
     assert.equal(await invokeIdentity('main'), 'main')
   })
 
-  it('creates a second editor window from the New Window entry', async () => {
-    const menuButton = await $('[data-testid="document-menu-button"]')
-    assert.ok(await menuButton.isExisting(), 'document menu must render')
-    await menuButton.click()
-    const newWindowItem = await $('[data-testid="document-menu-new-window"]')
-    assert.ok(await newWindowItem.isExisting(), 'New Window entry must render')
-    await newWindowItem.click()
+  it('creates a second editor window', async () => {
+    await browser.tauri.execute((tauri: { core: { invoke: (cmd: string) => Promise<unknown> } }) => {
+      return tauri.core.invoke('create_editor_window_for_e2e')
+    })
 
     await browser.waitUntil(
       async () => (await browser.tauri.listWindows()).includes('editor-1'),

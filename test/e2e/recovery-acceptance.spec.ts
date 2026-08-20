@@ -65,8 +65,9 @@ describe('Recovery-error real-app acceptance (runs last; poisons state)', () => 
     // 0) Create a surviving editor window BEFORE poisoning: window
     //    registration locks Documents, which will be poisoned below. It also
     //    keeps the WebDriver session alive after main is destroyed.
-    await $('[data-testid="document-menu-button"]').click()
-    await $('[data-testid="document-menu-new-window"]').click()
+    await browser.tauri.execute((tauri: { core: { invoke: (cmd: string) => Promise<unknown> } }) => {
+      return tauri.core.invoke('create_editor_window_for_e2e')
+    })
     await browser.waitUntil(
       async () => (await browser.tauri.listWindows()).some((w) => w !== 'main'),
       { timeout: 15000, timeoutMsg: 'editor window must appear' },

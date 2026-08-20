@@ -141,7 +141,7 @@ impl OpenDocumentError {
         }
     }
 
-    fn recovery_error(message: impl Into<String>) -> Self {
+    pub(crate) fn recovery_error(message: impl Into<String>) -> Self {
         OpenDocumentError::RecoveryError {
             message: message.into(),
         }
@@ -294,6 +294,43 @@ fn mark_open_prepared(
         &caller.to_owned(),
         DocumentOpKind::Open,
         DocumentOpPhase::Reserved,
+    ) {
+        Ok(()) => {}
+        Err(DocumentsError::PendingOpCallerMismatch { .. }) => {
+            return Err(OpenDocumentError::superseded(op_id));
+        }
+        Err(DocumentsError::WindowNotFound { .. }) => {
+            return Err(OpenDocumentError::recovery_error(
+                "caller window is not registered",
+            ));
+        }
+        Err(_stale) => {
+            // Missing op, stale epoch, wrong kind or wrong phase: this op can
+            // never become Prepared. Cleanup is limited to the caller's own op.
+            documents.remove_pending_op(op_id);
+            return Err(OpenDocumentError::superseded(op_id));
+        }
+    }
+
+    let op = documents
+        .pending_op_mut(&op_id)
+        .expect("validated op exists");
+    op.candidate = Some(candidate);
+    op.phase = DocumentOpPhase::Prepared;
+    Ok(())
+}
+
+fn mark_routed_prepared(
+    documents: &mut Documents,
+    caller: &str,
+    op_id: Uuid,
+    candidate: PendingFileCandidate,
+) -> Result<(), OpenDocumentError> {
+    match documents.validate_op_advance(
+        op_id,
+        &caller.to_owned(),
+        DocumentOpKind::Open,
+        DocumentOpPhase::Routed,
     ) {
         Ok(()) => {}
         Err(DocumentsError::PendingOpCallerMismatch { .. }) => {
@@ -483,10 +520,129 @@ fn cleanup_own_open_op(
 
 /// The renderer-facing display identity: the file name of the final
 /// canonical path. The full writable path is never exposed to the renderer.
-fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// Prepare a Routed Open identity transition.
+///
+/// Follows FILE_SAFETY.md §8: short initial Documents validation, releases
+/// Documents before acquiring target PathLane, short revalidation, releases
+/// Documents during the single read_markdown I/O, and short Documents revalidation
+/// when marking Prepared with the candidate.
+pub fn prepare_routed_open_core(
+    state: &AppState,
+    caller: &str,
+    op_id: Uuid,
+) -> Result<OpenDocumentResult, OpenDocumentError> {
+    let canonical_target = {
+        let mut documents = lock_documents(state)?;
+        match documents.validate_and_rebind_routed_op(op_id, &caller.to_owned()) {
+            Ok(()) => {}
+            Err(DocumentsError::PendingOpCallerMismatch { .. }) => {
+                return Err(OpenDocumentError::superseded(op_id));
+            }
+            Err(DocumentsError::WindowNotFound { .. }) => {
+                return Err(OpenDocumentError::recovery_error(
+                    "caller window is not registered",
+                ));
+            }
+            Err(_stale) => {
+                documents.remove_pending_op(op_id);
+                return Err(OpenDocumentError::superseded(op_id));
+            }
+        }
+
+        let op = documents
+            .pending_op(&op_id)
+            .expect("validated op exists");
+        let canonical_target = op.target_path.clone();
+
+        let is_owned_by_other = documents
+            .owner_of(&canonical_target)
+            .filter(|o| o != &caller)
+            .cloned();
+        if let Some(owner) = is_owned_by_other {
+            documents.remove_pending_op(op_id);
+            return Ok(OpenDocumentResult::AlreadyOpen {
+                window: owner,
+                display_path: display_path(&canonical_target),
+            });
+        }
+
+        let is_busy = documents
+            .pending_ops
+            .values()
+            .any(|o| o.target_path == canonical_target && o.id != op_id);
+        if is_busy {
+            documents.remove_pending_op(op_id);
+            return Ok(OpenDocumentResult::Busy {
+                display_path: display_path(&canonical_target),
+            });
+        }
+
+        canonical_target
+    };
+
+    let lane_guard = state.path_lanes().acquire(&canonical_target);
+    let _lane = lane_guard.lock();
+
+    {
+        let mut documents = lock_documents(state)?;
+        let is_owned_by_other = documents
+            .owner_of(&canonical_target)
+            .filter(|o| o != &caller)
+            .cloned();
+        if let Some(owner) = is_owned_by_other {
+            documents.remove_pending_op(op_id);
+            return Ok(OpenDocumentResult::AlreadyOpen {
+                window: owner,
+                display_path: display_path(&canonical_target),
+            });
+        }
+
+        let is_busy = documents
+            .pending_ops
+            .values()
+            .any(|o| o.target_path == canonical_target && o.id != op_id);
+        if is_busy {
+            documents.remove_pending_op(op_id);
+            return Ok(OpenDocumentResult::Busy {
+                display_path: display_path(&canonical_target),
+            });
+        }
+    }
+
+    let read = match read_markdown(&canonical_target) {
+        Ok(read) => read,
+        Err(err) => {
+            cleanup_own_open_op(state, caller, op_id)?;
+            return Err(OpenDocumentError::read_failed(err));
+        }
+    };
+
+    {
+        let mut documents = lock_documents(state)?;
+        mark_routed_prepared(
+            &mut documents,
+            caller,
+            op_id,
+            PendingFileCandidate {
+                baseline: read.snapshot,
+                envelope: read.envelope,
+            },
+        )?;
+    }
+
+    let display_path = display_path(&canonical_target);
+
+    Ok(OpenDocumentResult::Prepared {
+        op_id,
+        markdown: read.markdown,
+        display_path,
+    })
 }
 
 #[cfg(test)]
@@ -756,8 +912,9 @@ mod tests {
         let new_file = fixture(&dir, "new.md", b"# prepared content\n");
         attach(&state, "editor-1", &old_file);
 
-        let OpenDocumentResult::Prepared { op_id, markdown, .. } =
-            open_prepare_core(&state, "editor-1", &new_file).expect("prepare")
+        let OpenDocumentResult::Prepared {
+            op_id, markdown, ..
+        } = open_prepare_core(&state, "editor-1", &new_file).expect("prepare")
         else {
             panic!("expected Prepared")
         };
@@ -791,7 +948,10 @@ mod tests {
         );
         assert_eq!(fs::read(&new_file).unwrap(), b"# external replacement\n");
         assert_eq!(
-            active(&state, "editor-1").expect("session").baseline.raw_fingerprint,
+            active(&state, "editor-1")
+                .expect("session")
+                .baseline
+                .raw_fingerprint,
             Some(DiskSnapshot::raw_fingerprint(b"# prepared content\n")),
             "the conflict must leave the committed baseline untouched"
         );
@@ -1509,5 +1669,226 @@ mod tests {
             .expect("serialize"),
             r#"{"kind":"recovery-error","message":"recovery boom"}"#
         );
+    }
+
+    #[test]
+    fn prepare_routed_open_core_advances_to_prepared() {
+        let state = AppState::new();
+        register(&state, "main");
+        let dir = test_dir("routed-ok");
+        let target = fixture(&dir, "note.md", b"# Hello Routed\n");
+
+        let op_id = Uuid::new_v4();
+        {
+            let mut docs = state.lock_documents().unwrap();
+            docs.insert_pending_op(PendingDocumentOp {
+                id: op_id,
+                window: "main".to_owned(),
+                epoch: 0,
+                target_path: target.clone(),
+                kind: DocumentOpKind::Open,
+                phase: DocumentOpPhase::Routed,
+                candidate: None,
+            })
+            .unwrap();
+        }
+
+        let res = prepare_routed_open_core(&state, "main", op_id).unwrap();
+        match res {
+            OpenDocumentResult::Prepared {
+                op_id: res_op_id,
+                markdown,
+                display_path,
+            } => {
+                assert_eq!(res_op_id, op_id);
+                assert_eq!(markdown, "# Hello Routed\n");
+                assert_eq!(display_path, "note.md");
+            }
+            other => panic!("expected Prepared, got {other:?}"),
+        }
+
+        let docs = state.lock_documents().unwrap();
+        let op = docs.pending_op(&op_id).unwrap();
+        assert_eq!(op.phase, DocumentOpPhase::Prepared);
+        assert!(op.candidate.is_some());
+    }
+
+    #[test]
+    fn test_routed_open_survives_prior_destination_epoch_advance() {
+        let state = AppState::new();
+        register(&state, "main");
+        let dir = test_dir("routed-rebind");
+        let target = fixture(&dir, "note.md", b"# Hello\n");
+
+        let op_id = Uuid::new_v4();
+        {
+            let mut docs = state.lock_documents().unwrap();
+            // Router reserves Routed op at epoch 0
+            docs.insert_pending_op(PendingDocumentOp {
+                id: op_id,
+                window: "main".to_owned(),
+                epoch: 0,
+                target_path: target.clone(),
+                kind: DocumentOpKind::Open,
+                phase: DocumentOpPhase::Routed,
+                candidate: None,
+            })
+            .unwrap();
+
+            // Simulate an earlier in-flight identity operation on main (e.g. New document commit / clear_active)
+            // advancing main's epoch to 1 before Routed op reaches prepare.
+            docs.window_mut(&"main".to_owned()).unwrap().epoch = 1;
+        }
+
+        // Routed prepare rebinds the op to the live epoch (1) instead of dropping it as superseded
+        let res = prepare_routed_open_core(&state, "main", op_id)
+            .expect("routed open must survive prior epoch advance");
+        match res {
+            OpenDocumentResult::Prepared {
+                op_id: res_op_id,
+                markdown,
+                display_path,
+            } => {
+                assert_eq!(res_op_id, op_id);
+                assert_eq!(markdown, "# Hello\n");
+                assert_eq!(display_path, "note.md");
+            }
+            other => panic!("expected Prepared, got {other:?}"),
+        }
+
+        // Verify op is now in Prepared phase and bound to epoch 1
+        {
+            let docs = state.lock_documents().unwrap();
+            let op = docs.pending_op(&op_id).unwrap();
+            assert_eq!(op.phase, DocumentOpPhase::Prepared);
+            assert_eq!(op.epoch, 1);
+            assert!(op.candidate.is_some());
+        }
+
+        // Verify commit open proceeds and increments epoch to 2
+        let commit_res =
+            commit_open_core(&state, "main", op_id).expect("commit open must succeed");
+        match commit_res {
+            OpenCommitResult::Committed { .. } => {}
+            other => panic!("expected Committed, got {other:?}"),
+        }
+        let docs = state.lock_documents().unwrap();
+        assert_eq!(docs.window(&"main".to_string()).unwrap().epoch, 2);
+    }
+
+    #[test]
+    fn prepare_routed_open_core_caller_mismatch_preserves_foreign_op() {
+        let state = AppState::new();
+        register(&state, "main");
+        register(&state, "editor-1");
+        let dir = test_dir("routed-foreign");
+        let target = fixture(&dir, "note.md", b"# Foreign\n");
+
+        let op_id = Uuid::new_v4();
+        {
+            let mut docs = state.lock_documents().unwrap();
+            docs.insert_pending_op(PendingDocumentOp {
+                id: op_id,
+                window: "main".to_owned(),
+                epoch: 0,
+                target_path: target.clone(),
+                kind: DocumentOpKind::Open,
+                phase: DocumentOpPhase::Routed,
+                candidate: None,
+            })
+            .unwrap();
+        }
+
+        // editor-1 tries to prepare main's op
+        let err = prepare_routed_open_core(&state, "editor-1", op_id).unwrap_err();
+        assert_eq!(err, OpenDocumentError::superseded(op_id));
+
+        // Foreign op is NOT removed
+        let docs = state.lock_documents().unwrap();
+        assert!(docs.pending_op(&op_id).is_some());
+    }
+
+    #[test]
+    fn prepare_routed_open_core_already_open_cleans_own_op() {
+        let state = AppState::new();
+        register(&state, "main");
+        register(&state, "editor-1");
+        let dir = test_dir("routed-already-open");
+        let target = fixture(&dir, "note.md", b"# Note\n");
+        attach(&state, "editor-1", &target);
+
+        let op_id = Uuid::new_v4();
+        {
+            let mut docs = state.lock_documents().unwrap();
+            docs.insert_pending_op(PendingDocumentOp {
+                id: op_id,
+                window: "main".to_owned(),
+                epoch: 0,
+                target_path: target.clone(),
+                kind: DocumentOpKind::Open,
+                phase: DocumentOpPhase::Routed,
+                candidate: None,
+            })
+            .unwrap();
+        }
+
+        let res = prepare_routed_open_core(&state, "main", op_id).unwrap();
+        match res {
+            OpenDocumentResult::AlreadyOpen { window, display_path } => {
+                assert_eq!(window, "editor-1");
+                assert_eq!(display_path, "note.md");
+            }
+            other => panic!("expected AlreadyOpen, got {other:?}"),
+        }
+
+        let docs = state.lock_documents().unwrap();
+        assert!(docs.pending_op(&op_id).is_none());
+    }
+
+    #[test]
+    fn prepare_routed_open_core_busy_cleans_own_op() {
+        let state = AppState::new();
+        register(&state, "main");
+        register(&state, "editor-1");
+        let dir = test_dir("routed-busy");
+        let target = fixture(&dir, "note.md", b"# Note\n");
+
+        let conflicting_op = Uuid::new_v4();
+        let my_op = Uuid::new_v4();
+        {
+            let mut docs = state.lock_documents().unwrap();
+            docs.insert_pending_op(PendingDocumentOp {
+                id: conflicting_op,
+                window: "editor-1".to_owned(),
+                epoch: 0,
+                target_path: target.clone(),
+                kind: DocumentOpKind::Open,
+                phase: DocumentOpPhase::Reserved,
+                candidate: None,
+            })
+            .unwrap();
+            docs.insert_pending_op(PendingDocumentOp {
+                id: my_op,
+                window: "main".to_owned(),
+                epoch: 0,
+                target_path: target.clone(),
+                kind: DocumentOpKind::Open,
+                phase: DocumentOpPhase::Routed,
+                candidate: None,
+            })
+            .unwrap();
+        }
+
+        let res = prepare_routed_open_core(&state, "main", my_op).unwrap();
+        match res {
+            OpenDocumentResult::Busy { display_path } => {
+                assert_eq!(display_path, "note.md");
+            }
+            other => panic!("expected Busy, got {other:?}"),
+        }
+
+        let docs = state.lock_documents().unwrap();
+        assert!(docs.pending_op(&my_op).is_none());
+        assert!(docs.pending_op(&conflicting_op).is_some());
     }
 }
