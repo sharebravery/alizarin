@@ -22,6 +22,46 @@ export interface EnsureMainResult {
   recreated: boolean
 }
 
+/** Typed outcome of global file routing (R8_ARCHITECTURE.md §4). */
+export type GlobalOpenResult =
+  | {
+      kind: 'focused-owner'
+      window: string
+      displayPath: string
+    }
+  | {
+      kind: 'dispatched'
+      window: string
+      displayPath: string
+    }
+  | {
+      kind: 'canceled'
+    }
+
+export type GlobalOpenError =
+  | { kind: 'unavailable'; message: string }
+  | { kind: 'read-failed'; message: string }
+  | { kind: 'busy'; displayPath: string }
+  | { kind: 'window-create'; message: string }
+  | { kind: 'recovery-error'; message: string }
+
+export function isGlobalOpenError(error: unknown): error is GlobalOpenError {
+  if (typeof error !== 'object' || error === null || !('kind' in error)) return false
+  const kind = (error as { kind: unknown }).kind
+  return typeof kind === 'string' && ['unavailable', 'read-failed', 'busy', 'window-create', 'recovery-error'].includes(kind)
+}
+
+/** Payload for open-routed-requested events. */
+export interface RoutedOpenPayload {
+  kind: 'routed'
+  opId: string
+}
+
+export interface WorkspaceRevealPlan {
+  targetId: string
+  ancestorIds: string[]
+}
+
 /** Real label and optional bootstrap ticket of the WebviewWindow that invoked `identity`. */
 export interface WindowIdentity {
   label: string
@@ -54,6 +94,48 @@ export function goToWorkspace(): Promise<EnsureMainResult> {
  */
 export function routeNewDocument(): Promise<EnsureMainResult> {
   return invoke<EnsureMainResult>('route_new_document')
+}
+
+/**
+ * Open in New Window: creates an editor-* secondary window for the given relative entry ID.
+ */
+export function openInNewWindow(entryId: string): Promise<GlobalOpenResult> {
+  return invoke<GlobalOpenResult>('open_in_new_window', { entryId })
+}
+
+/**
+ * Subscribe to routed document open requests directed specifically to this window.
+ */
+export async function onOpenRoutedRequested(
+  handler: (payload: RoutedOpenPayload) => void,
+): Promise<WindowUnlisten> {
+  const window = getCurrentWindow()
+  const unlisten = await window.listen<RoutedOpenPayload>(
+    'open-routed-requested',
+    (event) => handler(event.payload),
+  )
+  return unlisten
+}
+
+/**
+ * Request Rust to reveal the active file in the main Files tree.
+ */
+export function showInWorkspace(): Promise<WorkspaceRevealPlan | null> {
+  return invoke<WorkspaceRevealPlan | null>('show_in_workspace')
+}
+
+/**
+ * Subscribe to workspace-reveal-requested events.
+ */
+export async function onWorkspaceRevealRequested(
+  handler: (payload: WorkspaceRevealPlan) => void,
+): Promise<WindowUnlisten> {
+  const window = getCurrentWindow()
+  const unlisten = await window.listen<WorkspaceRevealPlan>(
+    'workspace-reveal-requested',
+    (event) => handler(event.payload),
+  )
+  return unlisten
 }
 
 /**

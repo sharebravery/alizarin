@@ -361,10 +361,8 @@ fn validate_basename(basename: &str) -> Result<(), FilesMutationError> {
         ));
     }
     let mut components = relative.components();
-    let is_single_normal = matches!(
-        components.next(),
-        Some(std::path::Component::Normal(_))
-    ) && components.next().is_none();
+    let is_single_normal = matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none();
     if !is_single_normal {
         return Err(FilesMutationError::invalid_name(format!(
             "basename must be exactly one normal path component: {basename:?}"
@@ -391,9 +389,28 @@ fn validate_basename(basename: &str) -> Result<(), FilesMutationError> {
         let stem_upper = stem.to_ascii_uppercase();
         if matches!(
             stem_upper.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5"
-                | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4"
-                | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
         ) {
             return Err(FilesMutationError::invalid_name(format!(
                 "basename is a reserved Windows device name: {basename:?}"
@@ -432,12 +449,7 @@ fn same_canonical_identity(existing_dest: &Path, source_canonical: &Path) -> boo
 /// the one deterministic acquisition order.
 fn namespace_lane_set(source: &Path, source_is_dir: bool, dest_parent: &Path) -> Vec<PathBuf> {
     let mut lanes = BTreeSet::new();
-    lanes.insert(
-        source
-            .parent()
-            .unwrap_or(source)
-            .to_path_buf(),
-    );
+    lanes.insert(source.parent().unwrap_or(source).to_path_buf());
     lanes.insert(dest_parent.to_path_buf());
     if source_is_dir {
         lanes.insert(source.to_path_buf());
@@ -570,7 +582,9 @@ fn move_prevalidation(
                 .active
                 .as_ref()
                 .filter(|session| session.canonical_path == source_canonical)
-                .map(|session| MovePrevalidation::OwnedByCaller { session_id: session.id })
+                .map(|session| MovePrevalidation::OwnedByCaller {
+                    session_id: session.id,
+                })
                 .ok_or_else(|| {
                     FilesMutationError::recovery_error(
                         "owning window's active session does not match the source path",
@@ -604,8 +618,7 @@ pub fn rename_move_core(
 
     // Candidate re-resolution before any lane (§1.2 step 1).
     let (candidate_source, candidate_is_dir) = resolve_source(&root, source_entry_id)?;
-    let candidate_dest_parent =
-        resolve_destination_parent(&root, destination_parent_entry_id)?;
+    let candidate_dest_parent = resolve_destination_parent(&root, destination_parent_entry_id)?;
 
     // Acquire + lock the sorted unique namespace lane set before any file lane.
     let lanes = namespace_lane_set(&candidate_source, candidate_is_dir, &candidate_dest_parent);
@@ -772,7 +785,9 @@ pub(crate) fn post_move_revalidation_under_documents(
     let label = caller.to_owned();
 
     if !documents.contains_window(&label) {
-        return Err(FilesMutationError::recovery_error("caller window disappeared"));
+        return Err(FilesMutationError::recovery_error(
+            "caller window disappeared",
+        ));
     }
 
     match captured {
@@ -804,7 +819,9 @@ pub(crate) fn post_move_revalidation_under_documents(
             let session = window
                 .active
                 .as_mut()
-                .filter(|session| session.id == *session_id && session.canonical_path == source_canonical)
+                .filter(|session| {
+                    session.id == *session_id && session.canonical_path == source_canonical
+                })
                 .ok_or_else(|| {
                     FilesMutationError::recovery_error(
                         "active session identity changed after the filesystem move",
@@ -819,21 +836,18 @@ pub(crate) fn post_move_revalidation_under_documents(
         }
         MovePrevalidation::NotOwned => {
             if source_is_dir {
-                if let Some(path) = documents
-                    .path_owners
-                    .keys()
-                    .find(|path| path.starts_with(source_canonical) || path.starts_with(new_canonical))
-                {
+                if let Some(path) = documents.path_owners.keys().find(|path| {
+                    path.starts_with(source_canonical) || path.starts_with(new_canonical)
+                }) {
                     return Err(FilesMutationError::recovery_error(format!(
                         "folder subtree contains an active document after the move: {}",
                         path.display()
                     )));
                 }
-                if documents
-                    .pending_ops
-                    .values()
-                    .any(|op| op.target_path.starts_with(source_canonical) || op.target_path.starts_with(new_canonical))
-                {
+                if documents.pending_ops.values().any(|op| {
+                    op.target_path.starts_with(source_canonical)
+                        || op.target_path.starts_with(new_canonical)
+                }) {
                     return Err(FilesMutationError::recovery_error(
                         "folder subtree contains a pending reservation after the move",
                     ));
@@ -849,11 +863,9 @@ pub(crate) fn post_move_revalidation_under_documents(
                         "new canonical path is owned after the move: {owner}"
                     )));
                 }
-                if documents
-                    .pending_ops
-                    .values()
-                    .any(|op| op.target_path == *source_canonical || op.target_path == *new_canonical)
-                {
+                if documents.pending_ops.values().any(|op| {
+                    op.target_path == *source_canonical || op.target_path == *new_canonical
+                }) {
                     return Err(FilesMutationError::recovery_error(
                         "pending reservation appeared on moved path after filesystem move",
                     ));
@@ -884,7 +896,13 @@ pub fn rename_entry_core(
     new_basename: &str,
 ) -> Result<MutationOutcome, FilesMutationError> {
     let parent = parent_entry_id_of(source_entry_id);
-    rename_move_core(state, caller, source_entry_id, parent.as_deref(), Some(new_basename))
+    rename_move_core(
+        state,
+        caller,
+        source_entry_id,
+        parent.as_deref(),
+        Some(new_basename),
+    )
 }
 
 /// Drag-to-move: explicit destination parent/root, source basename kept.
@@ -894,7 +912,13 @@ pub fn move_entry_core(
     source_entry_id: &str,
     destination_parent_entry_id: Option<&str>,
 ) -> Result<MutationOutcome, FilesMutationError> {
-    rename_move_core(state, caller, source_entry_id, destination_parent_entry_id, None)
+    rename_move_core(
+        state,
+        caller,
+        source_entry_id,
+        destination_parent_entry_id,
+        None,
+    )
 }
 
 /// The relative parent entry id of a relative entry id
@@ -952,7 +976,11 @@ pub fn create_markdown_file_core(
     }
 
     let target = parent_canonical.join(file_name);
-    match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+    {
         Ok(file) => drop(file),
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             return Err(FilesMutationError::Exists {
@@ -1093,7 +1121,13 @@ pub fn trash_entry_core(
     entry_id: &str,
     expected_session_id: Option<Uuid>,
 ) -> Result<TrashOutcome, FilesMutationError> {
-    trash_entry_core_with(state, caller, entry_id, expected_session_id, delete_to_trash)
+    trash_entry_core_with(
+        state,
+        caller,
+        entry_id,
+        expected_session_id,
+        delete_to_trash,
+    )
 }
 
 /// The production system-Trash mutation: the Rust `trash` crate only (system
@@ -1228,7 +1262,9 @@ pub(crate) fn trash_cleanup_identity_under_documents(
     let active_matches = window
         .active
         .as_ref()
-        .map(|session| session.id == captured_session_id && session.canonical_path == trashed_canonical)
+        .map(|session| {
+            session.id == captured_session_id && session.canonical_path == trashed_canonical
+        })
         .unwrap_or(false);
     if !active_matches {
         return Err(FilesMutationError::recovery_error(
@@ -1382,7 +1418,10 @@ mod tests {
         let outcome =
             rename_move_core(&state, "main", "src/a.md", Some("dst"), None).expect("move file");
         assert_eq!(moved_entry_id(&outcome), "dst/a.md");
-        assert_eq!(fs::read_to_string(root.join("dst").join("a.md")).unwrap(), "# a\n");
+        assert_eq!(
+            fs::read_to_string(root.join("dst").join("a.md")).unwrap(),
+            "# a\n"
+        );
 
         // Folder -> root (None destination parent).
         let outcome =
@@ -1421,8 +1460,7 @@ mod tests {
 
         // The command-layer rename derives the destination parent from the
         // source entry id; the renderer never supplies it.
-        let outcome =
-            rename_entry_core(&state, "main", "sub/inner/a.md", "b.md").expect("rename");
+        let outcome = rename_entry_core(&state, "main", "sub/inner/a.md", "b.md").expect("rename");
         assert_eq!(
             outcome,
             MutationOutcome::Moved {
@@ -1436,7 +1474,10 @@ mod tests {
         // The pure parent projection: root-level entries have no parent.
         assert_eq!(parent_entry_id_of("a.md"), None);
         assert_eq!(parent_entry_id_of("sub/a.md").as_deref(), Some("sub"));
-        assert_eq!(parent_entry_id_of("sub/inner/a.md").as_deref(), Some("sub/inner"));
+        assert_eq!(
+            parent_entry_id_of("sub/inner/a.md").as_deref(),
+            Some("sub/inner")
+        );
     }
 
     #[test]
@@ -1481,7 +1522,10 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(found, vec!["notes.md".to_owned()]);
-        assert_eq!(fs::read_to_string(root.join("notes.md")).unwrap(), "# notes\n");
+        assert_eq!(
+            fs::read_to_string(root.join("notes.md")).unwrap(),
+            "# notes\n"
+        );
     }
 
     #[test]
@@ -1510,7 +1554,8 @@ mod tests {
         // the root.
         fs::create_dir(root.join("sub")).unwrap();
         fs::write(root.join("sub").join("a.md"), "# sub a\n").unwrap();
-        let err = rename_move_core(&state, "main", "a.md", Some("sub"), None).expect_err("collision");
+        let err =
+            rename_move_core(&state, "main", "a.md", Some("sub"), None).expect_err("collision");
         assert_eq!(
             err,
             FilesMutationError::Collision {
@@ -1856,7 +1901,11 @@ mod tests {
         fs::create_dir_all(root.join("sub").join("inner")).unwrap();
         fs::write(root.join("sub").join("inner").join("deep.md"), "# deep\n").unwrap();
         // The caller's OWN active document lives inside the folder.
-        attach_session(&state, "editor-1", &root.join("sub").join("inner").join("deep.md"));
+        attach_session(
+            &state,
+            "editor-1",
+            &root.join("sub").join("inner").join("deep.md"),
+        );
 
         let err = rename_move_core(&state, "editor-1", "sub", None, Some("renamed"))
             .expect_err("rename rejected");
@@ -2012,10 +2061,12 @@ mod tests {
         );
 
         // Success returns the Rust-issued relative entry id.
-        let outcome =
-            create_markdown_file_core(&state, "main", Some("sub"), "New.md");
+        let outcome = create_markdown_file_core(&state, "main", Some("sub"), "New.md");
         // sub does not exist yet: destination parent unavailable.
-        assert!(matches!(outcome, Err(FilesMutationError::EntryUnavailable { .. })));
+        assert!(matches!(
+            outcome,
+            Err(FilesMutationError::EntryUnavailable { .. })
+        ));
         fs::create_dir(root.join("sub")).unwrap();
         let outcome =
             create_markdown_file_core(&state, "main", Some("sub"), "New.md").expect("create");
@@ -2104,14 +2155,9 @@ mod tests {
                 "simulated system-trash failure",
             ))
         };
-        let err = trash_entry_core_with(
-            &state,
-            "editor-1",
-            "a.md",
-            Some(session_id),
-            failing_delete,
-        )
-        .expect_err("trash must fail");
+        let err =
+            trash_entry_core_with(&state, "editor-1", "a.md", Some(session_id), failing_delete)
+                .expect_err("trash must fail");
         assert!(matches!(err, FilesMutationError::MutationFailed { .. }));
 
         // Identity and editor state are unchanged.
@@ -2481,7 +2527,6 @@ mod tests {
         assert!(file.exists());
     }
 
-
     #[cfg(unix)]
     #[test]
     fn create_at_root_fails_when_root_replaced_with_symlink_while_lane_held() {
@@ -2523,7 +2568,6 @@ mod tests {
         // Nothing was created in target_dir!
         assert!(!target_dir.join("escaped.md").exists());
     }
-
 
     #[test]
     fn outcomes_and_errors_serialize_with_stable_kinds() {

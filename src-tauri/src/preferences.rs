@@ -218,7 +218,11 @@ pub struct SidebarSeedUpdate {
 
 /// Errors related to preferences management.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub enum PreferencesError {
     StoreError { message: String },
     InvalidPath { message: String },
@@ -283,7 +287,9 @@ pub fn load_from_store<R: Runtime>(app: &AppHandle<R>) -> PreferencesV1 {
             }
         }
         Err(err) => {
-            eprintln!("[preferences] Failed to open preferences store ({err}); falling back to default");
+            eprintln!(
+                "[preferences] Failed to open preferences store ({err}); falling back to default"
+            );
             PreferencesV1::default()
         }
     }
@@ -299,8 +305,9 @@ pub fn persist_to_store<R: Runtime>(
         .map_err(|err| PreferencesError::store_error(format!("cannot open store: {err}")))?;
 
     let envelope = PreferencesEnvelopeV1::new(preferences.clone());
-    let val = serde_json::to_value(&envelope)
-        .map_err(|err| PreferencesError::store_error(format!("cannot serialize preferences: {err}")))?;
+    let val = serde_json::to_value(&envelope).map_err(|err| {
+        PreferencesError::store_error(format!("cannot serialize preferences: {err}"))
+    })?;
 
     store.set(PREFERENCES_KEY, val);
     store
@@ -423,7 +430,8 @@ impl PreferencesState {
     where
         F: FnOnce(&PreferencesV1) -> Result<(), PreferencesError>,
     {
-        self.set_workspace_folder_with_pipeline(folder, persister, |_| {}).await
+        self.set_workspace_folder_with_pipeline(folder, persister, |_| {})
+            .await
     }
 
     /// Apply an update, persist it asynchronously to disk, and emit `preferences-changed`
@@ -583,7 +591,8 @@ mod tests {
 
     #[test]
     fn corrupted_json_envelope_fallback() {
-        let json_corrupted = r#"{"schemaVersion": 1, "preferences": {"theme": "invalid_theme_name"}}"#;
+        let json_corrupted =
+            r#"{"schemaVersion": 1, "preferences": {"theme": "invalid_theme_name"}}"#;
         let val: serde_json::Value = serde_json::from_str(json_corrupted).unwrap();
         let loaded = parse_preferences_envelope(&val);
         assert_eq!(loaded, PreferencesV1::default());

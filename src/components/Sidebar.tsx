@@ -105,6 +105,8 @@ export interface SidebarProps extends FilesSidebarProps {
 
 export function Sidebar({
   sessionId,
+  revealPlan,
+  onRevealHandled,
   onOpenFolderEntry,
   onRenameEntry,
   onMoveEntry,
@@ -173,6 +175,8 @@ export function Sidebar({
             >
               <FilesSidebar
                 sessionId={sessionId}
+                revealPlan={revealPlan}
+                onRevealHandled={onRevealHandled}
                 onOpenFolderEntry={onOpenFolderEntry}
                 onRenameEntry={onRenameEntry}
                 onMoveEntry={onMoveEntry}

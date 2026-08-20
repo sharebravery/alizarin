@@ -82,9 +82,22 @@ function recoverableSurfaceFromOutcome(
   }
 }
 
+function isRecoveryLikeError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('kind' in error)) return false
+  const kind = (error as { kind: unknown }).kind
+  return kind === 'recovery-error'
+}
+
+function isReadFailedError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('kind' in error)) return false
+  const kind = (error as { kind: unknown }).kind
+  return kind === 'read-failed'
+}
+
 function App() {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
   const setSidebarOpen = useUiStore((s) => s.setSidebarOpen)
+  const setSidebarView = useUiStore((s) => s.setSidebarView)
   const sidebarPreferredWidth = useUiStore((s) => s.sidebarPreferredWidth)
   const isResizing = useUiStore((s) => s.isResizing)
   const editorHostRef = useRef<EditorDocumentHost | null>(null)
@@ -100,12 +113,20 @@ function App() {
   const [editorReady, setEditorReady] = useState(false)
   const [preferencesReady, setPreferencesReady] = useState(false)
   const [newDocumentListenerReady, setNewDocumentListenerReady] = useState(false)
+  const [openRoutedListenerReady, setOpenRoutedListenerReady] = useState(false)
+  const [workspaceRevealListenerReady, setWorkspaceRevealListenerReady] = useState(false)
+  const [pendingRevealPlan, setPendingRevealPlan] = useState<import('@/platform/windows').WorkspaceRevealPlan | null>(null)
   const isMain = windowLabel === 'main'
+  const hasNewDocumentSeam = typeof platform.windows?.onNewDocumentRequested === 'function'
+  const hasOpenRoutedSeam = typeof platform.windows?.onOpenRoutedRequested === 'function'
+  const hasWorkspaceRevealSeam = typeof platform.windows?.onWorkspaceRevealRequested === 'function'
   const isReady =
     windowLabel !== null &&
     editorReady &&
     preferencesReady &&
-    (!isMain || newDocumentListenerReady)
+    (!hasOpenRoutedSeam || openRoutedListenerReady) &&
+    (!isMain || !hasNewDocumentSeam || newDocumentListenerReady) &&
+    (!isMain || !hasWorkspaceRevealSeam || workspaceRevealListenerReady)
   const isReadyRef = useRef(isReady)
   isReadyRef.current = isReady
 
@@ -168,7 +189,81 @@ function App() {
       setNewDocumentListenerReady(false)
       unlisten?.()
     }
+  }, [windowLabel, isMain])
+
+  // 2b. Install open-routed-requested listener for global open / secondary bootstrap
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    if (typeof platform.windows?.onOpenRoutedRequested === 'function') {
+      void platform.windows
+        .onOpenRoutedRequested((payload) => {
+          if (cancelled) return
+          if (controllerRef.current) {
+            void controllerRef.current.openRouted(payload.opId)
+          }
+        })
+        .then((unlistenFn) => {
+          if (cancelled) {
+            unlistenFn()
+          } else {
+            unlisten = unlistenFn
+            setOpenRoutedListenerReady(true)
+          }
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return
+          const msg = err instanceof Error ? err.message : String(err)
+          void platform.windows.reportBootstrapFailure?.(
+            `failed to register open routed listener: ${msg}`,
+          )
+        })
+    } else {
+      setOpenRoutedListenerReady(true)
+    }
+    return () => {
+      cancelled = true
+      setOpenRoutedListenerReady(false)
+      unlisten?.()
+    }
   }, [windowLabel])
+
+  // 2c. Install workspace-reveal-requested listener on main before reporting ready
+  useEffect(() => {
+    if (windowLabel !== 'main' || typeof platform.windows?.onWorkspaceRevealRequested !== 'function') {
+      return
+    }
+    let cancelled = false
+    let unlisten: (() => void) | null = null
+    setWorkspaceRevealListenerReady(false)
+    void platform.windows
+      .onWorkspaceRevealRequested((plan) => {
+        if (cancelled) return
+        setPendingRevealPlan(plan)
+        setSidebarOpen(true)
+        setSidebarView('files')
+      })
+      .then((cleanup) => {
+        if (cancelled) {
+          cleanup()
+        } else {
+          unlisten = cleanup
+          setWorkspaceRevealListenerReady(true)
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        const msg = err instanceof Error ? err.message : String(err)
+        void platform.windows.reportBootstrapFailure?.(
+          `failed to register workspace reveal listener: ${msg}`,
+        )
+      })
+    return () => {
+      cancelled = true
+      setWorkspaceRevealListenerReady(false)
+      unlisten?.()
+    }
+  }, [windowLabel, isMain])
 
   // 3. Report ready when all required readiness criteria are met
   useEffect(() => {
@@ -539,9 +634,53 @@ function App() {
     void controllerRef.current?.restoreRecovery(recoveryId)
   }, [])
 
-  const handleOpenFile = useCallback(() => {
-    void controllerRef.current?.openDocument()
+  const handleReportRecoveryError = useCallback(() => {
+    controllerRef.current?.reportRecoveryError()
   }, [])
+
+  const presentRecoverableError = useCallback(
+    (controller: DocumentLifecycleController, surface: LifecycleErrorSurface) => {
+      lifecycleErrorResolverRef.current = (choice) => {
+        if (choice !== 'save-as') {
+          return
+        }
+        // Save As… from the dialog runs the existing public Save As flow;
+        // a repeated recoverable failure keeps showing the corresponding
+        // existing dialog.
+        void controller.saveAsDocument().then((outcome) => {
+          const nextSurface = recoverableSurfaceFromOutcome(
+            outcome,
+            controller.getState().displayPath,
+          )
+          if (nextSurface !== null) {
+            presentRecoverableError(controller, nextSurface)
+          }
+        })
+      }
+      setLifecycleError(surface)
+    },
+    [],
+  )
+
+  const handleOpenFile = useCallback(async () => {
+    const controller = controllerRef.current
+    if (controller === null || controller.getState().transitionState === 'recovery-error') {
+      return
+    }
+    try {
+      await platform.documents.openDocument()
+    } catch (err: unknown) {
+      if (isReadFailedError(err)) {
+        presentRecoverableError(controller, {
+          kind: 'read-error',
+          displayPath: controller.getState().displayPath,
+        })
+      } else {
+        // recovery-error and unknown structural rejection enter the controller recovery latch
+        controller.reportRecoveryError()
+      }
+    }
+  }, [presentRecoverableError])
 
   const handleOpenFolderEntry = useCallback(
     (entryId: string): Promise<FolderEntryOpenOutcome> => {
@@ -552,6 +691,32 @@ function App() {
       return controller.openFolderEntry(entryId)
     },
     [],
+  )
+
+  const handleOpenInNewWindow = useCallback(
+    async (entryId: string) => {
+      const controller = controllerRef.current
+      if (controller === null || controller.getState().transitionState === 'recovery-error') {
+        return
+      }
+      if (typeof platform.windows?.openInNewWindow === 'function') {
+        try {
+          await platform.windows.openInNewWindow(entryId)
+        } catch (err: unknown) {
+          if (isRecoveryLikeError(err)) {
+            controller.reportRecoveryError()
+          } else if (isReadFailedError(err)) {
+            presentRecoverableError(controller, {
+              kind: 'read-error',
+              displayPath: controller.getState().displayPath,
+            })
+          } else {
+            console.error('Failed to open in new window', err)
+          }
+        }
+      }
+    },
+    [presentRecoverableError],
   )
 
   const handleRenameFilesEntry = useCallback(
@@ -595,34 +760,6 @@ function App() {
         return Promise.resolve({ kind: 'recovery-error' })
       }
       return controller.trashActiveDocument(entryId)
-    },
-    [],
-  )
-
-  const handleReportRecoveryError = useCallback(() => {
-    controllerRef.current?.reportRecoveryError()
-  }, [])
-
-  const presentRecoverableError = useCallback(
-    (controller: DocumentLifecycleController, surface: LifecycleErrorSurface) => {
-      lifecycleErrorResolverRef.current = (choice) => {
-        if (choice !== 'save-as') {
-          return
-        }
-        // Save As… from the dialog runs the existing public Save As flow;
-        // a repeated recoverable failure keeps showing the corresponding
-        // existing dialog.
-        void controller.saveAsDocument().then((outcome) => {
-          const nextSurface = recoverableSurfaceFromOutcome(
-            outcome,
-            controller.getState().displayPath,
-          )
-          if (nextSurface !== null) {
-            presentRecoverableError(controller, nextSurface)
-          }
-        })
-      }
-      setLifecycleError(surface)
     },
     [],
   )
@@ -790,6 +927,18 @@ function App() {
     setLifecycleError(null)
   }, [])
 
+  const handleRevealHandled = useCallback(
+    (handledPlan?: import('@/platform/windows').WorkspaceRevealPlan) => {
+      setPendingRevealPlan((current) => {
+        if (!handledPlan || current === handledPlan) {
+          return null
+        }
+        return current
+      })
+    },
+    [],
+  )
+
   return (
     <TooltipProvider>
       <SidebarProvider
@@ -807,10 +956,13 @@ function App() {
       >
         <Sidebar
           sessionId={lifecycleState?.sessionId ?? null}
+          revealPlan={pendingRevealPlan}
+          onRevealHandled={handleRevealHandled}
           onOpenFolderEntry={handleOpenFolderEntry}
           onRenameEntry={handleRenameFilesEntry}
           onMoveEntry={handleMoveFilesEntry}
           onTrashActiveDocument={handleTrashActiveDocument}
+          onOpenInNewWindow={handleOpenInNewWindow}
           onRecoveryError={handleReportRecoveryError}
           outlinePort={outlinePort}
           onOpenSettings={handleOpenSettings}

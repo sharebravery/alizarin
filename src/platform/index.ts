@@ -33,12 +33,15 @@ import * as materializeDocumentModule from './materialize-document'
 import * as recoveryModule from './recovery'
 import * as folderModule from './folder'
 import * as preferencesModule from './preferences'
+import * as recentModule from './recent'
 
 export type { SmokeResult } from './smoke'
 export { smoke }
 
 export type {
   EnsureMainResult,
+  RoutedOpenPayload,
+  WorkspaceRevealPlan,
   WindowIdentity,
   CloseRequestedHandler,
   WindowUnlisten,
@@ -47,8 +50,12 @@ export {
   ensureMain,
   goToWorkspace,
   routeNewDocument,
+  onOpenRoutedRequested,
+  onWorkspaceRevealRequested,
+  showInWorkspace,
   reportWindowReady,
   reportBootstrapFailure,
+  openInNewWindow,
   onNewDocumentRequested,
   identity,
   onCloseRequested,
@@ -150,6 +157,9 @@ export {
   onPreferencesChanged,
 } from './preferences'
 
+export type { RecentFileDto } from './recent'
+export { listRecent, openRecent, clearRecent } from './recent'
+
 export type { CommandError } from './errors'
 export { toCommandError } from './errors'
 
@@ -160,7 +170,11 @@ export const platform = {
     ensureMain: windows.ensureMain,
     goToWorkspace: windows.goToWorkspace,
     routeNewDocument: windows.routeNewDocument,
+    onOpenRoutedRequested: windows.onOpenRoutedRequested,
+    onWorkspaceRevealRequested: windows.onWorkspaceRevealRequested,
+    showInWorkspace: windows.showInWorkspace,
     reportWindowReady: windows.reportWindowReady,
+    openInNewWindow: windows.openInNewWindow,
     reportBootstrapFailure: windows.reportBootstrapFailure,
     onNewDocumentRequested: windows.onNewDocumentRequested,
     identity: windows.identity,
@@ -168,9 +182,15 @@ export const platform = {
     destroyCurrent: windows.destroyCurrent,
     focusByLabel: windows.focusByLabel,
   },
+  recent: {
+    listRecent: recentModule.listRecent,
+    openRecent: recentModule.openRecent,
+    clearRecent: recentModule.clearRecent,
+  },
   documents: {
     saveDocument: saveDocumentModule.saveDocument,
     openDocument: openDocumentModule.openDocument,
+    prepareRoutedOpen: openDocumentModule.prepareRoutedOpen,
     commitOpen: openDocumentModule.commitOpen,
     abortOpen: openDocumentModule.abortOpen,
     clearActive: newDocumentModule.clearActive,

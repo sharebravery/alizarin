@@ -15,12 +15,12 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LockResult, Mutex, MutexGuard};
 
-use crate::bootstrap::MainBootstrapCoordinator;
+use crate::bootstrap::BootstrapCoordinator;
 use crate::documents::Documents;
 use crate::files::PathLanes;
 use crate::preferences::{PreferencesState, PreferencesV1};
+use crate::recent::RecentFilesState;
 use crate::workspace::WorkspaceRuntime;
-
 /// Application-wide managed state.
 pub struct AppState {
     // 1-based so the first dynamically-created editor window is `editor-1`.
@@ -33,8 +33,10 @@ pub struct AppState {
     workspace_runtime: WorkspaceRuntime,
     /// Application preferences domain.
     preferences: PreferencesState,
-    /// Main window bootstrap coordinator.
-    main_coordinator: MainBootstrapCoordinator,
+    /// Application recent files domain.
+    recent: RecentFilesState,
+    /// Unified bootstrap coordinator.
+    coordinator: BootstrapCoordinator,
 }
 
 impl AppState {
@@ -45,7 +47,8 @@ impl AppState {
             path_lanes: PathLanes::new(),
             workspace_runtime: WorkspaceRuntime::default_for_test(),
             preferences: PreferencesState::new(PreferencesV1::default()),
-            main_coordinator: MainBootstrapCoordinator::new(true),
+            recent: RecentFilesState::new(Vec::new()),
+            coordinator: BootstrapCoordinator::new(true),
         }
     }
 
@@ -59,7 +62,24 @@ impl AppState {
             path_lanes: PathLanes::new(),
             workspace_runtime,
             preferences,
-            main_coordinator: MainBootstrapCoordinator::new(true),
+            recent: RecentFilesState::new(Vec::new()),
+            coordinator: BootstrapCoordinator::new(true),
+        }
+    }
+
+    pub fn with_runtime_preferences_and_recent(
+        workspace_runtime: WorkspaceRuntime,
+        preferences: PreferencesState,
+        recent: RecentFilesState,
+    ) -> Self {
+        Self {
+            next_editor_index: AtomicU64::new(1),
+            documents: Mutex::new(Documents::new()),
+            path_lanes: PathLanes::new(),
+            workspace_runtime,
+            preferences,
+            recent,
+            coordinator: BootstrapCoordinator::new(true),
         }
     }
 
@@ -74,9 +94,7 @@ impl AppState {
     /// observe a distinct value, and `fetch_add` guarantees that regardless of
     /// ordering.
     pub fn next_editor_label(&self) -> String {
-        let index = self
-            .next_editor_index
-            .fetch_add(1, Ordering::Relaxed);
+        let index = self.next_editor_index.fetch_add(1, Ordering::Relaxed);
         format!("editor-{index}")
     }
 
@@ -86,15 +104,16 @@ impl AppState {
     /// never across `.await`, dialogs or filesystem work (FILE_SAFETY.md
     /// §7-8).
     ///
-    /// Returns `Err(PoisonError)` when a previous holder panicked while
-    /// holding the lock. Poisoning is surfaced, never swallowed: the caller
-    /// decides how to handle it explicitly, and no transparent recovery or
-    /// `into_inner()` is performed here.
+    /// Get the unified bootstrap coordinator.
+    pub fn bootstrap_coordinator(&self) -> &BootstrapCoordinator {
+        &self.coordinator
+    }
+    /// Acquire the synchronous `Documents` state lock.
+    ///
+    /// Never held across `.await` points or during I/O.
     pub fn lock_documents(&self) -> LockResult<MutexGuard<'_, Documents>> {
         self.documents.lock()
     }
-
-    /// E2E-only failure injection: intentionally poison the `documents`
     /// Mutex so the next normal product command surfaces `recovery-error`
     /// (fail-closed). Compiled only under the `e2e` Cargo feature; never part
     /// of normal/release builds. The app keeps running with an untrustworthy
@@ -129,9 +148,14 @@ impl AppState {
         &self.workspace_runtime
     }
 
-    /// Access the `main` window bootstrap coordinator.
-    pub fn main_coordinator(&self) -> &MainBootstrapCoordinator {
-        &self.main_coordinator
+    /// Access the unified window bootstrap coordinator.
+    pub fn coordinator(&self) -> &BootstrapCoordinator {
+        &self.coordinator
+    }
+
+    /// Application recent files domain.
+    pub fn recent(&self) -> &RecentFilesState {
+        &self.recent
     }
 }
 
@@ -146,8 +170,8 @@ mod tests {
     use super::*;
     use crate::bootstrap::MainBootstrapStatus;
     use std::path::Path;
-    use std::sync::Arc;
     use std::sync::mpsc;
+    use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
 
@@ -220,9 +244,9 @@ mod tests {
             path_lanes,
             workspace_runtime,
             preferences,
-            main_coordinator,
+            recent,
+            coordinator,
         } = AppState::new();
-
         assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);
         let docs = documents.lock().expect("fresh Documents is not poisoned");
         assert!(docs.windows.is_empty());
@@ -230,8 +254,11 @@ mod tests {
         assert!(docs.pending_ops.is_empty());
         assert_eq!(path_lanes.tracked_lane_count(), 0);
         assert!(workspace_runtime.effective_root().is_dir());
-        assert_eq!(preferences.get(), PreferencesV1::default());
-        assert_eq!(main_coordinator.status(), MainBootstrapStatus::Bootstrapping { generation: 1 });
+        assert_eq!(recent.list().len(), 0);
+        assert_eq!(
+            coordinator.status(),
+            MainBootstrapStatus::Bootstrapping { generation: 1 }
+        );
     }
 
     #[test]

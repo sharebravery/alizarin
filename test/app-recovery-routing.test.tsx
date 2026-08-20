@@ -72,6 +72,8 @@ vi.mock('@/platform', () => ({
       goToWorkspace: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
       routeNewDocument: vi.fn().mockResolvedValue({ label: 'main', recreated: false }),
       onNewDocumentRequested: vi.fn().mockResolvedValue(() => {}),
+      onOpenRoutedRequested: vi.fn().mockResolvedValue(() => {}),
+      onWorkspaceRevealRequested: vi.fn().mockResolvedValue(() => {}),
       onCloseRequested: vi.fn(),
       destroyCurrent: vi.fn(),
       focusByLabel: vi.fn(),

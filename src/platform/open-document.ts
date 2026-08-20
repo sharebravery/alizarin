@@ -76,6 +76,14 @@ export function openDocument(): Promise<OpenDocumentResult> {
 }
 
 /**
+ * Prepare a routed Open transition that was initiated externally (e.g. from
+ * Global Open Router) and placed in the Routed phase.
+ */
+export function prepareRoutedOpen(opId: string): Promise<OpenDocumentResult> {
+  return invoke<OpenDocumentResult>('prepare_routed_open', { opId })
+}
+
+/**
  * Commit a Prepared Open for `opId`, attaching the new session and advancing
  * the window epoch.
  */

@@ -61,26 +61,22 @@ pub enum SaveDocumentResult {
 /// `message` carries Rust/OS diagnostics only and must never be rendered as
 /// user-facing copy.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub enum SaveDocumentError {
     /// The caller window has no active `FileSession` matching `sessionId`
     /// (or the caller window is not registered at all).
-    InvalidSession {
-        session_id: String,
-    },
+    InvalidSession { session_id: String },
     /// The current disk state could not be read for the conflict comparison.
-    ReadFailed {
-        message: String,
-    },
+    ReadFailed { message: String },
     /// The encoded bytes could not be written atomically.
-    WriteFailed {
-        message: String,
-    },
+    WriteFailed { message: String },
     /// Authoritative document state cannot be trusted (poisoned `Documents`
     /// lock). Fail closed; never silently recover.
-    RecoveryError {
-        message: String,
-    },
+    RecoveryError { message: String },
 }
 
 impl SaveDocumentError {
@@ -125,7 +121,9 @@ pub fn save_document_core(
     // clone the final canonical path. Released before any lane/I/O work.
     let path = {
         let documents = lock_documents(state)?;
-        active_session(&documents, caller, session_id)?.canonical_path.clone()
+        active_session(&documents, caller, session_id)?
+            .canonical_path
+            .clone()
     };
 
     // Step 2: acquire the final file lane for the canonical path.
@@ -175,9 +173,7 @@ pub fn save_document_core(
 
 /// Lock `Documents`, surfacing poisoning as `recovery-error` instead of
 /// silently recovering the authoritative state domain.
-fn lock_documents<'a>(
-    state: &'a AppState,
-) -> Result<MutexGuard<'a, Documents>, SaveDocumentError> {
+fn lock_documents<'a>(state: &'a AppState) -> Result<MutexGuard<'a, Documents>, SaveDocumentError> {
     state.lock_documents().map_err(|_| {
         SaveDocumentError::recovery_error(
             "Documents lock is poisoned; authoritative state cannot be trusted",
@@ -570,7 +566,10 @@ mod tests {
         let (sid, path) = attach(&state, "editor-1", b"original");
 
         let result = save_document_core(&state, "editor-99", sid, "my edit");
-        assert!(matches!(result, Err(SaveDocumentError::InvalidSession { .. })));
+        assert!(matches!(
+            result,
+            Err(SaveDocumentError::InvalidSession { .. })
+        ));
         assert_eq!(fs::read(&path).unwrap(), b"original");
     }
 
@@ -584,12 +583,18 @@ mod tests {
 
         // editor-2 has its own session; editor-1's id is not valid for it.
         let result = save_document_core(&state, "editor-2", sid, "my edit");
-        assert!(matches!(result, Err(SaveDocumentError::InvalidSession { .. })));
+        assert!(matches!(
+            result,
+            Err(SaveDocumentError::InvalidSession { .. })
+        ));
         assert_eq!(fs::read(&path).unwrap(), b"original");
 
         // And editor-1 cannot use editor-2's id.
         let result = save_document_core(&state, "editor-1", other_sid, "my edit");
-        assert!(matches!(result, Err(SaveDocumentError::InvalidSession { .. })));
+        assert!(matches!(
+            result,
+            Err(SaveDocumentError::InvalidSession { .. })
+        ));
         assert_eq!(fs::read(&other_path).unwrap(), b"other window");
     }
 
@@ -711,7 +716,9 @@ mod tests {
 
         let state_for_panic = Arc::clone(&state);
         let handle = thread::spawn(move || {
-            let _guard = state_for_panic.lock_documents().expect("fresh Documents lock");
+            let _guard = state_for_panic
+                .lock_documents()
+                .expect("fresh Documents lock");
             panic!("holder dies while holding Documents");
         });
         assert!(handle.join().is_err(), "holder must panic");
@@ -730,7 +737,10 @@ mod tests {
         // The failure is stable: every later attempt still reports
         // recovery-error - never a silently recovered save.
         let again = save_document_core(&state, "editor-1", sid, "new content");
-        assert!(matches!(again, Err(SaveDocumentError::RecoveryError { .. })));
+        assert!(matches!(
+            again,
+            Err(SaveDocumentError::RecoveryError { .. })
+        ));
     }
 
     #[test]

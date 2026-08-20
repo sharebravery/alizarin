@@ -304,8 +304,8 @@ pub fn open_folder_core(
     caller: &str,
     selected: &Path,
 ) -> Result<OpenFolderResult, OpenFolderError> {
-    let canonical_root =
-        canonicalize_existing(selected).map_err(|err| OpenFolderError::read_failed(err.to_string()))?;
+    let canonical_root = canonicalize_existing(selected)
+        .map_err(|err| OpenFolderError::read_failed(err.to_string()))?;
     if !is_directory(&canonical_root) {
         return Err(OpenFolderError::read_failed(format!(
             "selected path is not a directory: {}",
@@ -405,8 +405,8 @@ pub fn prepare_folder_entry_core(
 ) -> Result<OpenDocumentResult, PrepareFolderEntryError> {
     let root = current_root(state, caller)?;
     validate_stored_root(&root).map_err(PrepareFolderEntryError::entry_unavailable)?;
-    let (resolved, meta) = resolve_entry(&root, entry_id)
-        .map_err(PrepareFolderEntryError::entry_unavailable)?;
+    let (resolved, meta) =
+        resolve_entry(&root, entry_id).map_err(PrepareFolderEntryError::entry_unavailable)?;
 
     if !meta.file_type().is_file() {
         return Err(PrepareFolderEntryError::entry_unavailable(format!(
@@ -444,14 +444,14 @@ pub fn prepare_folder_entry_core(
     // Delegate to the existing Open preparation authority. A canceled result
     // is impossible here (no dialog); it would mean an internal contract
     // break, so it fails closed rather than being surfaced as user data.
-    open_prepare_core(state, caller, &canonical).map_err(map_open_error).and_then(|result| {
-        match result {
+    open_prepare_core(state, caller, &canonical)
+        .map_err(map_open_error)
+        .and_then(|result| match result {
             OpenDocumentResult::Canceled => Err(PrepareFolderEntryError::recovery_error(
                 "folder entry prepare returned canceled without a dialog",
             )),
             prepared_or_operational => Ok(prepared_or_operational),
-        }
-    })
+        })
 }
 
 /// Map the delegated Open core's errors into the folder-entry error surface.
@@ -465,9 +465,7 @@ fn map_open_error(err: OpenDocumentError) -> PrepareFolderEntryError {
             window,
             display_path,
         },
-        OpenDocumentError::ReadFailed { message } => {
-            PrepareFolderEntryError::read_failed(message)
-        }
+        OpenDocumentError::ReadFailed { message } => PrepareFolderEntryError::read_failed(message),
         OpenDocumentError::RecoveryError { message } => {
             PrepareFolderEntryError::recovery_error(message)
         }
@@ -519,8 +517,12 @@ pub(crate) fn validate_stored_root(stored_root: &Path) -> Result<(), String> {
             stored_root.display()
         ));
     }
-    let canonical = canonicalize_existing(stored_root)
-        .map_err(|err| format!("cannot canonicalize folder root {}: {err}", stored_root.display()))?;
+    let canonical = canonicalize_existing(stored_root).map_err(|err| {
+        format!(
+            "cannot canonicalize folder root {}: {err}",
+            stored_root.display()
+        )
+    })?;
     if canonical != stored_root {
         return Err(format!(
             "folder root canonical identity changed: stored {}, now {}",
@@ -549,9 +551,7 @@ impl From<FolderRootError> for ListFolderChildrenError {
     fn from(err: FolderRootError) -> Self {
         match err {
             FolderRootError::NoFolderContext => ListFolderChildrenError::NoFolderContext,
-            FolderRootError::Recovery(message) => {
-                ListFolderChildrenError::recovery_error(message)
-            }
+            FolderRootError::Recovery(message) => ListFolderChildrenError::recovery_error(message),
         }
     }
 }
@@ -561,9 +561,7 @@ impl From<FolderRootError> for PrepareFolderEntryError {
     fn from(err: FolderRootError) -> Self {
         match err {
             FolderRootError::NoFolderContext => PrepareFolderEntryError::NoFolderContext,
-            FolderRootError::Recovery(message) => {
-                PrepareFolderEntryError::recovery_error(message)
-            }
+            FolderRootError::Recovery(message) => PrepareFolderEntryError::recovery_error(message),
         }
     }
 }
@@ -572,8 +570,8 @@ impl From<FolderRootError> for PrepareFolderEntryError {
 /// at action time: relative id, no symlink component, real directory,
 /// canonical target inside the root.
 fn resolve_directory(root: &Path, entry_id: &str) -> Result<PathBuf, ListFolderChildrenError> {
-    let (resolved, meta) = resolve_entry(root, entry_id)
-        .map_err(ListFolderChildrenError::entry_unavailable)?;
+    let (resolved, meta) =
+        resolve_entry(root, entry_id).map_err(ListFolderChildrenError::entry_unavailable)?;
     if !meta.file_type().is_dir() {
         return Err(ListFolderChildrenError::entry_unavailable(format!(
             "entry is not a directory: {}",
@@ -600,7 +598,10 @@ fn resolve_directory(root: &Path, entry_id: &str) -> Result<PathBuf, ListFolderC
 /// the resolved path is then verified with `symlink_metadata` (which does
 /// not follow the final component), so a symlink anywhere in the chain -
 /// including one that points back inside the root - is rejected.
-pub(crate) fn resolve_entry(root: &Path, entry_id: &str) -> Result<(PathBuf, fs::Metadata), String> {
+pub(crate) fn resolve_entry(
+    root: &Path,
+    entry_id: &str,
+) -> Result<(PathBuf, fs::Metadata), String> {
     let resolved = resolve_relative(root, entry_id)?;
 
     let relative_components: Vec<Component<'_>> = resolved
@@ -619,7 +620,10 @@ pub(crate) fn resolve_entry(root: &Path, entry_id: &str) -> Result<(PathBuf, fs:
         let meta = fs::symlink_metadata(&current)
             .map_err(|err| format!("cannot stat {}: {err}", current.display()))?;
         if meta.file_type().is_symlink() {
-            return Err(format!("symlink entry is not navigable: {}", current.display()));
+            return Err(format!(
+                "symlink entry is not navigable: {}",
+                current.display()
+            ));
         }
         final_meta = Some(meta);
     }
@@ -667,7 +671,8 @@ fn list_children_under(root: &Path, directory: &Path) -> Result<Vec<FolderChild>
     let entries = fs::read_dir(directory)
         .map_err(|err| format!("cannot list {}: {err}", directory.display()))?;
     for entry in entries {
-        let entry = entry.map_err(|err| format!("cannot read entry in {}: {err}", directory.display()))?;
+        let entry =
+            entry.map_err(|err| format!("cannot read entry in {}: {err}", directory.display()))?;
         let file_name = entry.file_name();
         let name = match file_name.to_str() {
             Some(name) => name,
@@ -928,8 +933,9 @@ mod tests {
             vec!["sub", "a.md", "B.markdown"],
             "ids are relative to the canonical root"
         );
-        assert!(children.iter().all(|c| c.kind == FolderChildKind::Folder
-            || c.kind == FolderChildKind::File));
+        assert!(children
+            .iter()
+            .all(|c| c.kind == FolderChildKind::Folder || c.kind == FolderChildKind::File));
         assert_eq!(children[0].kind, FolderChildKind::Folder);
         assert_eq!(children[1].kind, FolderChildKind::File);
         assert_eq!(children[2].kind, FolderChildKind::File);
@@ -937,7 +943,11 @@ mod tests {
         // editor-2 has no folder; editor-1's active document is untouched.
         {
             let documents = state.lock_documents().expect("lock Documents");
-            assert!(documents.window(&"editor-2".to_owned()).unwrap().folder.is_none());
+            assert!(documents
+                .window(&"editor-2".to_owned())
+                .unwrap()
+                .folder
+                .is_none());
             assert_eq!(
                 documents
                     .window(&"editor-1".to_owned())
@@ -998,15 +1008,13 @@ mod tests {
             open_folder_core(&state, "editor-1", &dir.join("missing")),
             Err(OpenFolderError::ReadFailed { .. })
         ));
-        assert!(
-            state
-                .lock_documents()
-                .expect("lock Documents")
-                .window(&"editor-1".to_owned())
-                .unwrap()
-                .folder
-                .is_none()
-        );
+        assert!(state
+            .lock_documents()
+            .expect("lock Documents")
+            .window(&"editor-1".to_owned())
+            .unwrap()
+            .folder
+            .is_none());
     }
 
     #[test]
@@ -1179,7 +1187,7 @@ mod tests {
         for bad_id in [
             "notes.txt",
             "image.png",
-            "sub",             // a directory, not a document
+            "sub", // a directory, not a document
             "missing.md",
             "sub/skip.txt",
             "",
@@ -1290,10 +1298,7 @@ mod tests {
         // stays as opened, no session and no path ownership were created.
         let documents = state.lock_documents().expect("lock Documents");
         let window = documents.window(&"editor-1".to_owned()).unwrap();
-        assert_eq!(
-            window.folder.as_ref().unwrap().canonical_root,
-            stored_root
-        );
+        assert_eq!(window.folder.as_ref().unwrap().canonical_root, stored_root);
         assert!(window.active.is_none());
         assert!(documents.path_owners.is_empty());
     }
@@ -1322,10 +1327,7 @@ mod tests {
         // The window's FolderContext stays as opened; nothing was touched.
         let documents = state.lock_documents().expect("lock Documents");
         let window = documents.window(&"editor-1".to_owned()).unwrap();
-        assert_eq!(
-            window.folder.as_ref().unwrap().canonical_root,
-            stored_root
-        );
+        assert_eq!(window.folder.as_ref().unwrap().canonical_root, stored_root);
         assert!(window.active.is_none());
         assert!(documents.path_owners.is_empty());
     }
@@ -1412,10 +1414,7 @@ mod tests {
                 editor_2.folder.as_ref().unwrap().canonical_root,
                 canonical_b
             );
-            assert_eq!(
-                editor_1.active.as_ref().unwrap().id,
-                session_id
-            );
+            assert_eq!(editor_1.active.as_ref().unwrap().id, session_id);
             assert_eq!(
                 documents.owner_of(&canonical_a.join("a.md")),
                 Some(&"editor-1".to_owned())
@@ -1437,10 +1436,7 @@ mod tests {
                 editor_2.folder.as_ref().unwrap().canonical_root,
                 canonical_b
             );
-            assert_eq!(
-                editor_1.active.as_ref().unwrap().id,
-                session_id
-            );
+            assert_eq!(editor_1.active.as_ref().unwrap().id, session_id);
             assert_eq!(
                 documents.owner_of(&canonical_a.join("a.md")),
                 Some(&"editor-1".to_owned())
@@ -1637,7 +1633,11 @@ mod tests {
         );
 
         // Nested file: relative entry id keeps the folder components.
-        attach_session(&state, "editor-1", &canonical.join("sub").join("inner").join("deep.md"));
+        attach_session(
+            &state,
+            "editor-1",
+            &canonical.join("sub").join("inner").join("deep.md"),
+        );
         assert_eq!(
             folder_snapshot_core(&state, "editor-1"),
             Ok(FolderSnapshot::Ready {
@@ -1662,7 +1662,11 @@ mod tests {
 
         // Active file lives outside the folder root: no active entry id, and
         // no absolute path is ever exposed.
-        attach_session(&state, "editor-1", &canonicalize_existing(&outside.join("elsewhere.md")).unwrap());
+        attach_session(
+            &state,
+            "editor-1",
+            &canonicalize_existing(&outside.join("elsewhere.md")).unwrap(),
+        );
         let snapshot = folder_snapshot_core(&state, "editor-1").expect("snapshot");
         let FolderSnapshot::Ready {
             display_name,
