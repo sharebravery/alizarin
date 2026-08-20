@@ -67,6 +67,8 @@ const mockedReportWindowReady = vi.fn().mockResolvedValue(undefined)
 const mockedReportBootstrapFailure = vi.fn().mockResolvedValue(undefined)
 let windowIdentity = { label: 'main', isMain: true }
 
+let nativeCommandListener: ((command: import('@/platform').NativeCommand) => void) | null = null
+
 vi.mock('@/platform', () => ({
   platform: {
     windows: {
@@ -78,7 +80,20 @@ vi.mock('@/platform', () => ({
       reportBootstrapFailure: (...args: unknown[]) => mockedReportBootstrapFailure(...args),
       onCloseRequested: vi.fn().mockResolvedValue(() => {}),
       onNewDocumentRequested: vi.fn().mockResolvedValue(() => {}),
+      onNativeCommandRequested: vi.fn((handler: (command: import('@/platform').NativeCommand) => void) => {
+        nativeCommandListener = handler
+        return Promise.resolve(() => {
+          nativeCommandListener = null
+        })
+      }),
+      getWindowWorkspaceCapabilities: vi.fn().mockResolvedValue({
+        isMain: true,
+        canGoToWorkspace: false,
+        canShowInWorkspace: false,
+      }),
+
     },
+
     recovery: {
       checkpoint: vi.fn(),
       clear: vi.fn(),
@@ -497,9 +512,7 @@ describe('R8A4: Sidebar Seed and Resize', () => {
 
       // Open Settings dialog
       act(() => {
-        window.dispatchEvent(
-          new KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true }),
-        )
+        nativeCommandListener?.({ kind: 'settings' })
       })
       await flush()
 
@@ -547,11 +560,11 @@ describe('R8A4: Sidebar Seed and Resize', () => {
 
       // Open Settings dialog
       act(() => {
-        window.dispatchEvent(
-          new KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true }),
-        )
+        nativeCommandListener?.({ kind: 'settings' })
       })
       await flush()
+
+
 
       updatePreferencesCalls = []
 

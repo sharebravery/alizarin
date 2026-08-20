@@ -48,6 +48,8 @@ mod error;
 pub mod files;
 mod folder;
 mod materialize;
+pub mod menu;
+
 mod mutation;
 mod new;
 pub mod open;
@@ -65,12 +67,12 @@ use tauri::Manager;
 use commands::{
     abort_open, abort_save_as, checkpoint_recovery, choose_workspace_folder, clear_active,
     clear_recent, clear_recovery, commit_open, commit_save_as, create_folder, create_markdown_file,
-    ensure_main, folder_snapshot, get_preferences, get_workspace_runtime, go_to_workspace,
-    identity, list_folder_children, list_recent, list_recovery_candidates, materialize_untitled,
-    move_entry, open_document, open_in_new_window, open_recent, prepare_open_folder_entry,
-    prepare_routed_open, read_recovery, rename_entry, report_bootstrap_failure,
-    report_window_ready, reveal_entry, route_new_document, save_as_document, save_document,
-    show_in_workspace, trash_entry, update_preferences,
+    ensure_main, folder_snapshot, get_preferences, get_window_workspace_capabilities,
+    get_workspace_runtime, go_to_workspace, identity, list_folder_children, list_recent,
+    list_recovery_candidates, materialize_untitled, move_entry, open_document, open_in_new_window,
+    open_recent, prepare_open_folder_entry, prepare_routed_open, read_recovery, rename_entry,
+    report_bootstrap_failure, report_window_ready, reveal_entry, route_new_document,
+    save_as_document, save_document, show_in_workspace, trash_entry, update_preferences,
 };
 #[cfg(feature = "e2e")]
 use commands::{
@@ -114,27 +116,40 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .on_menu_event(|app, event| {
+            crate::menu::handle_menu_event(app, event);
+        })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                let label = window.label().to_owned();
-                let state = window.app_handle().state::<AppState>();
-                if label == "main" {
-                    let failed_waiters = state.coordinator().on_main_destroyed();
-                    for tx in failed_waiters {
-                        let _ = tx.try_send(crate::bootstrap::BootstrapSignal::WindowDestroyed(
-                            crate::error::CommandError::window_create(
-                                "main window was destroyed before becoming ready",
-                            ),
-                        ));
-                    }
-                    cleanup_destroyed_window(&state, "main");
-                    state.coordinator().finish_main_destruction();
-                } else {
-                    // Clear/wake any coordinator state for this secondary before
-                    // Documents cleanup, so bootstrap waiters are unblocked.
-                    state.coordinator().unregister_secondary_failure(&label);
-                    cleanup_destroyed_window(&state, &label);
+            match event {
+                tauri::WindowEvent::Focused(true) => {
+                    let label = window.label().to_owned();
+                    let state = window.app_handle().state::<AppState>();
+                    state.record_window_focused(&label);
+                    let _ = crate::menu::refresh_app_menu(window.app_handle());
                 }
+                tauri::WindowEvent::Destroyed => {
+                    let label = window.label().to_owned();
+                    let state = window.app_handle().state::<AppState>();
+                    if label == "main" {
+                        let failed_waiters = state.coordinator().on_main_destroyed();
+                        for tx in failed_waiters {
+                            let _ = tx.try_send(crate::bootstrap::BootstrapSignal::WindowDestroyed(
+                                crate::error::CommandError::window_create(
+                                    "main window was destroyed before becoming ready",
+                                ),
+                            ));
+                        }
+                        cleanup_destroyed_window(&state, "main");
+                        state.coordinator().finish_main_destruction();
+                    } else {
+                        // Clear/wake any coordinator state for this secondary before
+                        // Documents cleanup, so bootstrap waiters are unblocked.
+                        state.coordinator().unregister_secondary_failure(&label);
+                        cleanup_destroyed_window(&state, &label);
+                    }
+                    let _ = crate::menu::refresh_app_menu(window.app_handle());
+                }
+                _ => {}
             }
         })
         .setup(|app| {
@@ -173,6 +188,12 @@ pub fn run() {
                 .register_window_with_folder("main".to_owned(), Some(folder_context))
                 .expect("register the main window once");
 
+            // Build and set initial application menu
+            let initial_recent = app.state::<AppState>().recent().list();
+            let initial_menu = crate::menu::build_app_menu(app.handle(), &initial_recent, None)?;
+            app.set_menu(initial_menu)?;
+
+
             // Spawns the initial cold launch bootstrap driver for `main`.
             // Owns initial success `show/focus` and initial failure `destroy`.
             crate::bootstrap::spawn_initial_main_bootstrap(app.handle().clone(), initial_ready_rx);
@@ -191,6 +212,7 @@ pub fn run() {
                 report_bootstrap_failure,
                 prepare_routed_open,
                 show_in_workspace,
+                get_window_workspace_capabilities,
                 identity,
                 save_document,
                 materialize_untitled,
@@ -226,6 +248,7 @@ pub fn run() {
             ]
         };
     }
+
 
     #[cfg(feature = "e2e")]
     fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {

@@ -62,6 +62,39 @@ export interface WorkspaceRevealPlan {
   ancestorIds: string[]
 }
 
+/**
+ * Supported native semantic commands (R8C2).
+ * Tagged discriminated union strictly matching Rust `NativeCommand`.
+ */
+export type NativeCommand =
+  | { kind: 'new-document' }
+  | { kind: 'open-file' }
+  | { kind: 'open-recent'; recentId: string }
+  | { kind: 'clear-recent' }
+  | { kind: 'save' }
+  | { kind: 'save-as' }
+  | { kind: 'close-window' }
+  | { kind: 'settings' }
+  | { kind: 'find' }
+  | { kind: 'replace' }
+  | { kind: 'toggle-sidebar' }
+  | { kind: 'view-files' }
+  | { kind: 'view-outline' }
+  | { kind: 'toggle-source-mode' }
+  | { kind: 'go-to-workspace' }
+  | { kind: 'show-in-workspace' }
+
+export type NativeCommandHandler = (command: NativeCommand) => void
+
+
+/** Authoritative workspace capabilities derived from Rust FileSession + WorkspaceRuntime. */
+export interface WindowWorkspaceCapabilities {
+  isMain: boolean
+  canGoToWorkspace: boolean
+  canShowInWorkspace: boolean
+}
+
+
 /** Real label and optional bootstrap ticket of the WebviewWindow that invoked `identity`. */
 export interface WindowIdentity {
   label: string
@@ -137,6 +170,29 @@ export async function onWorkspaceRevealRequested(
   )
   return unlisten
 }
+
+/**
+ * Retrieve workspace capabilities for the calling window derived from Rust FileSession.
+ */
+export function getWindowWorkspaceCapabilities(): Promise<WindowWorkspaceCapabilities> {
+  return invoke<WindowWorkspaceCapabilities>('get_window_workspace_capabilities')
+}
+
+/**
+ * Subscribe to native menu commands dispatched to this window.
+ */
+export async function onNativeCommandRequested(
+  handler: NativeCommandHandler,
+): Promise<WindowUnlisten> {
+  const window = getCurrentWindow()
+  const unlisten = await window.listen<NativeCommand>(
+    'native-command-requested',
+    (event) => handler(event.payload),
+  )
+  return unlisten
+}
+
+
 
 /**
  * Report that the caller window has resolved its identity and its editor

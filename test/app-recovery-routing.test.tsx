@@ -62,6 +62,8 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 })
 
+let nativeCommandListener: ((command: import('@/platform').NativeCommand) => void) | null = null
+
 vi.mock('@/platform', () => ({
   platform: {
     windows: {
@@ -74,10 +76,24 @@ vi.mock('@/platform', () => ({
       onNewDocumentRequested: vi.fn().mockResolvedValue(() => {}),
       onOpenRoutedRequested: vi.fn().mockResolvedValue(() => {}),
       onWorkspaceRevealRequested: vi.fn().mockResolvedValue(() => {}),
+      onNativeCommandRequested: vi.fn((handler: (command: import('@/platform').NativeCommand) => void) => {
+        nativeCommandListener = handler
+        return Promise.resolve(() => {
+          nativeCommandListener = null
+        })
+      }),
+      getWindowWorkspaceCapabilities: vi.fn().mockResolvedValue({
+        isMain: true,
+        canGoToWorkspace: false,
+        canShowInWorkspace: false,
+      }),
+
       onCloseRequested: vi.fn(),
       destroyCurrent: vi.fn(),
       focusByLabel: vi.fn(),
     },
+
+
     documents: {
       saveDocument: vi.fn(),
       clearActive: vi.fn(),
@@ -407,18 +423,13 @@ describe('App recovery candidates access (R6.5D1)', () => {
 
     // User triggers New (Cmd+N) -> Quiet New proceeds with journal-only protection
     act(() => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'n',
-          metaKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      )
+      nativeCommandListener?.({ kind: 'new-document' })
     })
+
     await act(async () => {
       await flushTicks(30)
     })
+
 
     // Notice banner is NOW visible in the same session without restart!
     const banner = document.querySelector('[data-testid="recovery-notice-banner"]')

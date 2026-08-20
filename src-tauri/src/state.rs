@@ -13,7 +13,7 @@
 // held while waiting for a lane or doing I/O, and no guard crosses an await.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LockResult, Mutex, MutexGuard};
+use std::sync::{LockResult, Mutex, MutexGuard, RwLock};
 
 use crate::bootstrap::BootstrapCoordinator;
 use crate::documents::Documents;
@@ -21,6 +21,7 @@ use crate::files::PathLanes;
 use crate::preferences::{PreferencesState, PreferencesV1};
 use crate::recent::RecentFilesState;
 use crate::workspace::WorkspaceRuntime;
+
 /// Application-wide managed state.
 pub struct AppState {
     // 1-based so the first dynamically-created editor window is `editor-1`.
@@ -37,6 +38,8 @@ pub struct AppState {
     recent: RecentFilesState,
     /// Unified bootstrap coordinator.
     coordinator: BootstrapCoordinator,
+    /// Last focused editor window label for menu command dispatch.
+    last_focused_window: RwLock<Option<String>>,
 }
 
 impl AppState {
@@ -49,6 +52,7 @@ impl AppState {
             preferences: PreferencesState::new(PreferencesV1::default()),
             recent: RecentFilesState::new(Vec::new()),
             coordinator: BootstrapCoordinator::new(true),
+            last_focused_window: RwLock::new(None),
         }
     }
 
@@ -64,6 +68,7 @@ impl AppState {
             preferences,
             recent: RecentFilesState::new(Vec::new()),
             coordinator: BootstrapCoordinator::new(true),
+            last_focused_window: RwLock::new(None),
         }
     }
 
@@ -80,8 +85,23 @@ impl AppState {
             preferences,
             recent,
             coordinator: BootstrapCoordinator::new(true),
+            last_focused_window: RwLock::new(None),
         }
     }
+
+    pub fn record_window_focused(&self, label: &str) {
+        if let Ok(mut lock) = self.last_focused_window.write() {
+            *lock = Some(label.to_string());
+        }
+    }
+
+    pub fn last_focused_window(&self) -> Option<String> {
+        self.last_focused_window
+            .read()
+            .ok()
+            .and_then(|lock| lock.clone())
+    }
+
 
     /// Allocate the next editor window label.
     ///
@@ -246,6 +266,7 @@ mod tests {
             preferences,
             recent,
             coordinator,
+            last_focused_window,
         } = AppState::new();
         assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);
         let docs = documents.lock().expect("fresh Documents is not poisoned");
@@ -255,10 +276,12 @@ mod tests {
         assert_eq!(path_lanes.tracked_lane_count(), 0);
         assert!(workspace_runtime.effective_root().is_dir());
         assert_eq!(recent.list().len(), 0);
+        assert!(last_focused_window.read().unwrap().is_none());
         assert_eq!(
             coordinator.status(),
             MainBootstrapStatus::Bootstrapping { generation: 1 }
         );
+
     }
 
     #[test]

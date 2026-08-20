@@ -438,6 +438,7 @@ pub async fn commit_open(
         })
     } {
         let _ = state.recent().record(&app, &canonical_path).await;
+        let _ = crate::menu::refresh_app_menu(&app);
     }
     Ok(result)
 }
@@ -552,12 +553,15 @@ pub fn create_folder(
 /// entry id and the new name.
 #[tauri::command]
 pub fn rename_entry(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     source_entry_id: String,
     new_basename: String,
 ) -> Result<MutationOutcome, FilesMutationError> {
-    rename_entry_core(&state, window.label(), &source_entry_id, &new_basename)
+    let outcome = rename_entry_core(&state, window.label(), &source_entry_id, &new_basename)?;
+    let _ = crate::menu::refresh_app_menu(&app);
+    Ok(outcome)
 }
 
 /// Drag-to-move a Files entry to a destination parent/root, through the
@@ -565,17 +569,20 @@ pub fn rename_entry(
 /// entry ids; Move, never Copy; collisions never overwrite.
 #[tauri::command]
 pub fn move_entry(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     source_entry_id: String,
     destination_parent_entry_id: Option<String>,
 ) -> Result<MutationOutcome, FilesMutationError> {
-    move_entry_core(
+    let outcome = move_entry_core(
         &state,
         window.label(),
         &source_entry_id,
         destination_parent_entry_id.as_deref(),
-    )
+    )?;
+    let _ = crate::menu::refresh_app_menu(&app);
+    Ok(outcome)
 }
 
 /// Move a Files entry to the system Trash / Recycle Bin.
@@ -587,13 +594,17 @@ pub fn move_entry(
 /// Rust-side system Trash only, never a permanent delete.
 #[tauri::command]
 pub fn trash_entry(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     entry_id: String,
     expected_session_id: Option<Uuid>,
 ) -> Result<TrashOutcome, FilesMutationError> {
-    trash_entry_core(&state, window.label(), &entry_id, expected_session_id)
+    let outcome = trash_entry_core(&state, window.label(), &entry_id, expected_session_id)?;
+    let _ = crate::menu::refresh_app_menu(&app);
+    Ok(outcome)
 }
+
 
 /// Show in Finder / File Explorer: system reveal side effect only. Rust
 /// derives the real path from the caller's FolderContext + entry id through
@@ -653,6 +664,7 @@ pub async fn save_document(
             })
         } {
             let _ = state.recent().record(&app, &canonical_path).await;
+            let _ = crate::menu::refresh_app_menu(&app);
         }
     }
     Ok(result)
@@ -683,6 +695,7 @@ pub async fn materialize_untitled(
             })
         } {
             let _ = state.recent().record(&app, &canonical_path).await;
+            let _ = crate::menu::refresh_app_menu(&app);
         }
     }
     Ok(result)
@@ -897,6 +910,7 @@ pub async fn commit_save_as(
             crate::recent::get_window_active_canonical_path(&state, window.label())
         {
             let _ = state.recent().record(&app, &canonical_path).await;
+            let _ = crate::menu::refresh_app_menu(&app);
         }
     }
     Ok(result)
@@ -1138,15 +1152,14 @@ pub async fn open_in_new_window(
     .await
 }
 
-/// Open a recent file by its opaque id through the global router.
-#[tauri::command]
-pub async fn open_recent(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, AppState>,
-    id: String,
+/// Open a recent file by its opaque id through the global router flow.
+pub(crate) async fn open_recent_flow<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window: Option<&WebviewWindow<R>>,
+    state: &AppState,
+    id: &str,
 ) -> Result<GlobalOpenResult, GlobalOpenError> {
-    let canonical = match state.recent().get_canonical_path(&id) {
+    let canonical = match state.recent().get_canonical_path(id) {
         Some(path) => path,
         None => {
             return Err(GlobalOpenError::Unavailable {
@@ -1156,20 +1169,32 @@ pub async fn open_recent(
     };
 
     if !canonical.exists() || !canonical.is_file() {
-        let _ = state.recent().remove_by_id(&app, &id).await;
+        let _ = state.recent().remove_by_id(app, id).await;
+        let _ = crate::menu::refresh_app_menu(app);
         return Err(GlobalOpenError::Unavailable {
             message: "recent file no longer exists".to_string(),
         });
     }
 
     route_target(
-        &app,
-        &state,
-        Some(&window),
+        app,
+        state,
+        window,
         &canonical,
         OpenRoutingIntent::Global,
     )
     .await
+}
+
+/// Open a recent file by its opaque id through the global router.
+#[tauri::command]
+pub async fn open_recent(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<GlobalOpenResult, GlobalOpenError> {
+    open_recent_flow(&app, Some(&window), &state, &id).await
 }
 
 /// Retrieve the list of recent files (opaque id + display name only). Pure in-memory read.
@@ -1188,8 +1213,20 @@ pub async fn clear_recent(
         .recent()
         .clear(&app)
         .await
-        .map_err(|err| PreferencesError::store_error(err.to_string()))
+        .map_err(|err| PreferencesError::store_error(err.to_string()))?;
+    let _ = crate::menu::refresh_app_menu(&app);
+    Ok(())
 }
+
+/// Retrieve workspace capabilities for the calling window (main vs secondary, go to workspace, show in workspace).
+#[tauri::command]
+pub fn get_window_workspace_capabilities(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> crate::menu::WindowWorkspaceCapabilities {
+    crate::menu::get_window_workspace_capabilities(&state, window.label())
+}
+
 
 /// Resolve native folder picker for choose_workspace_folder.
 async fn pick_workspace_folder_target(
