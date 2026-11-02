@@ -243,8 +243,17 @@ Implement:
 
 - one synchronization-only `AppQuitCoordinator` and one monotonic quit token;
 - `Idle → Sealing → Preparing → Committing` plus global `Preparing → Aborting → Idle` and pre-snapshot `Sealing → Idle` rollback;
+- one token-checked rollback publication that atomically publishes `Idle` with an open route gate only after clearing the external projection, then notifies waiters outside the lock;
 - linearizable `WindowRouteAdmission` with exactly one top-level route lease per potentially window-creating semantic route;
+- include the one-shot zero-static `MainEventsCleared → LaunchNormalWorkspaceMain` creation root under a top-level lease before any `ensure_main`/registration/build work;
 - participant snapshot only after admission is closed and all prior route leases have reached membership-stable outcomes;
+- keep routed Open/New leases through a caller-and-window-instance-bound renderer admission ACK; `Dispatched`/successful event emission alone never releases a lease;
+- renderer listeners synchronously append routed identity work to the existing `identityTail` before reporting admission, so later Quit preparation cannot overtake it;
+- carry the expected immutable destination instance in routed payloads and reject stale-generation events before any renderer enqueue/lifecycle/UI mutation;
+- deduplicate route-admission ids per immutable renderer instance so duplicate delivery cannot enqueue or mutate twice;
+- bind `recovery-error-requested` to the same lease through the existing caller-bound `complete_main_recovery` seam after the renderer synchronously installs its recovery latch;
+- normalize zero-focused native-menu New/Recent/Go onto their unique semantic route roots; keep Open File's pre-picker ensure and post-picker resolved-target route as two explicit lease scopes;
+- capture the destroyed `main` generation before cleanup and publish `Absent` only after exact-instance Bootstrap/Documents/External Open/App Quit cleanup completes;
 - C3 `Routing` requests denied by the closed lease gate return typed `quitting` and retain exact FIFO position;
 - fixed participant labels from `Documents.windows`, with no second window authority;
 - prepare-dispatch barrier before global abort/commit evaluation;
@@ -258,7 +267,7 @@ Implement:
 - C4 prepare/abort listeners join the existing renderer readiness barrier;
 - zero-static-window remains authoritative; legacy static-main helpers are not C4 entry points.
 
-Targeted tests must cover the complete acceptance matrix in `R8_ARCHITECTURE_RECONCILIATION.md §15`, including route-lease linearization/lifetime, Sealing failure rollback, C3 Routing retention, listener readiness, early ACK dispatch barrier, in-flight Close/Destroyed, recovery-error preparation, full abort barrier, stale token/caller handling and exactly-once commit.
+Targeted tests must cover the complete acceptance matrix in `R8_ARCHITECTURE_RECONCILIATION.md §15`, including route-lease linearization/lifetime, routed emit -> pre-enqueue exact-instance validation -> renderer identity-lane admission -> Quit sealing order, caller/instance-bound admission ACK rejection and response-loss behavior, recovery-notification handoff through `complete_main_recovery`, zero-focused native-menu route normalization, zero-static normal-startup lease-first/seal-first plus both admission-reopen paths, generation-bound Destroyed cleanup/publication, Sealing failure rollback, C3 Routing retention, listener readiness, early quit-ACK dispatch barrier, in-flight Close/Destroyed, recovery-error preparation, full abort barrier, stale token/caller handling and exactly-once commit.
 
 **High risk — adversarial review required.**
 
