@@ -175,3 +175,50 @@
   }
 }
 
+/* Print surface contract (R8D2) */
+@media screen {
+  #alizarin-print-surface {
+    display: none !important;
+  }
+}
+
+@media print {
+  /* Hide all interactive application chrome */
+  [data-testid='alizarin-shell'],
+  [data-base-ui-portal],
+  header,
+  nav,
+  aside {
+    display: none !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  #alizarin-print-surface {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
+    font-size: 14pt !important;
+    line-height: 1.6 !important;
+  }
+
+  #alizarin-print-surface h1,
+  #alizarin-print-surface h2,
+  #alizarin-print-surface h3,
+  #alizarin-print-surface pre,
+  #alizarin-print-surface table,
+  #alizarin-print-surface blockquote {
+    page-break-inside: avoid;
+  }
+}
+

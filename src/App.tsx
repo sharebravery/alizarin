@@ -18,6 +18,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { SettingsDialog } from '@/components/SettingsDialog'
 import { countWords } from '@/editor'
+import { renderMarkdownToHtml, triggerSystemPrint, PRINT_SURFACE_ID } from '@/export'
 import { cn } from '@/lib/utils'
 import {
   platform,
@@ -1212,6 +1213,35 @@ function App() {
     }
   }, [])
 
+  const handleExportHtml = useCallback(async () => {
+    const host = editorHostRef.current
+    const controller = controllerRef.current
+    if (!host || !controller) return
+    const read = host.getMarkdown()
+    if (!read.ok) return
+    try {
+      const title = controller.getState().displayPath || 'Untitled'
+      const html = await renderMarkdownToHtml(read.markdown, title)
+      if (typeof platform.windows.exportHtmlFile === 'function') {
+        await platform.windows.exportHtmlFile(html)
+      }
+    } catch (err: unknown) {
+      console.error('Failed to export HTML', err)
+    }
+  }, [])
+
+  const handlePrint = useCallback(async () => {
+    const host = editorHostRef.current
+    if (!host) return
+    const read = host.getMarkdown()
+    if (!read.ok) return
+    try {
+      await triggerSystemPrint(read.markdown)
+    } catch (err: unknown) {
+      console.error('Failed to trigger system print', err)
+    }
+  }, [])
+
   const handleNativeCommand = useCallback(
     (command: NativeCommand) => {
       if (!isReadyRef.current || quitAttemptRef.current !== null) {
@@ -1277,6 +1307,13 @@ function App() {
         case 'show-in-workspace':
           void handleShowInWorkspace()
           break
+        case 'export-html':
+          void handleExportHtml()
+          break
+        case 'export-pdf':
+        case 'print':
+          void handlePrint()
+          break
         default: {
           const _exhaustive: never = command
           break
@@ -1298,6 +1335,8 @@ function App() {
       handleToggleSourceMode,
       handleGoToWorkspace,
       handleShowInWorkspace,
+      handleExportHtml,
+      handlePrint,
     ],
   )
 
@@ -1443,6 +1482,7 @@ function App() {
           onChooseWorkspaceFolder={handleChooseWorkspaceFolder}
         />
       </SidebarProvider>
+      <div id={PRINT_SURFACE_ID} aria-hidden="true" />
     </TooltipProvider>
   )
 }

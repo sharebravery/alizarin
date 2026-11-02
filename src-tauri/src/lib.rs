@@ -44,7 +44,8 @@
 pub mod bootstrap;
 mod commands;
 pub mod documents;
-mod error;
+pub mod error;
+pub mod export;
 pub mod external_open;
 pub mod files;
 mod folder;
@@ -79,7 +80,7 @@ use commands::{
     update_preferences,
     report_window_route_admitted, report_window_route_rejected,
     report_app_quit_prepared, report_app_quit_rejected, report_app_quit_aborted,
-    request_app_quit,
+    request_app_quit, export_html_file,
 };
 #[cfg(feature = "e2e")]
 use commands::{
@@ -325,6 +326,7 @@ pub fn run() {
                 report_app_quit_rejected,
                 report_app_quit_aborted,
                 request_app_quit,
+                export_html_file,
                 $($extra),*
             ]
         };

@@ -82,7 +82,9 @@ export {
   requestAppQuit,
   onAppQuitPrepareRequested,
   onAppQuitAbortRequested,
+  exportHtmlFile,
 } from './windows'
+export type { ExportHtmlResult } from './windows'
 
 
 
@@ -219,6 +221,7 @@ export const platform = {
     requestAppQuit: windows.requestAppQuit,
     onAppQuitPrepareRequested: windows.onAppQuitPrepareRequested,
     onAppQuitAbortRequested: windows.onAppQuitAbortRequested,
+    exportHtmlFile: windows.exportHtmlFile,
   },
   recent: {
     listRecent: recentModule.listRecent,

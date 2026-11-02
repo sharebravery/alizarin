@@ -55,10 +55,13 @@ pub enum NativeCommand {
     ToggleSourceMode,
     GoToWorkspace,
     ShowInWorkspace,
+    ExportHtml,
+    ExportPdf,
+    Print,
 }
 
 /// Parse a clicked menu item ID into an authoritative typed NativeCommand.
-/// Inoperable items (Export, PDF, Print, Quit) and predefined items return None.
+/// Predefined items return None.
 pub fn parse_menu_id_to_command(menu_id: &str) -> Option<NativeCommand> {
     if menu_id.starts_with("recent:") {
         let recent_id = menu_id["recent:".len()..].to_string();
@@ -80,6 +83,9 @@ pub fn parse_menu_id_to_command(menu_id: &str) -> Option<NativeCommand> {
         MENU_TOGGLE_SOURCE_MODE => Some(NativeCommand::ToggleSourceMode),
         MENU_GO_TO_WORKSPACE => Some(NativeCommand::GoToWorkspace),
         MENU_SHOW_IN_WORKSPACE => Some(NativeCommand::ShowInWorkspace),
+        MENU_EXPORT_HTML => Some(NativeCommand::ExportHtml),
+        MENU_EXPORT_PDF => Some(NativeCommand::ExportPdf),
+        MENU_PRINT => Some(NativeCommand::Print),
         _ => None,
     }
 }
@@ -270,19 +276,19 @@ pub fn build_macos_menu_spec(
                 id: MENU_EXPORT_HTML.to_string(),
                 text: "Export as HTML…".to_string(),
                 accelerator: None,
-                enabled: false,
+                enabled: true,
             },
             MenuItemSpec::Item {
                 id: MENU_EXPORT_PDF.to_string(),
                 text: "Export as PDF…".to_string(),
                 accelerator: None,
-                enabled: false,
+                enabled: true,
             },
             MenuItemSpec::Item {
                 id: MENU_PRINT.to_string(),
                 text: "Print…".to_string(),
-                accelerator: None,
-                enabled: false,
+                accelerator: Some("Cmd+P".to_string()),
+                enabled: true,
             },
             MenuItemSpec::Separator,
             MenuItemSpec::Item {
@@ -434,19 +440,19 @@ pub fn build_windows_menu_spec(
                 id: MENU_EXPORT_HTML.to_string(),
                 text: "Export as HTML…".to_string(),
                 accelerator: None,
-                enabled: false,
+                enabled: true,
             },
             MenuItemSpec::Item {
                 id: MENU_EXPORT_PDF.to_string(),
                 text: "Export as PDF…".to_string(),
                 accelerator: None,
-                enabled: false,
+                enabled: true,
             },
             MenuItemSpec::Item {
                 id: MENU_PRINT.to_string(),
                 text: "Print…".to_string(),
-                accelerator: None,
-                enabled: false,
+                accelerator: Some("Ctrl+P".to_string()),
+                enabled: true,
             },
             MenuItemSpec::Separator,
 
@@ -986,10 +992,20 @@ mod tests {
             Some(NativeCommand::ShowInWorkspace)
         );
 
-        // Disabled placeholder items or unrecognized IDs return None
-        assert_eq!(parse_menu_id_to_command(MENU_EXPORT_HTML), None);
-        assert_eq!(parse_menu_id_to_command(MENU_EXPORT_PDF), None);
-        assert_eq!(parse_menu_id_to_command(MENU_PRINT), None);
+        assert_eq!(
+            parse_menu_id_to_command(MENU_EXPORT_HTML),
+            Some(NativeCommand::ExportHtml)
+        );
+        assert_eq!(
+            parse_menu_id_to_command(MENU_EXPORT_PDF),
+            Some(NativeCommand::ExportPdf)
+        );
+        assert_eq!(
+            parse_menu_id_to_command(MENU_PRINT),
+            Some(NativeCommand::Print)
+        );
+
+        // Predefined, quit, or unrecognized IDs return None
         assert_eq!(parse_menu_id_to_command(MENU_QUIT), None);
         assert_eq!(parse_menu_id_to_command("unknown-id"), None);
     }
@@ -1030,6 +1046,9 @@ mod tests {
                 NativeCommand::ShowInWorkspace,
                 "{\"kind\":\"show-in-workspace\"}",
             ),
+            (NativeCommand::ExportHtml, "{\"kind\":\"export-html\"}"),
+            (NativeCommand::ExportPdf, "{\"kind\":\"export-pdf\"}"),
+            (NativeCommand::Print, "{\"kind\":\"print\"}"),
         ];
 
         for (cmd, expected_json) in commands {
@@ -1138,7 +1157,7 @@ mod tests {
                     id: MENU_EXPORT_HTML.to_string(),
                     text: "Export as HTML…".to_string(),
                     accelerator: None,
-                    enabled: false,
+                    enabled: true,
                 }
             );
             assert_eq!(
@@ -1147,7 +1166,7 @@ mod tests {
                     id: MENU_EXPORT_PDF.to_string(),
                     text: "Export as PDF…".to_string(),
                     accelerator: None,
-                    enabled: false,
+                    enabled: true,
                 }
             );
             assert_eq!(
@@ -1155,8 +1174,8 @@ mod tests {
                 MenuItemSpec::Item {
                     id: MENU_PRINT.to_string(),
                     text: "Print…".to_string(),
-                    accelerator: None,
-                    enabled: false,
+                    accelerator: Some("Cmd+P".to_string()),
+                    enabled: true,
                 }
             );
             assert_eq!(
@@ -1275,6 +1294,33 @@ mod tests {
                     id: MENU_OPEN_FILE.to_string(),
                     text: "Open File…".to_string(),
                     accelerator: Some("Ctrl+O".to_string()),
+                    enabled: true,
+                }
+            );
+            assert_eq!(
+                items[7],
+                MenuItemSpec::Item {
+                    id: MENU_EXPORT_HTML.to_string(),
+                    text: "Export as HTML…".to_string(),
+                    accelerator: None,
+                    enabled: true,
+                }
+            );
+            assert_eq!(
+                items[8],
+                MenuItemSpec::Item {
+                    id: MENU_EXPORT_PDF.to_string(),
+                    text: "Export as PDF…".to_string(),
+                    accelerator: None,
+                    enabled: true,
+                }
+            );
+            assert_eq!(
+                items[9],
+                MenuItemSpec::Item {
+                    id: MENU_PRINT.to_string(),
+                    text: "Print…".to_string(),
+                    accelerator: Some("Ctrl+P".to_string()),
                     enabled: true,
                 }
             );

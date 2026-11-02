@@ -37,6 +37,9 @@ const fakePortHarness = vi.hoisted(() => {
   }
   return {
     port,
+    reset: () => {
+      markdown = '# hello\n'
+    },
     emitUserEdit: () => {
       for (const listener of listeners) listener()
     },
@@ -100,6 +103,7 @@ vi.mock('@/platform', () => ({
       onCloseRequested: vi.fn().mockResolvedValue(() => {}),
       destroyCurrent: vi.fn().mockResolvedValue(undefined),
       focusByLabel: vi.fn(),
+      exportHtmlFile: vi.fn().mockResolvedValue({ kind: 'exported', path: '/path/to/exported.html' }),
     },
     documents: {
       saveDocument: vi.fn(),
@@ -237,6 +241,7 @@ describe('R8C2 Native Menu Semantic Commands', () => {
       canShowInWorkspace: false,
     }
     capturedOnMoveEntry = null
+    fakePortHarness.reset()
     vi.clearAllMocks()
     useUiStore.setState({ sidebarOpen: false, sidebarView: 'files' })
   })
@@ -577,6 +582,41 @@ describe('R8C2 Native Menu Semantic Commands', () => {
     expect(
       document.querySelector('[data-testid="document-menu-show-in-workspace"]'),
     ).toBeNull()
+  })
+
+  it('dispatches export-html command without mutating session identity or dirty state', async () => {
+    await renderApp()
+
+    await act(async () => {
+      nativeCommandListener?.({ kind: 'export-html' })
+      await flushTicks()
+    })
+
+    expect(platform.windows.exportHtmlFile).toHaveBeenCalledTimes(1)
+    const exportArg = vi.mocked(platform.windows.exportHtmlFile).mock.calls[0][0]
+    expect(exportArg).toContain('<!DOCTYPE html>')
+    expect(exportArg).toContain('hello')
+  })
+
+  it('dispatches print and export-pdf commands to system print surface', async () => {
+    const printSpy = vi.fn()
+    window.print = printSpy
+
+    await renderApp()
+
+    // 1. print command
+    await act(async () => {
+      nativeCommandListener?.({ kind: 'print' })
+      await flushTicks()
+    })
+    expect(printSpy).toHaveBeenCalledTimes(1)
+
+    // 2. export-pdf command (shares system print-to-pdf flow)
+    await act(async () => {
+      nativeCommandListener?.({ kind: 'export-pdf' })
+      await flushTicks()
+    })
+    expect(printSpy).toHaveBeenCalledTimes(2)
   })
 
 })

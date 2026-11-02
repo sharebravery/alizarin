@@ -57,7 +57,7 @@ use crate::mutation::{
 };
 use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
 use crate::open::{
-    commit_open_core, open_flow, OpenDocumentError, OpenDocumentResult,
+    commit_open_core, OpenDocumentError, OpenDocumentResult,
 };
 use crate::preferences::{PreferencesError, PreferencesUpdate, PreferencesV1};
 use crate::recent::RecentFileDto;
@@ -1085,6 +1085,45 @@ pub fn abort_save_as(
     let res = abort_save_as_core(&state, window.label(), op_id);
     state.external_open().wake_drain();
     res
+}
+
+/// Export HTML file command (R8D1).
+///
+/// Parents the native Save dialog to the invoking `WebviewWindow`,
+/// prompts for a target with default name derived from active document,
+/// and writes the HTML bytes atomically. Does not mutate FileSession or Documents.
+#[tauri::command]
+pub async fn export_html_file(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    html_content: String,
+) -> Result<crate::export::ExportHtmlResult, crate::export::ExportHtmlError> {
+    let default_file_name = crate::export::export_default_file_name(&state, window.label());
+    let picked = app
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Export as HTML")
+        .set_file_name(default_file_name)
+        .add_filter("HTML Document", &["html", "htm"])
+        .blocking_save_file();
+
+    let picked_path = match picked {
+        Some(FilePath::Path(path)) => Some(path),
+        Some(FilePath::Url(url)) => {
+            return Err(crate::export::ExportHtmlError::DialogFailed {
+                message: format!("native Save dialog returned non-file result: {url}"),
+            })
+        }
+        None => None,
+    };
+
+    crate::export::export_html_core(picked_path, &html_content).map_err(|err| {
+        crate::export::ExportHtmlError::WriteFailed {
+            message: err.to_string(),
+        }
+    })
 }
 
 /// Complete an active external open request after the destination window renderer finishes `openRouted`.

@@ -89,6 +89,9 @@ export type NativeCommand =
   | { kind: 'toggle-source-mode' }
   | { kind: 'go-to-workspace' }
   | { kind: 'show-in-workspace' }
+  | { kind: 'export-html' }
+  | { kind: 'export-pdf' }
+  | { kind: 'print' }
 
 export type NativeCommandHandler = (command: NativeCommand) => void
 
@@ -413,4 +416,16 @@ export async function onAppQuitAbortRequested(
     },
   )
   return unlisten
+}
+
+/** Result of an HTML export request. */
+export type ExportHtmlResult =
+  | { kind: 'exported'; path: string }
+  | { kind: 'canceled' }
+
+/**
+ * Export current document to HTML through native Save dialog (R8D1).
+ */
+export function exportHtmlFile(htmlContent: string): Promise<ExportHtmlResult> {
+  return invoke<ExportHtmlResult>('export_html_file', { htmlContent })
 }
