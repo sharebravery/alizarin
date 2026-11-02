@@ -34,6 +34,10 @@ pub struct RoutedOpenPayload {
     pub op_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_request_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_admission_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_window_instance: Option<crate::quit::WindowInstanceId>,
 }
 
 /// Intent of the open routing request.
@@ -87,9 +91,15 @@ pub enum GlobalOpenError {
     Busy { display_path: String },
     WindowCreate { message: String },
     RecoveryError { message: String },
+    Quitting { message: String },
 }
 
 impl GlobalOpenError {
+    pub fn quitting(msg: impl Into<String>) -> Self {
+        Self::Quitting {
+            message: msg.into(),
+        }
+    }
     pub fn unavailable(msg: impl Into<String>) -> Self {
         Self::Unavailable {
             message: msg.into(),
@@ -120,6 +130,7 @@ impl std::fmt::Display for GlobalOpenError {
             Self::Busy { display_path } => write!(f, "target busy: {display_path}"),
             Self::WindowCreate { message } => write!(f, "window creation failed: {message}"),
             Self::RecoveryError { message } => write!(f, "recovery error: {message}"),
+            Self::Quitting { message } => write!(f, "quitting: {message}"),
         }
     }
 }
@@ -569,10 +580,17 @@ pub async fn dispatch_routed_open_to_main<
         }
     }
 
+    let dest_instance = crate::quit::WindowInstanceId::main(
+        created_hidden_main_gen
+            .unwrap_or_else(|| state.coordinator().generation()),
+    );
+
     let payload = RoutedOpenPayload {
         kind: "routed",
         op_id,
         external_request_id,
+        route_admission_id: None,
+        expected_window_instance: Some(dest_instance),
     };
 
     if let Err(err) = emit_fn(dest_window, "open-routed-requested", payload) {
@@ -701,10 +719,14 @@ pub fn dispatch_routed_open_to_secondary<
         }
     }
 
+    let dest_instance = crate::quit::WindowInstanceId::editor(dest_window);
+
     let payload = RoutedOpenPayload {
         kind: "routed",
         op_id,
         external_request_id,
+        route_admission_id: None,
+        expected_window_instance: Some(dest_instance),
     };
 
     if let Err(err) = emit_fn(dest_window, "open-routed-requested", payload) {

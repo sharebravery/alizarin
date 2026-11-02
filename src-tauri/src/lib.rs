@@ -55,6 +55,7 @@ mod mutation;
 mod new;
 pub mod open;
 pub mod preferences;
+pub mod quit;
 pub mod recent;
 mod recovery;
 pub mod router;
@@ -76,6 +77,9 @@ use commands::{
     present_bootstrapping_main, complete_main_recovery, cancel_main_recovery,
     route_new_document, save_as_document, save_document, show_in_workspace, trash_entry,
     update_preferences,
+    report_window_route_admitted, report_window_route_rejected,
+    report_app_quit_prepared, report_app_quit_rejected, report_app_quit_aborted,
+    request_app_quit,
 };
 #[cfg(feature = "e2e")]
 use commands::{
@@ -224,6 +228,7 @@ pub fn run() {
                         cleanup_destroyed_window(&state, &label);
                     }
                     state.external_open().on_window_destroyed(&label);
+                    state.app_quit().handle_window_destroyed(&label);
                     let _ = crate::menu::refresh_app_menu(window.app_handle());
                 }
                 _ => {}
@@ -314,6 +319,12 @@ pub fn run() {
                 present_bootstrapping_main,
                 complete_main_recovery,
                 cancel_main_recovery,
+                report_window_route_admitted,
+                report_window_route_rejected,
+                report_app_quit_prepared,
+                report_app_quit_rejected,
+                report_app_quit_aborted,
+                request_app_quit,
                 $($extra),*
             ]
         };
@@ -364,15 +375,28 @@ pub fn run() {
                     let handle = app_handle.clone();
                     tauri::async_runtime::spawn(async move {
                         let state = handle.state::<AppState>();
-                        let _ = crate::commands::ensure_main_flow(&handle, &state).await;
+                        if let Ok(lease) = state.app_quit().wait_and_acquire_route_lease() {
+                            let _ = crate::commands::ensure_main_flow(&handle, &state).await;
+                            lease.release_direct();
+                        }
                     });
                 }
             }
         }
         tauri::RunEvent::ExitRequested { api, .. } => {
             let state = app_handle.state::<AppState>();
-            if crate::external_open::should_prevent_exit_for_external_work(state.external_open()) {
-                api.prevent_exit();
+            match state.app_quit().current_phase() {
+                crate::quit::AppQuitPhase::Committing { .. } => {
+                    // Approved exit
+                }
+                _ => {
+                    api.prevent_exit();
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = handle.state::<AppState>();
+                        crate::quit::begin_app_quit_flow(&handle, &state).await;
+                    });
+                }
             }
         }
         _ => {}

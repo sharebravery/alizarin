@@ -504,6 +504,9 @@ pub async fn open_document(
         Err(GlobalOpenError::RecoveryError { message }) => {
             Err(OpenDocumentError::recovery_error(message))
         }
+        Err(GlobalOpenError::Quitting { message }) => {
+            Err(OpenDocumentError::read_failed_message(message))
+        }
     }
 }
 
@@ -1159,17 +1162,18 @@ where
     Ok(())
 }
 
-/// Complete a pending main recovery request, restoring readiness.
+/// Complete a pending main recovery request, restoring readiness (§4.3).
 #[tauri::command]
 pub async fn complete_main_recovery(
     window: WebviewWindow,
     state: State<'_, AppState>,
     request_id: u64,
+    route_admission_id: Option<u64>,
 ) -> CommandResult<()> {
     let caller_label = window.label().to_string();
     let caller_generation = crate::bootstrap::parse_window_bootstrap_generation(&window)?;
     
-    complete_main_recovery_core(
+    let res = complete_main_recovery_core(
         &state,
         &caller_label,
         caller_generation,
@@ -1182,7 +1186,21 @@ pub async fn complete_main_recovery(
             window.set_focus().map_err(|e| CommandError::window_create(format!("{e}")))?;
             Ok(())
         }
-    )
+    );
+
+    if let Some(admission_id) = route_admission_id {
+        let caller_instance = crate::quit::WindowInstanceId {
+            label: caller_label,
+            generation: Some(caller_generation),
+        };
+        if res.is_ok() {
+            let _ = state.app_quit().report_window_route_admitted(admission_id, &caller_instance);
+        } else {
+            let _ = state.app_quit().report_window_route_rejected(admission_id, &caller_instance);
+        }
+    }
+
+    res
 }
 
 /// Cancel a pending main recovery request.
@@ -1527,6 +1545,106 @@ async fn pick_workspace_folder_target(
         ))),
         None => Ok(None),
     }
+}
+
+/// Report that the renderer synchronously admitted the routed operation (§4.3).
+#[tauri::command]
+pub fn report_window_route_admitted(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    route_admission_id: u64,
+) -> CommandResult<()> {
+    let caller_label = window.label().to_string();
+    let caller_gen = if caller_label == "main" {
+        Some(crate::bootstrap::parse_window_bootstrap_generation(&window)?)
+    } else {
+        None
+    };
+    let caller_instance = crate::quit::WindowInstanceId {
+        label: caller_label,
+        generation: caller_gen,
+    };
+    state
+        .app_quit()
+        .report_window_route_admitted(route_admission_id, &caller_instance)
+        .map_err(|e| CommandError::quitting(e.reason))
+}
+
+/// Report that the renderer rejected the routed operation (§4.3).
+#[tauri::command]
+pub fn report_window_route_rejected(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    route_admission_id: u64,
+) -> CommandResult<()> {
+    let caller_label = window.label().to_string();
+    let caller_gen = if caller_label == "main" {
+        Some(crate::bootstrap::parse_window_bootstrap_generation(&window)?)
+    } else {
+        None
+    };
+    let caller_instance = crate::quit::WindowInstanceId {
+        label: caller_label,
+        generation: caller_gen,
+    };
+    state
+        .app_quit()
+        .report_window_route_rejected(route_admission_id, &caller_instance)
+        .map_err(|e| CommandError::quitting(e.reason))
+}
+
+/// Report that a participant window has prepared for quit (§9).
+#[tauri::command]
+pub fn report_app_quit_prepared<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    token: u64,
+) -> CommandResult<()> {
+    let label = window.label();
+    let res = state.app_quit().report_app_quit_prepared(token, label);
+    crate::quit::handle_prepare_evaluation(&app, &state, res, token);
+    Ok(())
+}
+
+/// Report that a participant window has rejected quit preparation (§9).
+#[tauri::command]
+pub fn report_app_quit_rejected<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    token: u64,
+) -> CommandResult<()> {
+    let label = window.label();
+    let res = state.app_quit().report_app_quit_rejected(token, label);
+    crate::quit::handle_prepare_evaluation(&app, &state, res, token);
+    Ok(())
+}
+
+/// Report that a participant window has aborted quit (§10).
+#[tauri::command]
+pub fn report_app_quit_aborted<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    token: u64,
+) -> CommandResult<()> {
+    let label = window.label();
+    let res = state.app_quit().report_app_quit_aborted(token, label);
+    if res == crate::quit::AbortEvaluationResult::CompletedIdle {
+        state.external_open().set_quit_preparing(false);
+        state.external_open().wake_drain();
+    }
+    Ok(())
+}
+
+/// Request app-wide quit from UI or native action (§11).
+#[tauri::command]
+pub async fn request_app_quit<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> CommandResult<()> {
+    crate::quit::begin_app_quit_flow(&app, &state).await;
+    Ok(())
 }
 
 #[cfg(test)]

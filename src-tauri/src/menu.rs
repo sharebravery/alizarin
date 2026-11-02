@@ -228,7 +228,7 @@ pub fn build_macos_menu_spec(
                 id: MENU_QUIT.to_string(),
                 text: "Quit Alizarin".to_string(),
                 accelerator: Some("Cmd+Q".to_string()),
-                enabled: false,
+                enabled: true,
             },
         ],
     };
@@ -467,7 +467,7 @@ pub fn build_windows_menu_spec(
                 id: MENU_QUIT.to_string(),
                 text: "Exit".to_string(),
                 accelerator: None,
-                enabled: false,
+                enabled: true,
             },
         ],
     };
@@ -743,6 +743,15 @@ pub fn refresh_app_menu<R: Runtime>(app: &AppHandle<R>) -> Result<(), tauri::Err
 
 pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEvent) {
     let menu_id = event.id().as_ref();
+    if menu_id == MENU_QUIT {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(state) = app_clone.try_state::<crate::state::AppState>() {
+                crate::quit::begin_app_quit_flow(&app_clone, &state).await;
+            }
+        });
+        return;
+    }
     let command = match parse_menu_id_to_command(menu_id) {
         Some(cmd) => cmd,
         None => return,
@@ -1080,7 +1089,7 @@ mod tests {
                     id: MENU_QUIT.to_string(),
                     text: "Quit Alizarin".to_string(),
                     accelerator: Some("Cmd+Q".to_string()),
-                    enabled: false,
+                    enabled: true,
                 }
             );
         }
@@ -1294,7 +1303,7 @@ mod tests {
                     id: MENU_QUIT.to_string(),
                     text: "Exit".to_string(),
                     accelerator: None,
-                    enabled: false,
+                    enabled: true,
                 }
             );
         }

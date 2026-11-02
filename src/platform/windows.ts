@@ -56,6 +56,11 @@ export interface RoutedOpenPayload {
   kind: 'routed'
   opId: string
   externalRequestId?: number
+  routeAdmissionId?: number
+  expectedWindowInstance?: {
+    label: string
+    generation?: number
+  }
 }
 
 export interface WorkspaceRevealPlan {
@@ -156,6 +161,11 @@ export async function onOpenRoutedRequested(
  */
 export interface RecoveryRequestPayload {
   requestId: number
+  routeAdmissionId?: number
+  expectedWindowInstance?: {
+    label: string
+    generation?: number
+  }
 }
 
 /**
@@ -178,8 +188,8 @@ export async function onRecoveryErrorRequested(
  * Complete a main window recovery request, restoring readiness.
  * Caller identity is derived strictly from the invoking WebviewWindow.
  */
-export function completeMainRecovery(requestId: number): Promise<void> {
-  return invoke<void>('complete_main_recovery', { requestId })
+export function completeMainRecovery(requestId: number, routeAdmissionId?: number): Promise<void> {
+  return invoke<void>('complete_main_recovery', { requestId, routeAdmissionId })
 }
 
 /**
@@ -329,4 +339,78 @@ export async function focusByLabel(label: string): Promise<void> {
     throw new Error(`window not found: ${label}`)
   }
   await window.setFocus()
+}
+
+/**
+ * Report that the destination window synchronously admitted the routed operation (§4.3).
+ */
+export function reportWindowRouteAdmitted(routeAdmissionId: number): Promise<void> {
+  return invoke<void>('report_window_route_admitted', { routeAdmissionId })
+}
+
+/**
+ * Report that the destination window rejected the routed operation due to instance mismatch (§4.3).
+ */
+export function reportWindowRouteRejected(routeAdmissionId: number): Promise<void> {
+  return invoke<void>('report_window_route_rejected', { routeAdmissionId })
+}
+
+/**
+ * Report that this participant window has successfully prepared for app-wide quit (§9).
+ */
+export function reportAppQuitPrepared(token: number): Promise<void> {
+  return invoke<void>('report_app_quit_prepared', { token })
+}
+
+/**
+ * Report that this participant window rejected app-wide quit preparation (§9).
+ */
+export function reportAppQuitRejected(token: number): Promise<void> {
+  return invoke<void>('report_app_quit_rejected', { token })
+}
+
+/**
+ * Report that this participant window has aborted app-wide quit (§10).
+ */
+export function reportAppQuitAborted(token: number): Promise<void> {
+  return invoke<void>('report_app_quit_aborted', { token })
+}
+
+/**
+ * Trigger app-wide quit flow (§11).
+ */
+export function requestAppQuit(): Promise<void> {
+  return invoke<void>('request_app_quit')
+}
+
+/**
+ * Subscribe to app-quit-prepare-requested events (§7).
+ */
+export async function onAppQuitPrepareRequested(
+  handler: (payload: { token: number }) => Promise<void> | void,
+): Promise<WindowUnlisten> {
+  const window = getCurrentWindow()
+  const unlisten = await window.listen<{ token: number }>(
+    'app-quit-prepare-requested',
+    (event) => {
+      void handler(event.payload)
+    },
+  )
+  return unlisten
+}
+
+/**
+ * Subscribe to app-quit-abort-requested events (§10).
+ */
+export async function onAppQuitAbortRequested(
+  handler: (payload: { token: number }) => Promise<void> | void,
+): Promise<WindowUnlisten> {
+  const window = getCurrentWindow()
+  const unlisten = await window.listen<{ token: number }>(
+    'app-quit-abort-requested',
+    (event) => {
+      void handler(event.payload)
+    },
+  )
+  return unlisten
 }

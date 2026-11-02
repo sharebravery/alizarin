@@ -44,6 +44,8 @@ vi.mock('../src/platform', async () => {
         onRecoveryErrorRequested: vi.fn(),
         completeMainRecovery: vi.fn(),
         cancelMainRecovery: vi.fn(),
+        onAppQuitPrepareRequested: vi.fn(),
+        onAppQuitAbortRequested: vi.fn(),
       },
       preferences: {
         ...actual.platform.preferences,
@@ -111,6 +113,8 @@ describe('R8C3 external open and routed completion', () => {
     vi.mocked(platform.windows.onWorkspaceRevealRequested).mockResolvedValue(() => {})
     vi.mocked(platform.windows.onNativeCommandRequested).mockResolvedValue(() => {})
     vi.mocked(platform.windows.onNewDocumentRequested).mockResolvedValue(() => {})
+    vi.mocked(platform.windows.onAppQuitPrepareRequested).mockResolvedValue(() => {})
+    vi.mocked(platform.windows.onAppQuitAbortRequested).mockResolvedValue(() => {})
     vi.mocked(platform.windows.onCloseRequested).mockResolvedValue(() => {})
   })
 

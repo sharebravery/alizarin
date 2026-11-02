@@ -698,6 +698,71 @@ export class DocumentLifecycleController {
   }
 
   /**
+   * Prepare this document for app-wide quit (R8C4, R8_ARCHITECTURE_RECONCILIATION.md §8).
+   *
+   * Queues on the existing identity lane and reuses existing primitives:
+   * makes the editor readonly, promotes/drains pending writes, and runs
+   * the quiet protection gate for the exact latest revision.
+   */
+  prepareAppQuit(): Promise<{ ok: boolean; recovery: boolean; readonlyEstablished: boolean }> {
+    if (this.recoveryError) {
+      return Promise.resolve({ ok: true, recovery: true, readonlyEstablished: false })
+    }
+    return this.enqueueIdentity(async () => {
+      if (this.recoveryError) {
+        return { ok: true, recovery: true, readonlyEstablished: false }
+      }
+      const port = this.port
+      if (port === null) {
+        return { ok: false, recovery: false, readonlyEstablished: false }
+      }
+      let readonlyEstablished = false
+      const readonlyResult = this.safeSetEditable(port, false)
+      if (readonlyResult.ok) {
+        readonlyEstablished = true
+      }
+
+      this.promoteAutosaveToWriteLane()
+      await this.drainWriteLane()
+
+      if (this.recoveryError) {
+        return { ok: true, recovery: true, readonlyEstablished }
+      }
+
+      const read = port.getMarkdown()
+      if (!read.ok) {
+        return { ok: false, recovery: false, readonlyEstablished }
+      }
+
+      const gateResult = await this.runQuietProtectionGate(port, read.markdown)
+      if (gateResult !== 'proceed') {
+        return { ok: false, recovery: false, readonlyEstablished }
+      }
+
+      // Prepared healthy window keeps editor readonly until commit/abort
+      return { ok: true, recovery: false, readonlyEstablished }
+    })
+  }
+
+  /**
+   * Abort app-wide quit on this document (R8C4, R8_ARCHITECTURE_RECONCILIATION.md §10).
+   *
+   * Queues on the same identity lane behind any running preparation.
+   * Restores editable state if this attempt established readonly and
+   * the document is not in recovery error.
+   */
+  abortAppQuit(wasReadonly: boolean): Promise<void> {
+    return this.enqueueIdentity(async () => {
+      if (!this.recoveryError && wasReadonly && this.port !== null) {
+        this.safeSetEditable(this.port, true)
+        if (this.state.dirty) {
+          this.armAutosave()
+        }
+      }
+    })
+  }
+
+  /**
    * Rename one Rust-issued Files entry through the existing identity lane.
    * Rust remains the path/FileSession authority. If the entry is this
    * window's active Markdown file, the returned session id must match the
