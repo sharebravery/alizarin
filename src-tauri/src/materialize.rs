@@ -113,6 +113,7 @@ impl MaterializeUntitledError {
 }
 
 /// Resolve default workspace root directory via unified workspace resolver.
+#[allow(dead_code)]
 pub fn resolve_default_workspace_dir<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> Result<PathBuf, MaterializeUntitledError> {
@@ -121,6 +122,7 @@ pub fn resolve_default_workspace_dir<R: tauri::Runtime>(
 }
 
 /// Core directory creation and canonicalization given a base documents directory via unified resolver.
+#[allow(dead_code)]
 pub fn resolve_default_workspace_dir_at(
     base_dir: &Path,
 ) -> Result<PathBuf, MaterializeUntitledError> {

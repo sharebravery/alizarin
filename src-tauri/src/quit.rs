@@ -104,6 +104,7 @@ pub enum WindowRouteLeasePhase {
 /// Recorded lease tracking entry.
 #[derive(Debug, Clone)]
 struct TrackedLease {
+    #[allow(dead_code)]
     lease_id: u64,
     destination_instance: Option<WindowInstanceId>,
     phase: WindowRouteLeasePhase,

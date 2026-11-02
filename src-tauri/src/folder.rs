@@ -65,6 +65,7 @@ pub enum FolderChildKind {
 }
 
 /// Typed outcome of `open_folder` (R6_FOLDER_SIDEBAR.md §10).
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(
     tag = "kind",
@@ -99,6 +100,7 @@ pub enum ListFolderChildrenResult {
 /// user copy (DOCUMENT_LIFECYCLE.md §13). Folder errors never enter document
 /// `recovery-error` on the renderer side unless authoritative document state
 /// is actually unsafe; these kinds are the folder surface's typed failures.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(
     tag = "kind",
@@ -114,6 +116,7 @@ pub enum OpenFolderError {
     RecoveryError { message: String },
 }
 
+#[allow(dead_code)]
 impl OpenFolderError {
     fn read_failed(message: impl Into<String>) -> Self {
         OpenFolderError::ReadFailed {
@@ -280,6 +283,7 @@ impl PrepareFolderEntryError {
 /// `picked` is the picker's resolved selection (`None` = canceled). This
 /// seam keeps the cancel contract testable without a Tauri runtime: cancel
 /// returns `Canceled` and touches no state, no lane and no file.
+#[allow(dead_code)]
 pub fn open_folder_flow(
     state: &AppState,
     caller: &str,
@@ -299,6 +303,7 @@ pub fn open_folder_flow(
 /// never across filesystem work (FILE_SAFETY.md §7-8). Only the caller
 /// window's `folder` field changes - other windows and the caller's active
 /// document are untouched.
+#[allow(dead_code)]
 pub fn open_folder_core(
     state: &AppState,
     caller: &str,
@@ -757,6 +762,7 @@ pub(crate) fn display_name(root: &Path) -> String {
 }
 
 /// `symlink_metadata`-based directory check (does not follow symlinks).
+#[allow(dead_code)]
 fn is_directory(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .map(|meta| meta.file_type().is_dir())
