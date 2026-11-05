@@ -192,7 +192,39 @@ function App() {
     let cancelled = false
     let unlisten: (() => void) | null = null
     void platform.windows
-      .onNewDocumentRequested(() => {
+      .onNewDocumentRequested((payload) => {
+        if (cancelled) return
+
+        // 1. Instance validation
+        if (payload?.expectedWindowInstance) {
+          const currentId = identityRef.current
+          const match =
+            currentId !== null &&
+            payload.expectedWindowInstance.label === currentId.label &&
+            (payload.expectedWindowInstance.label !== 'main' ||
+              payload.expectedWindowInstance.generation === currentId.bootstrapTicket)
+          if (!match) {
+            if (typeof payload.routeAdmissionId === 'number') {
+              void platform.windows.reportWindowRouteRejected?.(payload.routeAdmissionId)
+            }
+            return
+          }
+        }
+
+        // 2. Deduplication guard
+        if (typeof payload?.routeAdmissionId === 'number') {
+          if (admittedRouteIdsRef.current.has(payload.routeAdmissionId)) {
+            void platform.windows.reportWindowRouteAdmitted?.(payload.routeAdmissionId)
+            return
+          }
+          admittedRouteIdsRef.current.add(payload.routeAdmissionId)
+        }
+
+        // 3. Report admission ACK
+        if (typeof payload?.routeAdmissionId === 'number') {
+          void platform.windows.reportWindowRouteAdmitted?.(payload.routeAdmissionId)
+        }
+
         void controllerRef.current?.newDocument()
       })
       .then((cleanup) => {
@@ -415,6 +447,15 @@ function App() {
               return
             }
           }
+
+          if (typeof payload.routeAdmissionId === 'number') {
+            if (admittedRouteIdsRef.current.has(payload.routeAdmissionId)) {
+              void platform.windows.reportWindowRouteAdmitted?.(payload.routeAdmissionId)
+              return
+            }
+            admittedRouteIdsRef.current.add(payload.routeAdmissionId)
+          }
+
           controllerRef.current?.reportRecoveryError()
           if (typeof platform.windows?.completeMainRecovery === 'function') {
             try {
@@ -457,6 +498,7 @@ function App() {
 
   // 2f. Install app-quit-prepare-requested listener before reporting ready (R8C4 §13)
   useEffect(() => {
+    if (windowLabel === null) return
     let cancelled = false
     let unlisten: (() => void) | undefined
     if (typeof platform.windows?.onAppQuitPrepareRequested === 'function') {
@@ -464,8 +506,10 @@ function App() {
         .onAppQuitPrepareRequested(async ({ token }) => {
           if (cancelled) return
           quitAttemptRef.current = { token, phase: 'preparing', readonly: false }
-          if (controllerRef.current) {
-            const res = await controllerRef.current.prepareAppQuit()
+          const controller = controllerRef.current
+          if (controller) {
+            controller.installQuitAttempt(token)
+            const res = await controller.prepareAppQuit(token)
             if (res.readonlyEstablished && quitAttemptRef.current) {
               quitAttemptRef.current.readonly = true
             }
@@ -502,19 +546,23 @@ function App() {
       setQuitPrepareListenerReady(false)
       unlisten?.()
     }
-  }, [])
+  }, [windowLabel])
 
   // 2g. Install app-quit-abort-requested listener before reporting ready (R8C4 §13)
   useEffect(() => {
+    if (windowLabel === null) return
     let cancelled = false
     let unlisten: (() => void) | undefined
     if (typeof platform.windows?.onAppQuitAbortRequested === 'function') {
       void platform.windows
         .onAppQuitAbortRequested(async ({ token }) => {
           if (cancelled) return
-          const wasReadonly = quitAttemptRef.current?.readonly ?? false
-          if (controllerRef.current) {
-            await controllerRef.current.abortAppQuit(wasReadonly)
+          if (quitAttemptRef.current) {
+            quitAttemptRef.current.phase = 'aborting'
+          }
+          const controller = controllerRef.current
+          if (controller) {
+            await controller.abortAppQuit(token)
           }
           quitAttemptRef.current = null
           void platform.windows.reportAppQuitAborted?.(token)
@@ -542,7 +590,7 @@ function App() {
       setQuitAbortListenerReady(false)
       unlisten?.()
     }
-  }, [])
+  }, [windowLabel])
 
   // 3. Report ready when all required readiness criteria are met
   useEffect(() => {
@@ -1247,7 +1295,7 @@ function App() {
       if (!isReadyRef.current || quitAttemptRef.current !== null) {
         return
       }
-      if (blockingDialogOpenRef.current && command.kind !== 'close-window') {
+      if (blockingDialogOpenRef.current) {
         return
       }
       switch (command.kind) {
@@ -1342,6 +1390,121 @@ function App() {
 
   const handleNativeCommandRef = useRef(handleNativeCommand)
   handleNativeCommandRef.current = handleNativeCommand
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // 1. Block dangerous browser shortcuts (reload, browser find)
+      if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && (e.key === 'r' || e.key === 'R'))) {
+        e.preventDefault()
+        return
+      }
+      if (e.key === 'F3' || ((e.ctrlKey || e.metaKey) && (e.key === 'g' || e.key === 'G') && !e.shiftKey)) {
+        e.preventDefault()
+        return
+      }
+
+      const isMod = e.metaKey || e.ctrlKey
+      if (!isMod) return
+
+      if (blockingDialogOpenRef.current) {
+        return
+      }
+
+      const key = e.key.toLowerCase()
+
+      // Cmd/Ctrl + S
+      if (key === 's') {
+        e.preventDefault()
+        if (e.shiftKey) {
+          handleNativeCommandRef.current?.({ kind: 'save-as' })
+        } else {
+          handleNativeCommandRef.current?.({ kind: 'save' })
+        }
+        return
+      }
+
+      // Cmd/Ctrl + N
+      if (key === 'n' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'new-document' })
+        return
+      }
+
+      // Cmd/Ctrl + O
+      if (key === 'o' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'open-file' })
+        return
+      }
+
+      // Cmd/Ctrl + W
+      if (key === 'w' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'close-window' })
+        return
+      }
+
+      // Cmd/Ctrl + P
+      if (key === 'p' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'print' })
+        return
+      }
+
+      // Cmd/Ctrl + ,
+      if (key === ',' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'settings' })
+        return
+      }
+
+      // Cmd/Ctrl + /
+      if (key === '/' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'toggle-source-mode' })
+        return
+      }
+
+      // Cmd/Ctrl + Shift + L (Toggle Sidebar)
+      if (key === 'l' && e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'toggle-sidebar' })
+        return
+      }
+
+      // Cmd/Ctrl + Shift + H (Go to Workspace)
+      if (key === 'h' && e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'go-to-workspace' })
+        return
+      }
+
+      // Cmd/Ctrl + F (Find)
+      if (key === 'f' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'find' })
+        return
+      }
+
+      // Option+Cmd+F (Mac) or Ctrl+H (Win/Linux) (Replace)
+      // Note: macOS Cmd+H is native "Hide Alizarin" and must NOT be intercepted.
+      if (key === 'f' && e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'replace' })
+        return
+      }
+      if (key === 'h' && !e.metaKey && e.ctrlKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'replace' })
+        return
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [])
 
 
   const bindDocumentPort = useCallback((port: DocumentPort) => {

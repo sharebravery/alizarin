@@ -43,6 +43,7 @@ if apps.isEmpty {
     fputs("ERROR: No running Alizarin application process found.\n", stderr)
     exit(3)
 }
+let appPids = Set(apps.map { $0.processIdentifier })
 for app in apps {
     app.activate()
 }
@@ -53,7 +54,8 @@ var windowOrigin: CGPoint?
 if let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
     for w in windowList {
         let owner = w[kCGWindowOwnerName as String] as? String ?? ""
-        if owner.lowercased().contains("alizarin") {
+        let ownerPID = w[kCGWindowOwnerPID as String] as? pid_t ?? 0
+        if appPids.contains(ownerPID) || owner.lowercased().contains("alizarin") {
             if let boundsDict = w[kCGWindowBounds as String] as? [String: Any],
                let x = boundsDict["X"] as? Double,
                let y = boundsDict["Y"] as? Double,

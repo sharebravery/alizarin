@@ -747,7 +747,7 @@ pub fn refresh_app_menu<R: Runtime>(app: &AppHandle<R>) -> Result<(), tauri::Err
 
 
 
-pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEvent) {
+pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let menu_id = event.id().as_ref();
     if menu_id == MENU_QUIT {
         let app_clone = app.clone();
@@ -776,10 +776,33 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::Men
             let app_clone = app.clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(state) = app_clone.try_state::<crate::state::AppState>() {
-                    if let Ok(res) = crate::commands::ensure_main_flow(&app_clone, &state).await {
-                        if let Some(main) = app_clone.get_webview_window(&res.label) {
-                            let _ = main.emit("native-command-requested", &command);
+                    match command {
+                        NativeCommand::NewDocument => {
+                            let _ = crate::commands::route_new_document(app_clone.clone(), state).await;
                         }
+                        NativeCommand::GoToWorkspace => {
+                            let _ = crate::commands::go_to_workspace(app_clone.clone(), state).await;
+                        }
+                        NativeCommand::OpenRecent { recent_id } => {
+                            if let Some(path) = state.recent().get_canonical_path(&recent_id) {
+                                let _ = crate::router::route_target_with_request(
+                                    &app_clone,
+                                    &state,
+                                    &path,
+                                    crate::router::OpenRoutingIntent::Global,
+                                    None,
+                                )
+                                .await;
+                            }
+                        }
+                        NativeCommand::OpenFile => {
+                            if let Ok(res) = crate::commands::ensure_main_flow(&app_clone, &state).await {
+                                if let Some(main) = app_clone.get_webview_window(&res.label) {
+                                    let _ = main.emit("native-command-requested", &command);
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             });

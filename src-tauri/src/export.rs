@@ -12,14 +12,14 @@
 use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
-use crate::files::{atomic_write, FileError};
+use crate::files::atomic_write;
 use crate::state::AppState;
 
 /// Result of an HTML export operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ExportHtmlResult {
-    Exported { path: String },
+    Exported,
     Canceled,
 }
 
@@ -70,19 +70,37 @@ pub fn export_default_file_name(state: &AppState, caller: &str) -> String {
 /// Core HTML export logic decoupled from native UI dialog.
 /// Writes HTML bytes atomically to the target path if selected.
 pub fn export_html_core(
+    state: &AppState,
     picked: Option<PathBuf>,
     html_content: &str,
-) -> Result<ExportHtmlResult, FileError> {
+) -> Result<ExportHtmlResult, ExportHtmlError> {
     let target = match picked {
         Some(path) => path,
         None => return Ok(ExportHtmlResult::Canceled),
     };
 
-    atomic_write(&target, html_content.as_bytes())?;
+    // 1. Path lane acquisition for file I/O serialization
+    let lane_guard = state.path_lanes().acquire(&target);
+    let _lane_lock = lane_guard.lock();
 
-    Ok(ExportHtmlResult::Exported {
-        path: target.to_string_lossy().into_owned(),
-    })
+    // 2. Reject if target is currently an active FileSession or owned path in Documents
+    {
+        let docs = state.lock_documents().map_err(|_| ExportHtmlError::WriteFailed {
+            message: "documents lock poisoned".to_string(),
+        })?;
+        if docs.owner_of(&target).is_some() || docs.pending_op_targeting(&target).is_some() {
+            return Err(ExportHtmlError::WriteFailed {
+                message: "cannot export HTML over an active document file".to_string(),
+            });
+        }
+    }
+
+    // 3. Atomic file write
+    atomic_write(&target, html_content.as_bytes()).map_err(|e| ExportHtmlError::WriteFailed {
+        message: e.to_string(),
+    })?;
+
+    Ok(ExportHtmlResult::Exported)
 }
 
 #[cfg(test)]
@@ -156,23 +174,20 @@ mod tests {
 
     #[test]
     fn export_html_core_canceled_returns_canceled_without_io() {
-        let result = export_html_core(None, "<html>hello</html>").expect("core run");
+        let state = AppState::new();
+        let result = export_html_core(&state, None, "<html>hello</html>").expect("core run");
         assert_eq!(result, ExportHtmlResult::Canceled);
     }
 
     #[test]
     fn export_html_core_writes_atomically_and_preserves_content() {
+        let state = AppState::new();
         let dir = test_dir("atomic-write");
         let target = dir.join("exported.html");
         let html = "<!DOCTYPE html><html><body><h1>Hello</h1></body></html>";
 
-        let result = export_html_core(Some(target.clone()), html).expect("export success");
-        assert_eq!(
-            result,
-            ExportHtmlResult::Exported {
-                path: target.to_string_lossy().into_owned()
-            }
-        );
+        let result = export_html_core(&state, Some(target.clone()), html).expect("export success");
+        assert_eq!(result, ExportHtmlResult::Exported);
 
         let written = fs::read_to_string(&target).expect("read written file");
         assert_eq!(written, html);
@@ -180,14 +195,52 @@ mod tests {
 
     #[test]
     fn export_html_core_returns_typed_failure_for_unwritable_path() {
+        let state = AppState::new();
         let dir = test_dir("unwritable");
         // Pointing into a non-existent parent directory will fail atomic_write
         let target = dir.join("non_existent_subdir").join("export.html");
 
-        let err = export_html_core(Some(target), "content").unwrap_err();
+        let err = export_html_core(&state, Some(target), "content").unwrap_err();
         match err {
-            FileError::InvalidTarget { .. } | FileError::WriteFailed { .. } => {}
-            other => panic!("expected InvalidTarget or WriteFailed, got: {:?}", other),
+            ExportHtmlError::WriteFailed { .. } => {}
+            other => panic!("expected WriteFailed, got: {:?}", other),
         }
+    }
+
+    #[test]
+    fn export_html_core_rejects_active_document_path() {
+        let state = AppState::new();
+        let dir = test_dir("active-doc-guard");
+        let doc_file = dir.join("active.md");
+        fs::write(&doc_file, "# Active Doc").unwrap();
+        let canonical = canonicalize_existing(&doc_file).unwrap();
+
+        state
+            .lock_documents()
+            .unwrap()
+            .register_window("editor-1".to_string())
+            .unwrap();
+
+        let session = FileSession {
+            id: Uuid::new_v4(),
+            canonical_path: canonical.clone(),
+            baseline: DiskSnapshot {
+                exists: true,
+                size: Some(12),
+                modified: None,
+                raw_fingerprint: None,
+            },
+            envelope: TextEnvelope::new_default(),
+        };
+
+        state
+            .lock_documents()
+            .unwrap()
+            .attach_session(&"editor-1".to_string(), session)
+            .unwrap();
+
+        let err = export_html_core(&state, Some(canonical), "<html>hacked</html>").unwrap_err();
+        assert!(matches!(err, ExportHtmlError::WriteFailed { .. }));
+        assert_eq!(fs::read_to_string(&doc_file).unwrap(), "# Active Doc");
     }
 }

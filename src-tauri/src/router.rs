@@ -278,11 +278,20 @@ pub async fn route_target_with_request_and_emitter<
     }
 
     // 4 & 5. Ensure main flow if routing to main
+    let lease = state
+        .app_quit()
+        .acquire_route_lease()
+        .map_err(|e| GlobalOpenError::quitting(e.reason))?;
+
     let created_hidden_main_gen: Option<u64> = if route_to_main {
         if state.coordinator().status() == crate::bootstrap::MainBootstrapStatus::Absent {
-            let _ensure_res = crate::commands::ensure_main_hidden_flow(app, state)
-                .await
-                .map_err(|err| GlobalOpenError::window_create(format!("{err:?}")))?;
+            let _ensure_res = match crate::commands::ensure_main_hidden_flow(app, state).await {
+                Ok(r) => r,
+                Err(err) => {
+                    lease.release_after_failure();
+                    return Err(GlobalOpenError::window_create(format!("{err:?}")));
+                }
+            };
             if let crate::bootstrap::MainBootstrapStatus::Bootstrapping { generation } =
                 state.coordinator().status()
             {
@@ -291,9 +300,13 @@ pub async fn route_target_with_request_and_emitter<
                 None
             }
         } else {
-            let _ensure_res = crate::commands::ensure_main_flow(app, state)
-                .await
-                .map_err(|err| GlobalOpenError::window_create(format!("{err:?}")))?;
+            let _ensure_res = match crate::commands::ensure_main_flow(app, state).await {
+                Ok(r) => r,
+                Err(err) => {
+                    lease.release_after_failure();
+                    return Err(GlobalOpenError::window_create(format!("{err:?}")));
+                }
+            };
             None
         }
     } else {
@@ -316,6 +329,7 @@ pub async fn route_target_with_request_and_emitter<
                         ))
                     })?;
             }
+            lease.release_direct();
             focus_existing_window(app, &owner_label)?;
             return Ok(GlobalOpenResult::FocusedOwner {
                 window: owner_label,
@@ -336,12 +350,28 @@ pub async fn route_target_with_request_and_emitter<
                         ))
                     })?;
             }
+            lease.release_after_failure();
             return Err(err);
         }
     };
 
     if route_to_main {
-        dispatch_routed_open_to_main(
+        let dest_instance = crate::quit::WindowInstanceId::main(
+            created_hidden_main_gen
+                .unwrap_or_else(|| state.coordinator().generation()),
+        );
+        lease.bind_destination(dest_instance.clone());
+        let admission_id = match lease.handoff_for_admission(dest_instance.clone()) {
+            Ok(id) => id,
+            Err(e) => {
+                lease.release_after_failure();
+                return Err(GlobalOpenError::quitting(e.reason));
+            }
+        };
+
+        let admission_id_clone = admission_id;
+        let dest_instance_clone = dest_instance.clone();
+        let dispatch_res = dispatch_routed_open_to_main(
             state,
             &dest_window,
             op_id,
@@ -349,18 +379,37 @@ pub async fn route_target_with_request_and_emitter<
             created_hidden_main_gen,
             &canonical_target,
             disp_path,
+            Some(admission_id),
             |dest, ev, payload| emit_fn(app, dest, ev, payload),
             |_state, gen| default_present_bootstrapping_main(app, state, gen),
-            |dest, req_id| {
+            move |dest, req_id| {
                 app.emit_to(
                     dest,
                     "recovery-error-requested",
-                    crate::commands::RecoveryRequestPayload { request_id: req_id },
+                    crate::commands::RecoveryRequestPayload {
+                        request_id: req_id,
+                        route_admission_id: Some(admission_id_clone),
+                        expected_window_instance: Some(dest_instance_clone.clone()),
+                    },
                 )
                 .map_err(|e| e.to_string())
             },
-        ).await
+        ).await;
+        if dispatch_res.is_err() {
+            lease.release_after_failure();
+        }
+        dispatch_res
     } else {
+        let dest_instance = crate::quit::WindowInstanceId::editor(&dest_window);
+        lease.bind_destination(dest_instance.clone());
+        let admission_id = match lease.handoff_for_admission(dest_instance.clone()) {
+            Ok(id) => id,
+            Err(e) => {
+                lease.release_after_failure();
+                return Err(GlobalOpenError::quitting(e.reason));
+            }
+        };
+
         // Secondary window hidden bootstrap
         let mut ready_rx = state
             .coordinator()
@@ -369,6 +418,7 @@ pub async fn route_target_with_request_and_emitter<
         let window = match crate::commands::build_editor_window(app, &dest_window, None) {
             Ok(w) => w,
             Err(err) => {
+                lease.release_after_failure();
                 if let Some(req_id) = external_request_id {
                     state.external_open().abort_in_flight_request(req_id);
                 }
@@ -385,18 +435,24 @@ pub async fn route_target_with_request_and_emitter<
 
         match signal {
             Some(crate::bootstrap::BootstrapSignal::Ready) => {
-                dispatch_routed_open_to_secondary(
+                let res = dispatch_routed_open_to_secondary(
                     state,
                     &dest_window,
                     op_id,
                     external_request_id,
                     &canonical_target,
                     disp_path,
+                    Some(admission_id),
                     |dest, ev, payload| emit_fn(app, dest, ev, payload),
                     |_dest| window.destroy().map_err(|e| e.to_string()),
-                )
+                );
+                if res.is_err() {
+                    lease.release_after_failure();
+                }
+                res
             }
             _ => {
+                lease.release_after_failure();
                 if let Some(req_id) = external_request_id {
                     state.external_open().abort_in_flight_request(req_id);
                 }
@@ -501,6 +557,7 @@ pub async fn dispatch_routed_open_to_main<
     created_hidden_main_gen: Option<u64>,
     canonical_target: &Path,
     disp_path: String,
+    route_admission_id: Option<u64>,
     emit_fn: F,
     present_main_fn: P,
     notify_recovery_fn: N,
@@ -589,7 +646,7 @@ pub async fn dispatch_routed_open_to_main<
         kind: "routed",
         op_id,
         external_request_id,
-        route_admission_id: None,
+        route_admission_id,
         expected_window_instance: Some(dest_instance),
     };
 
@@ -691,6 +748,7 @@ pub fn dispatch_routed_open_to_secondary<
     external_request_id: Option<u64>,
     canonical_target: &Path,
     disp_path: String,
+    route_admission_id: Option<u64>,
     emit_fn: F,
     destroy_window_fn: D,
 ) -> Result<GlobalOpenResult, GlobalOpenError> {
@@ -725,7 +783,7 @@ pub fn dispatch_routed_open_to_secondary<
         kind: "routed",
         op_id,
         external_request_id,
-        route_admission_id: None,
+        route_admission_id,
         expected_window_instance: Some(dest_instance),
     };
 
@@ -1574,6 +1632,7 @@ mod tests {
                 Some(1),
                 &canonical_target,
                 "emit-fallback.md".to_string(),
+                None,
                 |_dest, _ev, _payload| {
                     emit_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Err("injected emit error".to_string())
@@ -1643,6 +1702,7 @@ mod tests {
                 Some(1),
                 &canonical_target,
                 "emit-pres-fail.md".to_string(),
+                None,
                 |_dest, _ev, _payload| Err("injected emit error".to_string()),
                 |_state, _gen| Err(CommandError::window_create("mock show/focus failed")),
                 |_dest, _req_id| Ok(()),
@@ -1713,8 +1773,9 @@ mod tests {
                     Some(1),
                     &canonical_target,
                     "emit-abort-fail.md".to_string(),
+                    None,
                     |_dest, _ev, _payload| Err("injected emit error".to_string()),
-                    |state, gen| {
+                    |_state, _gen| {
                         // In the new world, presentation should NOT be called since
                         // recovery is pending and the dispatcher returns early.
                         panic!("should not attempt presentation during active recovery");
@@ -1788,6 +1849,7 @@ mod tests {
                 Some(1),
                 &canonical_target,
                 "emit-rec-fail.md".to_string(),
+                None,
                 |_dest, _ev, _payload| Err("injected emit error".to_string()),
                 |state, gen| {
                     assert!(state.coordinator().complete_bootstrap(gen));
@@ -1850,6 +1912,7 @@ mod tests {
                     Some(1),
                     &canonical_target,
                     "rec-pres-fail.md".to_string(),
+                    None,
                     |_dest, _ev, _payload| Err("injected emit error".to_string()),
                     |_state, _gen| Err(CommandError::window_create("mock show failed after ACK")),
                     move |_dest, rec_id| {
@@ -1908,6 +1971,7 @@ mod tests {
                 Some(1),
                 &canonical_target,
                 "stale-dispatch.md".to_string(),
+                None,
                 |_dest, _ev, _payload| {
                     emit_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(())
@@ -1958,6 +2022,7 @@ mod tests {
             Some(999),
             &canonical_target,
             "sec-stale.md".to_string(),
+            None,
             |_dest, _ev, _payload| {
                 emit_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(())

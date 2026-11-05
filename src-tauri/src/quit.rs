@@ -16,7 +16,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// Payload sent in `app-quit-prepare-requested` (§7).
@@ -145,7 +146,8 @@ pub struct AppQuitCoordinator {
     next_lease_id: AtomicU64,
     next_admission_id: AtomicU64,
     inner: Mutex<CoordinatorInner>,
-    cvar: Condvar,
+    admission_notify: Notify,
+    leases_drained_notify: Notify,
 }
 
 impl std::fmt::Debug for AppQuitCoordinator {
@@ -218,7 +220,8 @@ impl AppQuitCoordinator {
                 abort_participants: HashMap::new(),
                 prepare_sweep_complete: false,
             }),
-            cvar: Condvar::new(),
+            admission_notify: Notify::new(),
+            leases_drained_notify: Notify::new(),
         })
     }
 
@@ -267,34 +270,37 @@ impl AppQuitCoordinator {
 
     /// Wait until the route admission gate reopens and then acquire one lease (§14).
     /// Used by the one-shot normal startup intent.
-    pub fn wait_and_acquire_route_lease(self: &Arc<Self>) -> Result<WindowRouteLease, QuittingError> {
-        let mut inner = self.inner.lock().unwrap();
+    pub async fn wait_and_acquire_route_lease(self: &Arc<Self>) -> Result<WindowRouteLease, QuittingError> {
         loop {
-            match inner.phase {
-                AppQuitPhase::Committing { .. } => {
-                    return Err(QuittingError {
-                        reason: "committing".to_string(),
-                    });
-                }
-                _ => {
-                    if inner.route_admission == WindowRouteAdmission::Open {
-                        let lease_id = self.next_lease_id.fetch_add(1, Ordering::Relaxed);
-                        inner.active_leases.insert(
-                            lease_id,
-                            TrackedLease {
-                                lease_id,
-                                destination_instance: None,
-                                phase: WindowRouteLeasePhase::ActiveRoute,
-                            },
-                        );
-                        return Ok(WindowRouteLease {
-                            lease_id,
-                            coordinator: Arc::clone(self),
+            let notified = {
+                let mut inner = self.inner.lock().unwrap();
+                match inner.phase {
+                    AppQuitPhase::Committing { .. } => {
+                        return Err(QuittingError {
+                            reason: "committing".to_string(),
                         });
                     }
-                    inner = self.cvar.wait(inner).unwrap();
+                    _ => {
+                        if inner.route_admission == WindowRouteAdmission::Open {
+                            let lease_id = self.next_lease_id.fetch_add(1, Ordering::Relaxed);
+                            inner.active_leases.insert(
+                                lease_id,
+                                TrackedLease {
+                                    lease_id,
+                                    destination_instance: None,
+                                    phase: WindowRouteLeasePhase::ActiveRoute,
+                                },
+                            );
+                            return Ok(WindowRouteLease {
+                                lease_id,
+                                coordinator: Arc::clone(self),
+                            });
+                        }
+                        self.admission_notify.notified()
+                    }
                 }
-            }
+            };
+            notified.await;
         }
     }
 
@@ -369,7 +375,11 @@ impl AppQuitCoordinator {
                 lease.phase = WindowRouteLeasePhase::Released;
                 inner.active_leases.remove(&lease_id);
                 inner.admission_handoffs.remove(&admission_id);
-                self.cvar.notify_all();
+                let is_empty = inner.active_leases.is_empty();
+                drop(inner);
+                if is_empty {
+                    self.leases_drained_notify.notify_waiters();
+                }
                 Ok(())
             }
             _ => Err(QuittingError {
@@ -386,10 +396,11 @@ impl AppQuitCoordinator {
         admission_id: u64,
         caller: &WindowInstanceId,
     ) -> Result<(), QuittingError> {
-        let inner = self.inner.lock().unwrap();
-        let (_lease_id, expected) = inner
+        let mut inner = self.inner.lock().unwrap();
+        let (lease_id, expected) = inner
             .admission_handoffs
             .get(&admission_id)
+            .cloned()
             .ok_or_else(|| QuittingError {
                 reason: "admission id unknown".to_string(),
             })?;
@@ -399,7 +410,9 @@ impl AppQuitCoordinator {
                 reason: "caller window mismatch on rejection".to_string(),
             });
         }
-        // Records rejection signal without modifying the lease phase or active count.
+        if let Some(lease) = inner.active_leases.get_mut(&lease_id) {
+            lease.phase = WindowRouteLeasePhase::ReleasingAfterFailure;
+        }
         Ok(())
     }
 
@@ -409,7 +422,11 @@ impl AppQuitCoordinator {
             if lease.phase == WindowRouteLeasePhase::ActiveRoute {
                 lease.phase = WindowRouteLeasePhase::Released;
                 inner.active_leases.remove(&lease_id);
-                self.cvar.notify_all();
+                let is_empty = inner.active_leases.is_empty();
+                drop(inner);
+                if is_empty {
+                    self.leases_drained_notify.notify_waiters();
+                }
             }
         }
     }
@@ -423,7 +440,11 @@ impl AppQuitCoordinator {
                 .admission_handoffs
                 .retain(|_, (l_id, _)| *l_id != lease_id);
             inner.active_leases.remove(&lease_id);
-            self.cvar.notify_all();
+            let is_empty = inner.active_leases.is_empty();
+            drop(inner);
+            if is_empty {
+                self.leases_drained_notify.notify_waiters();
+            }
         }
     }
 
@@ -449,28 +470,34 @@ impl AppQuitCoordinator {
     }
 
     /// Wait until all active route leases have released (active_leases == 0) (§5).
-    pub fn wait_route_leases_drained(&self, token: u64) -> Result<(), QuittingError> {
-        let mut inner = self.inner.lock().unwrap();
-        while !inner.active_leases.is_empty() {
-            if inner.phase != (AppQuitPhase::Sealing { token }) {
-                return Err(QuittingError {
-                    reason: "quit phase aborted while waiting for leases".to_string(),
-                });
-            }
-            inner = self.cvar.wait(inner).unwrap();
+    pub async fn wait_route_leases_drained(&self, token: u64) -> Result<(), QuittingError> {
+        loop {
+            let notified = {
+                let inner = self.inner.lock().unwrap();
+                if inner.phase != (AppQuitPhase::Sealing { token }) {
+                    return Err(QuittingError {
+                        reason: "quit phase aborted while waiting for leases".to_string(),
+                    });
+                }
+                if inner.active_leases.is_empty() {
+                    return Ok(());
+                }
+                self.leases_drained_notify.notified()
+            };
+            notified.await;
         }
-        Ok(())
     }
 
     /// Roll back a sealing failure before participant snapshot (§5).
     ///
-    /// Atomically publishes `{ phase: Idle, route_admission: Open }`.
+    /// Atomically publishes `{ phase: Idle, route_admission: Open }` and wakes waiters.
     pub fn rollback_sealing_failure(&self, token: u64) {
         let mut inner = self.inner.lock().unwrap();
         if inner.phase == (AppQuitPhase::Sealing { token }) {
             inner.phase = AppQuitPhase::Idle;
             inner.route_admission = WindowRouteAdmission::Open;
-            self.cvar.notify_all();
+            drop(inner);
+            self.admission_notify.notify_waiters();
         }
     }
 
@@ -582,21 +609,28 @@ impl AppQuitCoordinator {
 
     /// Record an abort ACK from a participant (§10).
     pub fn report_app_quit_aborted(&self, token: u64, caller_label: &str) -> AbortEvaluationResult {
-        let mut inner = self.inner.lock().unwrap();
-        if inner.phase != (AppQuitPhase::Aborting { token }) {
-            return AbortEvaluationResult::PhaseMismatch;
+        let (res, notify) = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.phase != (AppQuitPhase::Aborting { token }) {
+                return AbortEvaluationResult::PhaseMismatch;
+            }
+            if let Some(status) = inner.abort_participants.get_mut(caller_label) {
+                if *status == ParticipantAbortStatus::Awaiting {
+                    *status = ParticipantAbortStatus::Aborted;
+                }
+            }
+            self.evaluate_abort_barrier_locked(&mut inner)
+        };
+        if notify {
+            self.admission_notify.notify_waiters();
         }
-        if let Some(status) = inner.abort_participants.get_mut(caller_label) {
-            *status = ParticipantAbortStatus::Aborted;
-        }
-        self.evaluate_abort_barrier(&mut inner, token)
+        res
     }
 
-    fn evaluate_abort_barrier(
+    fn evaluate_abort_barrier_locked(
         &self,
         inner: &mut CoordinatorInner,
-        _token: u64,
-    ) -> AbortEvaluationResult {
+    ) -> (AbortEvaluationResult, bool) {
         let all_terminal = inner.abort_participants.values().all(|s| {
             matches!(
                 s,
@@ -607,45 +641,105 @@ impl AppQuitCoordinator {
         if all_terminal {
             inner.phase = AppQuitPhase::Idle;
             inner.route_admission = WindowRouteAdmission::Open;
-            self.cvar.notify_all();
-            AbortEvaluationResult::CompletedIdle
+            (AbortEvaluationResult::CompletedIdle, true)
         } else {
-            AbortEvaluationResult::Pending
+            (AbortEvaluationResult::Pending, false)
         }
     }
 
     /// Check if abort is terminal (§10).
     pub fn check_abort_terminal(&self, token: u64) -> AbortEvaluationResult {
-        let mut inner = self.inner.lock().unwrap();
-        if inner.phase != (AppQuitPhase::Aborting { token }) {
-            return AbortEvaluationResult::PhaseMismatch;
+        let (res, notify) = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.phase != (AppQuitPhase::Aborting { token }) {
+                return AbortEvaluationResult::PhaseMismatch;
+            }
+            self.evaluate_abort_barrier_locked(&mut inner)
+        };
+        if notify {
+            self.admission_notify.notify_waiters();
         }
-        self.evaluate_abort_barrier(&mut inner, token)
+        res
     }
 
     /// Authoritative WindowEvent::Destroyed handler (§12).
     ///
-    /// Updates barrier state if Quit is active; cannot strand either Preparing or Aborting.
-    pub fn handle_window_destroyed(&self, label: &str) {
-        let mut inner = self.inner.lock().unwrap();
-        if let Some(status) = inner.prepare_participants.get_mut(label) {
-            *status = ParticipantPrepareStatus::Destroyed;
-        }
-        if let Some(status) = inner.abort_participants.get_mut(label) {
-            *status = ParticipantAbortStatus::Destroyed;
-        }
+    /// Terminalizes any pending route-admission handoff for this exact instance,
+    /// and updates barrier state if Quit is active; cannot strand either Preparing or Aborting.
+    pub fn handle_window_destroyed<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        state: &crate::state::AppState,
+        caller: &WindowInstanceId,
+    ) {
+        let (eval_prepare, eval_abort, notify_leases, notify_admission) = {
+            let mut inner = self.inner.lock().unwrap();
 
-        let phase = inner.phase.clone();
-        match phase {
-            AppQuitPhase::Preparing { token } => {
-                if inner.prepare_sweep_complete {
-                    let _ = self.evaluate_prepare_barrier(&mut inner, token);
+            // 1. Terminalize any pending route-admission handoff for this exact destroyed instance (§12)
+            let mut lease_to_release = None;
+            inner.admission_handoffs.retain(|_adm_id, (lease_id, expected)| {
+                if expected.matches(caller) {
+                    lease_to_release = Some(*lease_id);
+                    false
+                } else {
+                    true
+                }
+            });
+            let mut notify_leases = false;
+            if let Some(lease_id) = lease_to_release {
+                if let Some(lease) = inner.active_leases.get_mut(&lease_id) {
+                    lease.phase = WindowRouteLeasePhase::Released;
+                    inner.active_leases.remove(&lease_id);
+                    if inner.active_leases.is_empty() {
+                        notify_leases = true;
+                    }
                 }
             }
-            AppQuitPhase::Aborting { token } => {
-                let _ = self.evaluate_abort_barrier(&mut inner, token);
+
+            // 2. Update barrier participant state
+            if let Some(status) = inner.prepare_participants.get_mut(&caller.label) {
+                *status = ParticipantPrepareStatus::Destroyed;
             }
-            _ => {}
+            if let Some(status) = inner.abort_participants.get_mut(&caller.label) {
+                *status = ParticipantAbortStatus::Destroyed;
+            }
+
+            // 3. Evaluate barriers if sweep is complete
+            let phase = inner.phase.clone();
+            let mut eval_prepare = None;
+            let mut eval_abort = None;
+            let mut notify_admission = false;
+            match phase {
+                AppQuitPhase::Preparing { token } => {
+                    if inner.prepare_sweep_complete {
+                        eval_prepare = Some((self.evaluate_prepare_barrier(&mut inner, token), token));
+                    }
+                }
+                AppQuitPhase::Aborting { token } => {
+                    let (res, notify) = self.evaluate_abort_barrier_locked(&mut inner);
+                    eval_abort = Some((res, token));
+                    notify_admission = notify;
+                }
+                _ => {}
+            }
+
+            (eval_prepare, eval_abort, notify_leases, notify_admission)
+        };
+
+        if notify_leases {
+            self.leases_drained_notify.notify_waiters();
+        }
+        if notify_admission {
+            self.admission_notify.notify_waiters();
+        }
+
+        if let Some((eval, token)) = eval_prepare {
+            handle_prepare_evaluation(app, state, eval, token);
+        } else if let Some((eval, _token)) = eval_abort {
+            if eval == AbortEvaluationResult::CompletedIdle {
+                state.external_open().set_quit_preparing(false);
+                state.external_open().wake_drain();
+            }
         }
     }
 }
@@ -680,7 +774,7 @@ pub async fn begin_app_quit_flow<R: Runtime>(
 
     state.external_open().set_quit_preparing(true);
 
-    if state.app_quit().wait_route_leases_drained(token).is_err() {
+    if state.app_quit().wait_route_leases_drained(token).await.is_err() {
         state.external_open().set_quit_preparing(false);
         state.app_quit().rollback_sealing_failure(token);
         state.external_open().wake_drain();
@@ -723,7 +817,12 @@ pub async fn begin_app_quit_flow<R: Runtime>(
                 state.app_quit().report_app_quit_rejected(token, label);
             }
         } else {
-            state.app_quit().handle_window_destroyed(label);
+            let inst = if label == "main" {
+                WindowInstanceId::main(state.coordinator().generation())
+            } else {
+                WindowInstanceId::editor(label)
+            };
+            state.app_quit().handle_window_destroyed(app, state, &inst);
         }
     }
 
@@ -760,7 +859,12 @@ pub fn dispatch_abort_to_survivors<R: Runtime>(
         if let Some(w) = app.get_webview_window(label) {
             let _ = w.emit("app-quit-abort-requested", &AppQuitAbortPayload { token });
         } else {
-            state.app_quit().handle_window_destroyed(label);
+            let inst = if label == "main" {
+                WindowInstanceId::main(state.coordinator().generation())
+            } else {
+                WindowInstanceId::editor(label)
+            };
+            state.app_quit().handle_window_destroyed(app, state, &inst);
         }
     }
     let inner_check = state.app_quit().check_abort_terminal(token);

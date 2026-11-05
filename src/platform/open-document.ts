@@ -44,6 +44,7 @@ export type OpenDocumentError =
   | { kind: 'read-failed'; message: string }
   | { kind: 'superseded'; opId: string }
   | { kind: 'recovery-error'; message: string }
+  | { kind: 'quitting'; message: string }
 
 /** Typed outcome of `commitOpen()`. */
 export type CommitOpenResult = {

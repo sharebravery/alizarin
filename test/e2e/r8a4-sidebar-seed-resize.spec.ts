@@ -380,4 +380,23 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
 
     await destroyEditorWindow(thirdLabel, 'main')
   })
+
+  after(async () => {
+    // Restore default sidebar state and preferences
+    await browser.tauri.execute(
+      (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }) =>
+        tauri.core.invoke('update_preferences', {
+          update: {
+            rememberSidebarState: false,
+            sidebarSeed: {
+              open: false,
+              preferredWidth: 232,
+              view: 'files',
+            },
+          },
+        }),
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    await normalizeMainWindow()
+  })
 })

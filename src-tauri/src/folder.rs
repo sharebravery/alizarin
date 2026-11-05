@@ -474,6 +474,9 @@ fn map_open_error(err: OpenDocumentError) -> PrepareFolderEntryError {
         OpenDocumentError::RecoveryError { message } => {
             PrepareFolderEntryError::recovery_error(message)
         }
+        OpenDocumentError::Quitting { message } => {
+            PrepareFolderEntryError::entry_unavailable(message)
+        }
     }
 }
 

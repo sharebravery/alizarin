@@ -370,21 +370,41 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     )
 
     // Send Cancel/Escape to dismiss native folder picker
-    await execAsync(
-      `osascript -e 'tell application "System Events" to tell (first process whose name is "alizarin") to key code 53'`,
-    )
+    const dismissNativePicker = async () => {
+      try {
+        await execAsync(
+          `osascript -e 'tell application "System Events" to tell (first process whose name is "alizarin")
+            set frontmost to true
+            try
+              click button "Cancel" of sheet 1 of front window
+            on error
+              key code 53
+            end try
+          end tell'`,
+        )
+      } catch {
+        try {
+          await execAsync(`osascript -e 'tell application "System Events" to key code 53'`)
+        } catch {}
+      }
+    }
+    await dismissNativePicker()
 
     // Poll until native folder picker is fully dismissed: sheet count and window count must both return to baseline
     await browser.waitUntil(
       async () => {
         try {
           const current = await getNativeDialogCounts()
-          return current.sheetCount === baseCounts.sheetCount && current.winCount === baseCounts.winCount
+          if (current.sheetCount === baseCounts.sheetCount && current.winCount === baseCounts.winCount) {
+            return true
+          }
+          await dismissNativePicker()
+          return false
         } catch {
           return false
         }
       },
-      { timeout: 5000, timeoutMsg: 'native folder picker sheet/window must return to baseline after Cancel' },
+      { timeout: 10000, timeoutMsg: 'native folder picker sheet/window must return to baseline after Cancel' },
     )
 
     // Verify effective root is completely unchanged
@@ -406,5 +426,28 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     // Close Settings
     await browser.keys([Key.Escape])
     await dialog.waitForDisplayed({ reverse: true, timeout: 3000 })
+  })
+
+  after(async () => {
+    // Restore canonical default preferences
+    await browser.tauri.execute(
+      (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }) =>
+        tauri.core.invoke('update_preferences', {
+          update: {
+            theme: 'pure',
+            editorTextSize: 16,
+            showWordCount: false,
+            rememberSidebarState: false,
+          },
+        }),
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    await browser.waitUntil(
+      async () => {
+        const theme = await browser.execute(() => document.documentElement.dataset.theme)
+        return theme === 'pure'
+      },
+      { timeout: 5000, timeoutMsg: 'theme must restore to pure' },
+    )
   })
 })

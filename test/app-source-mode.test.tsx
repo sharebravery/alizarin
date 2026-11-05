@@ -198,14 +198,6 @@ function dispatchKeydown(key: string, options: KeyboardEventInit = {}) {
 
 async function pressShortcut(key: string, options: KeyboardEventInit = {}) {
   await act(async () => {
-    if (nativeCommandListener) {
-      if (options.metaKey || options.ctrlKey) {
-        if (key === '/' || key === 'Slash') {
-          nativeCommandListener({ kind: 'toggle-source-mode' })
-        }
-
-      }
-    }
     dispatchKeydown(key, options)
     await flushTicks()
   })

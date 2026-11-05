@@ -302,13 +302,37 @@ pub async fn present_bootstrapping_main(
     }
 }
 
+/// Payload sent in `new-document-requested` (§4.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewDocumentRequestedPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_admission_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_window_instance: Option<crate::quit::WindowInstanceId>,
+}
+
 /// Ensure the `main` window is present, restored, brought to front, and focused.
 #[tauri::command]
 pub async fn ensure_main(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<EnsureMainResult> {
-    ensure_main_flow(&app, &state).await
+    let lease = state
+        .app_quit()
+        .acquire_route_lease()
+        .map_err(|e| CommandError::quitting(e.reason))?;
+    let res = ensure_main_flow(&app, &state).await;
+    match res {
+        Ok(result) => {
+            lease.release_direct();
+            Ok(result)
+        }
+        Err(err) => {
+            lease.release_after_failure();
+            Err(err)
+        }
+    }
 }
 
 /// Go to Workspace: semantic command from secondary windows to return to Home (`main`).
@@ -318,7 +342,21 @@ pub async fn go_to_workspace(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<EnsureMainResult> {
-    ensure_main_flow(&app, &state).await
+    let lease = state
+        .app_quit()
+        .acquire_route_lease()
+        .map_err(|e| CommandError::quitting(e.reason))?;
+    let res = ensure_main_flow(&app, &state).await;
+    match res {
+        Ok(result) => {
+            lease.release_direct();
+            Ok(result)
+        }
+        Err(err) => {
+            lease.release_after_failure();
+            Err(err)
+        }
+    }
 }
 
 /// New Document routing: ensures `main` is present/focused, and runs the semantic
@@ -328,11 +366,50 @@ pub async fn route_new_document(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<EnsureMainResult> {
-    let result = ensure_main_flow(&app, &state).await?;
-    app.emit_to("main", "new-document-requested", ())
-        .map_err(|err| {
-            CommandError::window_create(format!("failed to route New Document to main: {err}"))
-        })?;
+    let lease = state
+        .app_quit()
+        .acquire_route_lease()
+        .map_err(|e| CommandError::quitting(e.reason))?;
+    let result = match ensure_main_flow(&app, &state).await {
+        Ok(res) => res,
+        Err(err) => {
+            lease.release_after_failure();
+            return Err(err);
+        }
+    };
+    let main = match app.get_webview_window("main") {
+        Some(m) => m,
+        None => {
+            lease.release_after_failure();
+            return Err(CommandError::window_create("main window not found"));
+        }
+    };
+    let gen = match crate::bootstrap::parse_window_bootstrap_generation(&main) {
+        Ok(g) => g,
+        Err(e) => {
+            lease.release_after_failure();
+            return Err(e);
+        }
+    };
+    let dest_instance = crate::quit::WindowInstanceId::main(gen);
+    lease.bind_destination(dest_instance.clone());
+    let admission_id = match lease.handoff_for_admission(dest_instance.clone()) {
+        Ok(id) => id,
+        Err(e) => {
+            lease.release_after_failure();
+            return Err(CommandError::quitting(e.reason));
+        }
+    };
+    let payload = NewDocumentRequestedPayload {
+        route_admission_id: Some(admission_id),
+        expected_window_instance: Some(dest_instance),
+    };
+    if let Err(err) = main.emit("new-document-requested", &payload) {
+        lease.release_after_failure();
+        return Err(CommandError::window_create(format!(
+            "failed to route New Document to main: {err}"
+        )));
+    }
     Ok(result)
 }
 
@@ -407,17 +484,28 @@ pub async fn show_in_workspace<R: tauri::Runtime>(
         ancestor_ids,
     };
 
+    let lease = state
+        .app_quit()
+        .acquire_route_lease()
+        .map_err(|e| CommandError::quitting(e.reason))?;
+
     // ensure/focus main
-    let _ = ensure_main_flow(&app, &state)
-        .await
-        .map_err(|err| crate::error::CommandError::window_create(format!("{err:?}")))?;
+    let res = ensure_main_flow(&app, &state).await;
+    if let Err(err) = res {
+        lease.release_after_failure();
+        return Err(crate::error::CommandError::window_create(format!("{err:?}")));
+    }
 
     // Emit reveal plan to main window
-    app.emit_to("main", "workspace-reveal-requested", &plan)
-        .map_err(|err| {
-            crate::error::CommandError::window_create(format!("failed to emit: {err}"))
-        })?;
+    let emit_res = app.emit_to("main", "workspace-reveal-requested", &plan);
+    if let Err(err) = emit_res {
+        lease.release_after_failure();
+        return Err(crate::error::CommandError::window_create(format!(
+            "failed to emit: {err}"
+        )));
+    }
 
+    lease.release_direct();
     Ok(Some(plan))
 }
 
@@ -505,7 +593,7 @@ pub async fn open_document(
             Err(OpenDocumentError::recovery_error(message))
         }
         Err(GlobalOpenError::Quitting { message }) => {
-            Err(OpenDocumentError::read_failed_message(message))
+            Err(OpenDocumentError::quitting(message))
         }
     }
 }
@@ -957,7 +1045,7 @@ pub fn open_file_for_e2e(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<OpenDocumentResult, OpenDocumentError> {
-    open_flow(&state, window.label(), Some(PathBuf::from(path)))
+    crate::open::open_flow(&state, window.label(), Some(PathBuf::from(path)))
 }
 
 /// E2E-only folder setup: establish the caller window's `FolderContext` for a
@@ -1119,11 +1207,7 @@ pub async fn export_html_file(
         None => None,
     };
 
-    crate::export::export_html_core(picked_path, &html_content).map_err(|err| {
-        crate::export::ExportHtmlError::WriteFailed {
-            message: err.to_string(),
-        }
-    })
+    crate::export::export_html_core(&state, picked_path, &html_content)
 }
 
 /// Complete an active external open request after the destination window renderer finishes `openRouted`.
@@ -1141,11 +1225,15 @@ pub fn complete_external_open(
     Ok(accepted)
 }
 
-/// Recovery request payload emitted by Rust to renderer.
+/// Recovery request payload emitted by Rust to renderer (§4.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryRequestPayload {
     pub request_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_admission_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_window_instance: Option<crate::quit::WindowInstanceId>,
 }
 
 /// Complete a pending main recovery request, restoring readiness.

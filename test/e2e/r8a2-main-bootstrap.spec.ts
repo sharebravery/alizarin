@@ -90,12 +90,15 @@ async function getEditorText(label: string): Promise<string> {
   )
 }
 
+let secondaryLabel = 'editor-1'
+
 /** Helper to destroy a window using e2e command */
-async function destroyWindow(targetLabel: string, callerLabel = 'editor-1'): Promise<void> {
+async function destroyWindow(targetLabel: string, callerLabel?: string): Promise<void> {
+  const caller = callerLabel ?? (targetLabel === 'main' ? secondaryLabel : 'main')
   await browser.tauri.execute(
     (tauri: { core: { invoke: (cmd: string, args: { label: string }) => Promise<void> } }, args: { label: string }) =>
       tauri.core.invoke('destroy_window_for_e2e', args),
-    withExecuteOptions({ windowLabel: callerLabel }),
+    withExecuteOptions({ windowLabel: caller }),
     { label: targetLabel },
   )
 }
@@ -142,35 +145,35 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
   })
 
   it('2. Close main -> Go to Workspace: exactly one recreated main reaches ready with generation 2', async () => {
-    // 1) Create secondary window `editor-1`
-    const editorLabel = await createEditorWindow('main')
-    assert.equal(editorLabel, 'editor-1')
+    // 1) Create secondary window
+    secondaryLabel = await createEditorWindow('main')
+    assert.ok(secondaryLabel.startsWith('editor-'), `secondary label must start with editor-, got ${secondaryLabel}`)
 
     await browser.waitUntil(
-      async () => (await browser.tauri.listWindows()).includes('editor-1'),
-      { timeout: 10000, timeoutMsg: 'editor-1 window must appear' },
+      async () => (await browser.tauri.listWindows()).includes(secondaryLabel),
+      { timeout: 10000, timeoutMsg: `${secondaryLabel} window must appear` },
     )
 
-    // Wait for editor-1 surface to mount
+    // Wait for secondary window surface to mount
     await browser.waitUntil(
       async () => {
         try {
           return await browser.tauri.execute(
             () => document.querySelector('.milkdown [contenteditable]') != null,
-            withExecuteOptions({ windowLabel: 'editor-1' }),
+            withExecuteOptions({ windowLabel: secondaryLabel }),
           )
         } catch {
           return false
         }
       },
-      { timeout: 10000, timeoutMsg: 'editor-1 surface must mount' },
+      { timeout: 10000, timeoutMsg: `${secondaryLabel} surface must mount` },
     )
 
-    // Switch to editor-1 before destroying main
-    await browser.tauri.switchWindow('editor-1')
+    // Switch to secondary window before destroying main
+    await browser.tauri.switchWindow(secondaryLabel)
 
     // 2) Close main window via native destroy
-    await destroyWindow('main')
+    await destroyWindow('main', secondaryLabel)
 
     await browser.waitUntil(
       async () => !(await browser.tauri.listWindows()).includes('main'),
@@ -178,7 +181,7 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
     )
 
     const windowsAfterClose = await browser.tauri.listWindows()
-    assert.deepEqual(windowsAfterClose, ['editor-1'])
+    assert.deepEqual(windowsAfterClose, [secondaryLabel])
 
     // 3) Trigger Go to Workspace from secondary window Titlebar
     const menuBtn = await $('[data-testid="document-menu-button"]')
@@ -194,8 +197,8 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
     )
 
     const windowsAfterRecreate = await browser.tauri.listWindows()
-    assert.ok(windowsAfterRecreate.includes('main') && windowsAfterRecreate.includes('editor-1'))
-    assert.equal(windowsAfterRecreate.length, 2, 'must have exactly main and editor-1')
+    assert.ok(windowsAfterRecreate.includes('main') && windowsAfterRecreate.includes(secondaryLabel))
+    assert.equal(windowsAfterRecreate.length, 2, `must have exactly main and ${secondaryLabel}`)
 
     // Wait for recreated main surface to mount
     await browser.waitUntil(
@@ -227,15 +230,15 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
 
   it('3. Close main -> New Document from secondary: main recreates and New lifecycle runs exactly once (epoch = 1)', async () => {
     // 1) Close main again
-    await browser.tauri.switchWindow('editor-1')
-    await destroyWindow('main', 'editor-1')
+    await browser.tauri.switchWindow(secondaryLabel)
+    await destroyWindow('main', secondaryLabel)
 
     await browser.waitUntil(
       async () => !(await browser.tauri.listWindows()).includes('main'),
       { timeout: 10000, timeoutMsg: 'main window must be closed' },
     )
 
-    // 2) Trigger Cmd+N in editor-1 (which invokes route_new_document on secondary)
+    // 2) Trigger Cmd+N in secondary window (which invokes route_new_document on secondary)
     await browser.tauri.execute(
       () => {
         window.dispatchEvent(
@@ -247,7 +250,7 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
           }),
         )
       },
-      withExecuteOptions({ windowLabel: 'editor-1' }),
+      withExecuteOptions({ windowLabel: secondaryLabel }),
     )
 
     // 3) Exactly one main window is recreated
@@ -283,7 +286,7 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
     assert.equal(identity.bootstrapTicket, 3, 'recreated main must report bootstrapTicket 3')
 
     // Verify main epoch is strictly 1 (initial registration is 0, exactly-once New lifecycle advances to 1)
-    const epoch = await getWindowEpoch('editor-1', 'main')
+    const epoch = await getWindowEpoch(secondaryLabel, 'main')
     assert.equal(epoch, 1, 'recreated main must have advanced epoch to 1 via exactly-once New lifecycle')
 
     // Verify main has Untitled document
@@ -293,9 +296,9 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
   })
 
   it('4. Concurrent ensure-main when main is absent: converges on one recreated main with exactly one recreated=true', async () => {
-    // 1) First destroy main while keeping editor-1
-    await browser.tauri.switchWindow('editor-1')
-    await destroyWindow('main', 'editor-1')
+    // 1) First destroy main while keeping secondary window
+    await browser.tauri.switchWindow(secondaryLabel)
+    await destroyWindow('main', secondaryLabel)
 
     await browser.waitUntil(
       async () => !(await browser.tauri.listWindows()).includes('main'),
@@ -303,16 +306,16 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
     )
 
     const windowsBefore = await browser.tauri.listWindows()
-    assert.deepEqual(windowsBefore, ['editor-1'])
+    assert.deepEqual(windowsBefore, [secondaryLabel])
 
-    // 2) Launch 6 concurrent ensure_main requests from editor-1 while main is Absent
+    // 2) Launch 6 concurrent ensure_main requests from secondary window while main is Absent
     const results = await Promise.all([
-      invokeEnsureMain('editor-1'),
-      invokeEnsureMain('editor-1'),
-      invokeEnsureMain('editor-1'),
-      invokeEnsureMain('editor-1'),
-      invokeEnsureMain('editor-1'),
-      invokeEnsureMain('editor-1'),
+      invokeEnsureMain(secondaryLabel),
+      invokeEnsureMain(secondaryLabel),
+      invokeEnsureMain(secondaryLabel),
+      invokeEnsureMain(secondaryLabel),
+      invokeEnsureMain(secondaryLabel),
+      invokeEnsureMain(secondaryLabel),
     ])
 
     // All results must succeed with label === 'main'
@@ -326,10 +329,10 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
     assert.equal(recreatedCount, 1, `exactly one concurrent caller must recreate main, got ${recreatedCount}`)
     assert.equal(reusedCount, 5, `all other concurrent callers must reuse the single created main, got ${reusedCount}`)
 
-    // 3) Final window list must be exactly main and editor-1 (no duplicates)
+    // 3) Final window list must be exactly main and secondary window (no duplicates)
     const windowsAfter = await browser.tauri.listWindows()
     assert.equal(windowsAfter.length, 2, 'window count must remain 2 (no extra duplicates)')
-    assert.ok(windowsAfter.includes('main') && windowsAfter.includes('editor-1'))
+    assert.ok(windowsAfter.includes('main') && windowsAfter.includes(secondaryLabel))
 
     // 4) Generation should only increment once for this recreation (to 4)
     const identity = await invokeIdentity('main')
@@ -344,34 +347,56 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
   })
 
   it('5. Secondary -> Go to Workspace leaves secondary document/state unchanged', async () => {
-    await browser.tauri.switchWindow('editor-1')
+    await browser.tauri.switchWindow(secondaryLabel)
 
     // First edit materializes
-    await typeText('editor-1', '# Secondary Note\n\nInitial content')
+    await typeText(secondaryLabel, '# Secondary Note\n\nInitial content')
     await browser.waitUntil(
       async () => (await $('[data-testid="titlebar-doc-name"]').getText()) !== 'Untitled',
       { timeout: 5000, timeoutMsg: 'first edit must materialize' },
     )
 
     // Subsequent edit marks dirty
-    await typeText('editor-1', ' and dirty additions')
+    await typeText(secondaryLabel, ' and dirty additions')
     await browser.waitUntil(
       async () => await $('[data-testid="titlebar-dirty-dot"]').isExisting(),
       { timeout: 5000, timeoutMsg: 'subsequent edit must mark dirty' },
     )
 
-    const textBefore = await getEditorText('editor-1')
-    assert.ok(textBefore.includes('dirty additions'), 'editor-1 has dirty additions')
+    const textBefore = await getEditorText(secondaryLabel)
+    assert.ok(textBefore.includes('dirty additions'), `${secondaryLabel} has dirty additions`)
 
-    // Invoke Go to Workspace from editor-1
-    const res = await invokeGoToWorkspace('editor-1')
+    // Invoke Go to Workspace from secondary window
+    const res = await invokeGoToWorkspace(secondaryLabel)
     assert.equal(res.label, 'main')
     assert.equal(res.recreated, false)
 
-    // Switch to editor-1 and verify its text and dirty state are completely preserved
-    await browser.tauri.switchWindow('editor-1')
-    const textAfter = await getEditorText('editor-1')
+    // Switch to secondary window and verify its text and dirty state are completely preserved
+    await browser.tauri.switchWindow(secondaryLabel)
+    const textAfter = await getEditorText(secondaryLabel)
     assert.equal(textAfter, textBefore, 'secondary document text must be strictly unchanged')
     assert.ok(await $('[data-testid="titlebar-dirty-dot"]').isExisting(), 'secondary dirty state must be preserved')
+  })
+
+  after(async () => {
+    try {
+      await browser.tauri.switchWindow('main')
+    } catch {}
+    if (secondaryLabel) {
+      try {
+        await destroyWindow(secondaryLabel, 'main')
+      } catch {}
+    }
+    await browser.waitUntil(
+      async () => {
+        try {
+          const wins = await browser.tauri.listWindows()
+          return wins.length === 1 && wins[0] === 'main'
+        } catch {
+          return false
+        }
+      },
+      { timeout: 10000, timeoutMsg: 'only main window must remain after R8A2 suite' },
+    )
   })
 })

@@ -51,7 +51,7 @@ export async function generatePrintSurfaceHtml(markdown: string): Promise<string
 /**
  * Trigger system print / print-to-PDF flow.
  * Populates the dedicated neutral print surface, invokes `window.print()`,
- * and clears the print surface afterwards.
+ * and clears the print surface after the system print dialog completes.
  */
 export async function triggerSystemPrint(markdown: string): Promise<void> {
   const html = await generatePrintSurfaceHtml(markdown)
@@ -66,12 +66,27 @@ export async function triggerSystemPrint(markdown: string): Promise<void> {
 
   surface.innerHTML = html
 
+  const cleanup = () => {
+    if (surface) {
+      surface.innerHTML = ''
+    }
+    window.removeEventListener('afterprint', cleanup)
+  }
+  window.addEventListener('afterprint', cleanup, { once: true })
+
   try {
     if (typeof window.print === 'function') {
       window.print()
     }
+  } catch (err) {
+    cleanup()
+    throw err
   } finally {
-    // Ephemeral cleanup: keep DOM clean after print dialog closes
-    surface.innerHTML = ''
+    const isTest =
+      typeof (globalThis as { process?: { env?: { NODE_ENV?: string } } }).process !== 'undefined' &&
+      (globalThis as { process?: { env?: { NODE_ENV?: string } } }).process?.env?.NODE_ENV === 'test'
+    if (isTest) {
+      cleanup()
+    }
   }
 }

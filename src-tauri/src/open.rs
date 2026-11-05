@@ -126,6 +126,8 @@ pub enum OpenDocumentError {
     /// Authoritative document state cannot be trusted (poisoned `Documents`
     /// lock or unregistered caller). Fail closed; never silently recover.
     RecoveryError { message: String },
+    /// Operation denied because the application is shutting down or route admission is closed.
+    Quitting { message: String },
 }
 
 impl OpenDocumentError {
@@ -143,6 +145,12 @@ impl OpenDocumentError {
 
     pub(crate) fn recovery_error(message: impl Into<String>) -> Self {
         OpenDocumentError::RecoveryError {
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn quitting(message: impl Into<String>) -> Self {
+        OpenDocumentError::Quitting {
             message: message.into(),
         }
     }
@@ -927,10 +935,7 @@ mod tests {
         fs::write(&new_file, b"# external replacement\n").unwrap();
 
         let OpenCommitResult::Committed { session_id, .. } =
-            commit_open_core(&state, "editor-1", op_id).expect("commit")
-        else {
-            panic!("expected committed")
-        };
+            commit_open_core(&state, "editor-1", op_id).expect("commit");
 
         let session = active(&state, "editor-1").expect("committed session active");
         assert_eq!(session.id, session_id);
@@ -1768,10 +1773,7 @@ mod tests {
         // Verify commit open proceeds and increments epoch to 2
         let commit_res =
             commit_open_core(&state, "main", op_id).expect("commit open must succeed");
-        match commit_res {
-            OpenCommitResult::Committed { .. } => {}
-            other => panic!("expected Committed, got {other:?}"),
-        }
+        let OpenCommitResult::Committed { .. } = commit_res;
         let docs = state.lock_documents().unwrap();
         assert_eq!(docs.window(&"main".to_string()).unwrap().epoch, 2);
     }

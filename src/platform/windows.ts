@@ -278,13 +278,26 @@ export function presentBootstrappingMain(): Promise<boolean> {
   return invoke<boolean>('present_bootstrapping_main')
 }
 
+export interface NewDocumentRequestedPayload {
+  routeAdmissionId?: number
+  expectedWindowInstance?: {
+    label: string
+    generation?: number
+  }
+}
+
 /**
  * Subscribe to New Document requests directed specifically to this window.
  */
-export async function onNewDocumentRequested(handler: () => void): Promise<WindowUnlisten> {
-  return getCurrentWindow().listen('new-document-requested', () => {
-    handler()
-  })
+export async function onNewDocumentRequested(
+  handler: (payload: NewDocumentRequestedPayload) => void,
+): Promise<WindowUnlisten> {
+  return getCurrentWindow().listen<NewDocumentRequestedPayload>(
+    'new-document-requested',
+    (event) => {
+      handler(event.payload || {})
+    },
+  )
 }
 
 /**
@@ -420,7 +433,7 @@ export async function onAppQuitAbortRequested(
 
 /** Result of an HTML export request. */
 export type ExportHtmlResult =
-  | { kind: 'exported'; path: string }
+  | { kind: 'exported' }
   | { kind: 'canceled' }
 
 /**
