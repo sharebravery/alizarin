@@ -393,8 +393,8 @@ pub async fn route_new_document(
     };
     let dest_instance = crate::quit::WindowInstanceId::main(gen);
     lease.bind_destination(dest_instance.clone());
-    let admission_id = match lease.handoff_for_admission(dest_instance.clone()) {
-        Ok(id) => id,
+    let (admission_id, admission_rx) = match lease.handoff_for_admission(dest_instance.clone()) {
+        Ok(res) => res,
         Err(e) => {
             lease.release_after_failure();
             return Err(CommandError::quitting(e.reason));
@@ -410,7 +410,26 @@ pub async fn route_new_document(
             "failed to route New Document to main: {err}"
         )));
     }
-    Ok(result)
+    match admission_rx.await {
+        Ok(crate::quit::RouteAdmissionOutcome::Admitted) => Ok(result),
+        Ok(crate::quit::RouteAdmissionOutcome::Rejected { actual }) => {
+            state.app_quit().finish_lease_failure(lease.lease_id());
+            Err(CommandError::quitting(format!(
+                "main window rejected new document admission (actual: {actual:?})"
+            )))
+        }
+        Ok(crate::quit::RouteAdmissionOutcome::Destroyed) => {
+            Err(CommandError::window_create(
+                "main window destroyed before new document admission",
+            ))
+        }
+        Err(_) => {
+            state.app_quit().finish_lease_failure(lease.lease_id());
+            Err(CommandError::quitting(
+                "admission receiver dropped before route acknowledgement",
+            ))
+        }
+    }
 }
 
 /// Result of `identity`: the real label and optional bootstrap ticket of the calling `WebviewWindow`.
@@ -538,10 +557,34 @@ pub async fn open_document(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<OpenDocumentResult, OpenDocumentError> {
+    if state.app_quit().route_admission_gate() == crate::quit::WindowRouteAdmission::Closed {
+        return Ok(OpenDocumentResult::Canceled);
+    }
+
+    let calling_instance = if window.label() == "main" {
+        let gen = crate::bootstrap::parse_window_bootstrap_generation(&window)
+            .map_err(|e| OpenDocumentError::read_failed_message(format!("{e:?}")))?;
+        crate::quit::WindowInstanceId::main(gen)
+    } else {
+        crate::quit::WindowInstanceId::editor(window.label())
+    };
+
     let picked = pick_open_target(&window, &app).await?;
     let Some(selected) = picked else {
         return Ok(OpenDocumentResult::Canceled);
     };
+
+    if state.app_quit().route_admission_gate() == crate::quit::WindowRouteAdmission::Closed {
+        return Ok(OpenDocumentResult::Canceled);
+    }
+    if calling_instance.label == "main" {
+        if state.coordinator().generation() != calling_instance.generation.unwrap_or(0) {
+            return Ok(OpenDocumentResult::Canceled);
+        }
+    }
+    if app.get_webview_window(&calling_instance.label).is_none() {
+        return Ok(OpenDocumentResult::Canceled);
+    }
 
     let canonical = match canonicalize_existing(&selected) {
         Ok(c) => c,
@@ -1758,8 +1801,7 @@ pub fn report_app_quit_aborted<R: tauri::Runtime>(
     let label = window.label();
     let res = state.app_quit().report_app_quit_aborted(token, label);
     if res == crate::quit::AbortEvaluationResult::CompletedIdle {
-        state.external_open().set_quit_preparing(false);
-        state.external_open().wake_drain();
+        crate::quit::finish_abort_complete(&state, token);
     }
     Ok(())
 }

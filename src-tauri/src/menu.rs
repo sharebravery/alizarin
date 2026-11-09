@@ -60,6 +60,15 @@ pub enum NativeCommand {
     Print,
 }
 
+/// Envelope wrapping a native command and an expected target window instance (§4.3, B6).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeCommandEnvelope {
+    pub command: NativeCommand,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_window_instance: Option<crate::quit::WindowInstanceId>,
+}
+
 /// Parse a clicked menu item ID into an authoritative typed NativeCommand.
 /// Predefined items return None.
 pub fn parse_menu_id_to_command(menu_id: &str) -> Option<NativeCommand> {
@@ -796,10 +805,24 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                             }
                         }
                         NativeCommand::OpenFile => {
+                            let lease = match state.app_quit().acquire_route_lease() {
+                                Ok(l) => l,
+                                Err(_) => return,
+                            };
                             if let Ok(res) = crate::commands::ensure_main_flow(&app_clone, &state).await {
+                                drop(lease);
                                 if let Some(main) = app_clone.get_webview_window(&res.label) {
-                                    let _ = main.emit("native-command-requested", &command);
+                                    let gen = crate::bootstrap::parse_window_bootstrap_generation(&main)
+                                        .unwrap_or_else(|_| state.coordinator().generation());
+                                    let instance = crate::quit::WindowInstanceId::main(gen);
+                                    let payload = NativeCommandEnvelope {
+                                        command,
+                                        expected_window_instance: Some(instance),
+                                    };
+                                    let _ = main.emit("native-command-requested", &payload);
                                 }
+                            } else {
+                                drop(lease);
                             }
                         }
                         _ => {}
@@ -811,7 +834,17 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 
     if let Some(window) = target_window {
-        let _ = window.emit("native-command-requested", &command);
+        let instance = if window.label() == "main" {
+            let gen = crate::bootstrap::parse_window_bootstrap_generation(&window).unwrap_or(0);
+            crate::quit::WindowInstanceId::main(gen)
+        } else {
+            crate::quit::WindowInstanceId::editor(window.label())
+        };
+        let payload = NativeCommandEnvelope {
+            command,
+            expected_window_instance: Some(instance),
+        };
+        let _ = window.emit("native-command-requested", &payload);
     }
 }
 

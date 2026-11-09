@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Alizarin - local-first Markdown desktop editor",
-  "license": "MIT",
+  "license": "UNLICENSED",
   "type": "module",
   "scripts": {
     "dev": "vite",

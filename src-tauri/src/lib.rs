@@ -222,19 +222,20 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed => {
                     let label = window.label().to_owned();
                     let state = window.app_handle().state::<AppState>();
-                    let instance = if label == "main" {
+                    let (instance, main_gen) = if label == "main" {
                         let gen = window
                             .app_handle()
                             .get_webview_window(&label)
                             .and_then(|w| crate::bootstrap::parse_window_bootstrap_generation(&w).ok())
                             .unwrap_or_else(|| state.coordinator().generation());
-                        crate::quit::WindowInstanceId::main(gen)
+                        (crate::quit::WindowInstanceId::main(gen), Some(gen))
                     } else {
-                        crate::quit::WindowInstanceId::editor(&label)
+                        (crate::quit::WindowInstanceId::editor(&label), None)
                     };
 
                     if label == "main" {
-                        let failed_waiters = state.coordinator().on_main_destroyed();
+                        let gen = main_gen.unwrap_or_else(|| state.coordinator().generation());
+                        let failed_waiters = state.coordinator().on_main_destroyed(gen);
                         for tx in failed_waiters {
                             let _ = tx.try_send(crate::bootstrap::BootstrapSignal::WindowDestroyed(
                                 crate::error::CommandError::window_create(
@@ -245,7 +246,7 @@ pub fn run() {
                         cleanup_destroyed_window(&state, "main");
                         state.external_open().on_window_destroyed(&label);
                         state.app_quit().handle_window_destroyed(window.app_handle(), &state, &instance);
-                        state.coordinator().finish_main_destruction();
+                        state.coordinator().finish_main_destruction(gen);
                     } else {
                         state.coordinator().unregister_secondary_failure(&label);
                         cleanup_destroyed_window(&state, &label);

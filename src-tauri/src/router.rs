@@ -361,8 +361,8 @@ pub async fn route_target_with_request_and_emitter<
                 .unwrap_or_else(|| state.coordinator().generation()),
         );
         lease.bind_destination(dest_instance.clone());
-        let admission_id = match lease.handoff_for_admission(dest_instance.clone()) {
-            Ok(id) => id,
+        let (admission_id, admission_rx) = match lease.handoff_for_admission(dest_instance.clone()) {
+            Ok(res) => res,
             Err(e) => {
                 lease.release_after_failure();
                 return Err(GlobalOpenError::quitting(e.reason));
@@ -378,7 +378,7 @@ pub async fn route_target_with_request_and_emitter<
             external_request_id,
             created_hidden_main_gen,
             &canonical_target,
-            disp_path,
+            disp_path.clone(),
             Some(admission_id),
             |dest, ev, payload| emit_fn(app, dest, ev, payload),
             |_state, gen| default_present_bootstrapping_main(app, state, gen),
@@ -395,15 +395,53 @@ pub async fn route_target_with_request_and_emitter<
                 .map_err(|e| e.to_string())
             },
         ).await;
-        if dispatch_res.is_err() {
+        if let Err(err) = dispatch_res {
             lease.release_after_failure();
+            return Err(err);
         }
-        dispatch_res
+
+        match admission_rx.await {
+            Ok(crate::quit::RouteAdmissionOutcome::Admitted) => {
+                Ok(GlobalOpenResult::Dispatched {
+                    window: dest_window,
+                    display_path: disp_path,
+                })
+            }
+            Ok(crate::quit::RouteAdmissionOutcome::Rejected { actual }) => {
+                let _ = crate::open::abort_open_core(state, &dest_window, op_id);
+                if let Some(req_id) = external_request_id {
+                    state.external_open().abort_in_flight_request(req_id);
+                }
+                state.app_quit().finish_lease_failure(lease.lease_id());
+                Err(GlobalOpenError::quitting(format!(
+                    "main window rejected route admission (actual: {actual:?})"
+                )))
+            }
+            Ok(crate::quit::RouteAdmissionOutcome::Destroyed) => {
+                let _ = crate::open::abort_open_core(state, &dest_window, op_id);
+                if let Some(req_id) = external_request_id {
+                    state.external_open().abort_in_flight_request(req_id);
+                }
+                Err(GlobalOpenError::window_create(
+                    "main window destroyed before route admission",
+                ))
+            }
+            Err(_) => {
+                let _ = crate::open::abort_open_core(state, &dest_window, op_id);
+                if let Some(req_id) = external_request_id {
+                    state.external_open().abort_in_flight_request(req_id);
+                }
+                state.app_quit().finish_lease_failure(lease.lease_id());
+                Err(GlobalOpenError::quitting(
+                    "admission receiver dropped before route acknowledgement",
+                ))
+            }
+        }
     } else {
         let dest_instance = crate::quit::WindowInstanceId::editor(&dest_window);
         lease.bind_destination(dest_instance.clone());
-        let admission_id = match lease.handoff_for_admission(dest_instance.clone()) {
-            Ok(id) => id,
+        let (admission_id, admission_rx) = match lease.handoff_for_admission(dest_instance.clone()) {
+            Ok(res) => res,
             Err(e) => {
                 lease.release_after_failure();
                 return Err(GlobalOpenError::quitting(e.reason));
@@ -441,15 +479,55 @@ pub async fn route_target_with_request_and_emitter<
                     op_id,
                     external_request_id,
                     &canonical_target,
-                    disp_path,
+                    disp_path.clone(),
                     Some(admission_id),
                     |dest, ev, payload| emit_fn(app, dest, ev, payload),
                     |_dest| window.destroy().map_err(|e| e.to_string()),
                 );
-                if res.is_err() {
+                if let Err(err) = res {
                     lease.release_after_failure();
+                    return Err(err);
                 }
-                res
+
+                match admission_rx.await {
+                    Ok(crate::quit::RouteAdmissionOutcome::Admitted) => {
+                        Ok(GlobalOpenResult::Dispatched {
+                            window: dest_window,
+                            display_path: disp_path,
+                        })
+                    }
+                    Ok(crate::quit::RouteAdmissionOutcome::Rejected { actual }) => {
+                        let _ = crate::open::abort_open_core(state, &dest_window, op_id);
+                        if let Some(req_id) = external_request_id {
+                            state.external_open().abort_in_flight_request(req_id);
+                        }
+                        let _ = window.destroy();
+                        state.app_quit().finish_lease_failure(lease.lease_id());
+                        Err(GlobalOpenError::quitting(format!(
+                            "secondary window rejected route admission (actual: {actual:?})"
+                        )))
+                    }
+                    Ok(crate::quit::RouteAdmissionOutcome::Destroyed) => {
+                        let _ = crate::open::abort_open_core(state, &dest_window, op_id);
+                        if let Some(req_id) = external_request_id {
+                            state.external_open().abort_in_flight_request(req_id);
+                        }
+                        Err(GlobalOpenError::window_create(
+                            "secondary window destroyed before route admission",
+                        ))
+                    }
+                    Err(_) => {
+                        let _ = crate::open::abort_open_core(state, &dest_window, op_id);
+                        if let Some(req_id) = external_request_id {
+                            state.external_open().abort_in_flight_request(req_id);
+                        }
+                        let _ = window.destroy();
+                        state.app_quit().finish_lease_failure(lease.lease_id());
+                        Err(GlobalOpenError::quitting(
+                            "admission receiver dropped before route acknowledgement",
+                        ))
+                    }
+                }
             }
             _ => {
                 lease.release_after_failure();
@@ -1463,7 +1541,7 @@ mod tests {
 
         // 5. Native destruction completes via WindowEvent::Destroyed
         crate::cleanup_destroyed_window(&ctx.state, "main");
-        ctx.state.coordinator().finish_main_destruction();
+        ctx.state.coordinator().finish_main_destruction(1);
         assert_eq!(
             ctx.state.coordinator().status(),
             crate::bootstrap::MainBootstrapStatus::Absent

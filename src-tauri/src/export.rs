@@ -67,6 +67,22 @@ pub fn export_default_file_name(state: &AppState, caller: &str) -> String {
     }
 }
 
+fn canonicalize_export_target(path: &Path) -> Result<PathBuf, String> {
+    if path.exists() {
+        crate::files::canonicalize_existing(path).map_err(|e| e.to_string())
+    } else {
+        let parent = path
+            .parent()
+            .ok_or_else(|| "target path has no parent directory".to_string())?;
+        let canonical_parent =
+            crate::files::canonicalize_existing(parent).map_err(|e| e.to_string())?;
+        let filename = path
+            .file_name()
+            .ok_or_else(|| "target path has no filename".to_string())?;
+        Ok(canonical_parent.join(filename))
+    }
+}
+
 /// Core HTML export logic decoupled from native UI dialog.
 /// Writes HTML bytes atomically to the target path if selected.
 pub fn export_html_core(
@@ -79,8 +95,13 @@ pub fn export_html_core(
         None => return Ok(ExportHtmlResult::Canceled),
     };
 
+    let canonical_target =
+        canonicalize_export_target(&target).map_err(|e| ExportHtmlError::WriteFailed {
+            message: format!("failed to resolve export target path: {e}"),
+        })?;
+
     // 1. Path lane acquisition for file I/O serialization
-    let lane_guard = state.path_lanes().acquire(&target);
+    let lane_guard = state.path_lanes().acquire(&canonical_target);
     let _lane_lock = lane_guard.lock();
 
     // 2. Reject if target is currently an active FileSession or owned path in Documents
@@ -88,7 +109,9 @@ pub fn export_html_core(
         let docs = state.lock_documents().map_err(|_| ExportHtmlError::WriteFailed {
             message: "documents lock poisoned".to_string(),
         })?;
-        if docs.owner_of(&target).is_some() || docs.pending_op_targeting(&target).is_some() {
+        if docs.owner_of(&canonical_target).is_some()
+            || docs.pending_op_targeting(&canonical_target).is_some()
+        {
             return Err(ExportHtmlError::WriteFailed {
                 message: "cannot export HTML over an active document file".to_string(),
             });
@@ -96,8 +119,10 @@ pub fn export_html_core(
     }
 
     // 3. Atomic file write
-    atomic_write(&target, html_content.as_bytes()).map_err(|e| ExportHtmlError::WriteFailed {
-        message: e.to_string(),
+    atomic_write(&canonical_target, html_content.as_bytes()).map_err(|e| {
+        ExportHtmlError::WriteFailed {
+            message: e.to_string(),
+        }
     })?;
 
     Ok(ExportHtmlResult::Exported)
@@ -240,6 +265,50 @@ mod tests {
             .unwrap();
 
         let err = export_html_core(&state, Some(canonical), "<html>hacked</html>").unwrap_err();
+        assert!(matches!(err, ExportHtmlError::WriteFailed { .. }));
+        assert_eq!(fs::read_to_string(&doc_file).unwrap(), "# Active Doc");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_html_core_rejects_symlink_pointing_to_active_document() {
+        use std::os::unix::fs::symlink;
+        let state = AppState::new();
+        let dir = test_dir("active-symlink-guard");
+        let doc_file = dir.join("active.md");
+        fs::write(&doc_file, "# Active Doc").unwrap();
+        let canonical = canonicalize_existing(&doc_file).unwrap();
+
+        state
+            .lock_documents()
+            .unwrap()
+            .register_window("editor-1".to_string())
+            .unwrap();
+
+        let session = FileSession {
+            id: Uuid::new_v4(),
+            canonical_path: canonical.clone(),
+            baseline: DiskSnapshot {
+                exists: true,
+                size: Some(12),
+                modified: None,
+                raw_fingerprint: None,
+            },
+            envelope: TextEnvelope::new_default(),
+        };
+
+        state
+            .lock_documents()
+            .unwrap()
+            .attach_session(&"editor-1".to_string(), session)
+            .unwrap();
+
+        // Create symlink pointing to active.md
+        let symlink_file = dir.join("alias.html");
+        symlink(&doc_file, &symlink_file).unwrap();
+
+        // Attempt export through the symlink path
+        let err = export_html_core(&state, Some(symlink_file), "<html>hacked</html>").unwrap_err();
         assert!(matches!(err, ExportHtmlError::WriteFailed { .. }));
         assert_eq!(fs::read_to_string(&doc_file).unwrap(), "# Active Doc");
     }

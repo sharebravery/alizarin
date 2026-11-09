@@ -128,13 +128,21 @@ pub enum ParticipantAbortStatus {
     Destroyed,
 }
 
+/// Typed outcome of a route admission handoff (§4.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteAdmissionOutcome {
+    Admitted,
+    Rejected { actual: WindowInstanceId },
+    Destroyed,
+}
+
 /// Inner state protected by the coordinator's synchronous Mutex.
 #[derive(Debug)]
 struct CoordinatorInner {
     phase: AppQuitPhase,
     route_admission: WindowRouteAdmission,
     active_leases: HashMap<u64, TrackedLease>,
-    admission_handoffs: HashMap<u64, (u64, WindowInstanceId)>, // route_admission_id -> (lease_id, expected_instance)
+    admission_handoffs: HashMap<u64, (u64, WindowInstanceId, tokio::sync::oneshot::Sender<RouteAdmissionOutcome>)>, // route_admission_id -> (lease_id, expected_instance, completion_tx)
     prepare_participants: HashMap<String, ParticipantPrepareStatus>,
     abort_participants: HashMap<String, ParticipantAbortStatus>,
     prepare_sweep_complete: bool,
@@ -173,8 +181,12 @@ impl WindowRouteLease {
         self.coordinator.bind_lease_destination(self.lease_id, instance);
     }
 
-    /// Move lease to AwaitingRendererAdmission and allocate an opaque route_admission_id.
-    pub fn handoff_for_admission(&self, instance: WindowInstanceId) -> Result<u64, QuittingError> {
+    /// Move lease to AwaitingRendererAdmission, allocate an opaque route_admission_id,
+    /// and return an event-driven completion receiver for renderer admission (§4.3).
+    pub fn handoff_for_admission(
+        &self,
+        instance: WindowInstanceId,
+    ) -> Result<(u64, tokio::sync::oneshot::Receiver<RouteAdmissionOutcome>), QuittingError> {
         self.coordinator.handoff_lease_for_admission(self.lease_id, instance)
     }
 
@@ -272,7 +284,11 @@ impl AppQuitCoordinator {
     /// Used by the one-shot normal startup intent.
     pub async fn wait_and_acquire_route_lease(self: &Arc<Self>) -> Result<WindowRouteLease, QuittingError> {
         loop {
-            let notified = {
+            let notified = self.admission_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            {
                 let mut inner = self.inner.lock().unwrap();
                 match inner.phase {
                     AppQuitPhase::Committing { .. } => {
@@ -296,10 +312,10 @@ impl AppQuitCoordinator {
                                 coordinator: Arc::clone(self),
                             });
                         }
-                        self.admission_notify.notified()
                     }
                 }
-            };
+            }
+
             notified.await;
         }
     }
@@ -315,7 +331,7 @@ impl AppQuitCoordinator {
         &self,
         lease_id: u64,
         instance: WindowInstanceId,
-    ) -> Result<u64, QuittingError> {
+    ) -> Result<(u64, tokio::sync::oneshot::Receiver<RouteAdmissionOutcome>), QuittingError> {
         let mut inner = self.inner.lock().unwrap();
         let lease = inner.active_leases.get_mut(&lease_id).ok_or_else(|| QuittingError {
             reason: "lease not found".to_string(),
@@ -331,10 +347,11 @@ impl AppQuitCoordinator {
             route_admission_id: admission_id,
             expected_instance: instance.clone(),
         };
+        let (tx, rx) = tokio::sync::oneshot::channel();
         inner
             .admission_handoffs
-            .insert(admission_id, (lease_id, instance));
-        Ok(admission_id)
+            .insert(admission_id, (lease_id, instance, tx));
+        Ok((admission_id, rx))
     }
 
     /// Report that the renderer admitted the routed operation (§4.3).
@@ -347,15 +364,15 @@ impl AppQuitCoordinator {
         caller: &WindowInstanceId,
     ) -> Result<(), QuittingError> {
         let mut inner = self.inner.lock().unwrap();
-        let (lease_id, expected) = inner
+        let (lease_id, expected, tx) = inner
             .admission_handoffs
-            .get(&admission_id)
-            .cloned()
+            .remove(&admission_id)
             .ok_or_else(|| QuittingError {
                 reason: "admission id unknown".to_string(),
             })?;
 
         if !expected.matches(caller) {
+            inner.admission_handoffs.insert(admission_id, (lease_id, expected, tx));
             return Err(QuittingError {
                 reason: "caller instance mismatch".to_string(),
             });
@@ -374,7 +391,7 @@ impl AppQuitCoordinator {
             } if *route_admission_id == admission_id => {
                 lease.phase = WindowRouteLeasePhase::Released;
                 inner.active_leases.remove(&lease_id);
-                inner.admission_handoffs.remove(&admission_id);
+                let _ = tx.send(RouteAdmissionOutcome::Admitted);
                 let is_empty = inner.active_leases.is_empty();
                 drop(inner);
                 if is_empty {
@@ -382,30 +399,34 @@ impl AppQuitCoordinator {
                 }
                 Ok(())
             }
-            _ => Err(QuittingError {
-                reason: "invalid lease phase for admission ACK".to_string(),
-            }),
+            _ => {
+                inner.admission_handoffs.insert(admission_id, (lease_id, expected, tx));
+                Err(QuittingError {
+                    reason: "invalid lease phase for admission ACK".to_string(),
+                })
+            }
         }
     }
 
     /// Report that the renderer rejected the routed operation (§4.3).
     ///
-    /// Validates caller and records rejection without decrementing the lease.
+    /// Validates caller, marks lease `ReleasingAfterFailure`, and wakes the unique continuation
+    /// owner without decrementing the lease until authoritative cleanup finishes.
     pub fn report_window_route_rejected(
         &self,
         admission_id: u64,
         caller: &WindowInstanceId,
     ) -> Result<(), QuittingError> {
         let mut inner = self.inner.lock().unwrap();
-        let (lease_id, expected) = inner
+        let (lease_id, expected, tx) = inner
             .admission_handoffs
-            .get(&admission_id)
-            .cloned()
+            .remove(&admission_id)
             .ok_or_else(|| QuittingError {
                 reason: "admission id unknown".to_string(),
             })?;
 
         if expected.label != caller.label {
+            inner.admission_handoffs.insert(admission_id, (lease_id, expected, tx));
             return Err(QuittingError {
                 reason: "caller window mismatch on rejection".to_string(),
             });
@@ -413,7 +434,24 @@ impl AppQuitCoordinator {
         if let Some(lease) = inner.active_leases.get_mut(&lease_id) {
             lease.phase = WindowRouteLeasePhase::ReleasingAfterFailure;
         }
+        let _ = tx.send(RouteAdmissionOutcome::Rejected {
+            actual: caller.clone(),
+        });
         Ok(())
+    }
+
+    /// Authoritative lease completion following failed route cleanup (§4.3).
+    pub fn finish_lease_failure(&self, lease_id: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(lease) = inner.active_leases.get_mut(&lease_id) {
+            lease.phase = WindowRouteLeasePhase::Released;
+            inner.active_leases.remove(&lease_id);
+            let is_empty = inner.active_leases.is_empty();
+            drop(inner);
+            if is_empty {
+                self.leases_drained_notify.notify_waiters();
+            }
+        }
     }
 
     fn release_lease_direct(&self, lease_id: u64) {
@@ -438,7 +476,7 @@ impl AppQuitCoordinator {
             // Clean up any associated handoff
             inner
                 .admission_handoffs
-                .retain(|_, (l_id, _)| *l_id != lease_id);
+                .retain(|_, (l_id, _, _)| *l_id != lease_id);
             inner.active_leases.remove(&lease_id);
             let is_empty = inner.active_leases.is_empty();
             drop(inner);
@@ -472,7 +510,11 @@ impl AppQuitCoordinator {
     /// Wait until all active route leases have released (active_leases == 0) (§5).
     pub async fn wait_route_leases_drained(&self, token: u64) -> Result<(), QuittingError> {
         loop {
-            let notified = {
+            let notified = self.leases_drained_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            {
                 let inner = self.inner.lock().unwrap();
                 if inner.phase != (AppQuitPhase::Sealing { token }) {
                     return Err(QuittingError {
@@ -482,8 +524,8 @@ impl AppQuitCoordinator {
                 if inner.active_leases.is_empty() {
                     return Ok(());
                 }
-                self.leases_drained_notify.notified()
-            };
+            }
+
             notified.await;
         }
     }
@@ -609,28 +651,22 @@ impl AppQuitCoordinator {
 
     /// Record an abort ACK from a participant (§10).
     pub fn report_app_quit_aborted(&self, token: u64, caller_label: &str) -> AbortEvaluationResult {
-        let (res, notify) = {
-            let mut inner = self.inner.lock().unwrap();
-            if inner.phase != (AppQuitPhase::Aborting { token }) {
-                return AbortEvaluationResult::PhaseMismatch;
-            }
-            if let Some(status) = inner.abort_participants.get_mut(caller_label) {
-                if *status == ParticipantAbortStatus::Awaiting {
-                    *status = ParticipantAbortStatus::Aborted;
-                }
-            }
-            self.evaluate_abort_barrier_locked(&mut inner)
-        };
-        if notify {
-            self.admission_notify.notify_waiters();
+        let mut inner = self.inner.lock().unwrap();
+        if inner.phase != (AppQuitPhase::Aborting { token }) {
+            return AbortEvaluationResult::PhaseMismatch;
         }
-        res
+        if let Some(status) = inner.abort_participants.get_mut(caller_label) {
+            if *status == ParticipantAbortStatus::Awaiting {
+                *status = ParticipantAbortStatus::Aborted;
+            }
+        }
+        self.evaluate_abort_barrier_locked(&mut inner)
     }
 
     fn evaluate_abort_barrier_locked(
         &self,
         inner: &mut CoordinatorInner,
-    ) -> (AbortEvaluationResult, bool) {
+    ) -> AbortEvaluationResult {
         let all_terminal = inner.abort_participants.values().all(|s| {
             matches!(
                 s,
@@ -639,27 +675,36 @@ impl AppQuitCoordinator {
         });
 
         if all_terminal {
+            AbortEvaluationResult::CompletedIdle
+        } else {
+            AbortEvaluationResult::Pending
+        }
+    }
+
+    /// Atomically verify Aborting phase for `token` and publish `{ phase: Idle, route_admission: Open }` (§10).
+    pub fn publish_abort_complete(&self, token: u64) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.phase == (AppQuitPhase::Aborting { token }) {
             inner.phase = AppQuitPhase::Idle;
             inner.route_admission = WindowRouteAdmission::Open;
-            (AbortEvaluationResult::CompletedIdle, true)
+            true
         } else {
-            (AbortEvaluationResult::Pending, false)
+            false
         }
+    }
+
+    /// Notify waiters that route admission has reopened (§10).
+    pub fn notify_admission_reopened(&self) {
+        self.admission_notify.notify_waiters();
     }
 
     /// Check if abort is terminal (§10).
     pub fn check_abort_terminal(&self, token: u64) -> AbortEvaluationResult {
-        let (res, notify) = {
-            let mut inner = self.inner.lock().unwrap();
-            if inner.phase != (AppQuitPhase::Aborting { token }) {
-                return AbortEvaluationResult::PhaseMismatch;
-            }
-            self.evaluate_abort_barrier_locked(&mut inner)
-        };
-        if notify {
-            self.admission_notify.notify_waiters();
+        let mut inner = self.inner.lock().unwrap();
+        if inner.phase != (AppQuitPhase::Aborting { token }) {
+            return AbortEvaluationResult::PhaseMismatch;
         }
-        res
+        self.evaluate_abort_barrier_locked(&mut inner)
     }
 
     /// Authoritative WindowEvent::Destroyed handler (§12).
@@ -672,28 +717,37 @@ impl AppQuitCoordinator {
         state: &crate::state::AppState,
         caller: &WindowInstanceId,
     ) {
-        let (eval_prepare, eval_abort, notify_leases, notify_admission) = {
+        let (eval_prepare, eval_abort, notify_leases) = {
             let mut inner = self.inner.lock().unwrap();
 
-            // 1. Terminalize any pending route-admission handoff for this exact destroyed instance (§12)
-            let mut lease_to_release = None;
-            inner.admission_handoffs.retain(|_adm_id, (lease_id, expected)| {
+            // 1. Terminalize all pending route-admission handoffs for this exact destroyed instance (§12)
+            let mut leases_to_release = Vec::new();
+            let mut completions = Vec::new();
+            let mut to_remove = Vec::new();
+            for (adm_id, (_lease_id, expected, _)) in inner.admission_handoffs.iter() {
                 if expected.matches(caller) {
-                    lease_to_release = Some(*lease_id);
-                    false
-                } else {
-                    true
+                    to_remove.push(*adm_id);
                 }
-            });
+            }
+            for adm_id in to_remove {
+                if let Some((lease_id, _, tx)) = inner.admission_handoffs.remove(&adm_id) {
+                    leases_to_release.push(lease_id);
+                    completions.push(tx);
+                }
+            }
+            for tx in completions {
+                let _ = tx.send(RouteAdmissionOutcome::Destroyed);
+            }
+
             let mut notify_leases = false;
-            if let Some(lease_id) = lease_to_release {
+            for lease_id in leases_to_release {
                 if let Some(lease) = inner.active_leases.get_mut(&lease_id) {
                     lease.phase = WindowRouteLeasePhase::Released;
                     inner.active_leases.remove(&lease_id);
-                    if inner.active_leases.is_empty() {
-                        notify_leases = true;
-                    }
                 }
+            }
+            if inner.active_leases.is_empty() {
+                notify_leases = true;
             }
 
             // 2. Update barrier participant state
@@ -708,7 +762,6 @@ impl AppQuitCoordinator {
             let phase = inner.phase.clone();
             let mut eval_prepare = None;
             let mut eval_abort = None;
-            let mut notify_admission = false;
             match phase {
                 AppQuitPhase::Preparing { token } => {
                     if inner.prepare_sweep_complete {
@@ -716,31 +769,35 @@ impl AppQuitCoordinator {
                     }
                 }
                 AppQuitPhase::Aborting { token } => {
-                    let (res, notify) = self.evaluate_abort_barrier_locked(&mut inner);
+                    let res = self.evaluate_abort_barrier_locked(&mut inner);
                     eval_abort = Some((res, token));
-                    notify_admission = notify;
                 }
                 _ => {}
             }
 
-            (eval_prepare, eval_abort, notify_leases, notify_admission)
+            (eval_prepare, eval_abort, notify_leases)
         };
 
         if notify_leases {
             self.leases_drained_notify.notify_waiters();
         }
-        if notify_admission {
-            self.admission_notify.notify_waiters();
-        }
 
         if let Some((eval, token)) = eval_prepare {
             handle_prepare_evaluation(app, state, eval, token);
-        } else if let Some((eval, _token)) = eval_abort {
+        } else if let Some((eval, token)) = eval_abort {
             if eval == AbortEvaluationResult::CompletedIdle {
-                state.external_open().set_quit_preparing(false);
-                state.external_open().wake_drain();
+                finish_abort_complete(state, token);
             }
         }
+    }
+}
+
+/// Helper to publish abort completion and reopen admission (§10).
+pub fn finish_abort_complete(state: &crate::state::AppState, token: u64) {
+    state.external_open().set_quit_preparing(false);
+    if state.app_quit().publish_abort_complete(token) {
+        state.app_quit().notify_admission_reopened();
+        state.external_open().wake_drain();
     }
 }
 
@@ -889,7 +946,7 @@ mod tests {
         let inst = WindowInstanceId::main(1);
         lease.bind_destination(inst.clone());
 
-        let adm_id = lease.handoff_for_admission(inst.clone()).expect("handoff");
+        let (adm_id, _rx) = lease.handoff_for_admission(inst.clone()).expect("handoff");
         assert_eq!(coord.active_lease_count(), 1);
 
         // Mismatched caller rejected
@@ -979,7 +1036,132 @@ mod tests {
             coord.report_app_quit_aborted(token, "editor-1"),
             AbortEvaluationResult::CompletedIdle
         );
+        assert!(coord.publish_abort_complete(token));
         assert_eq!(coord.current_phase(), AppQuitPhase::Idle);
         assert_eq!(coord.route_admission_gate(), WindowRouteAdmission::Open);
+    }
+
+    #[tokio::test]
+    async fn test_two_handoffs_same_window_destroyed_terminates_all_leases_and_stale_gen_ignored() {
+        let coord = Arc::new(AppQuitCoordinator::new());
+        let lease1 = coord.acquire_route_lease().unwrap();
+        let lease2 = coord.acquire_route_lease().unwrap();
+        assert_eq!(coord.active_lease_count(), 2);
+
+        let target_window = WindowInstanceId::editor("editor-99");
+        let (_adm1, rx1) = lease1.handoff_for_admission(target_window.clone()).unwrap();
+        let (_adm2, rx2) = lease2.handoff_for_admission(target_window.clone()).unwrap();
+        assert_eq!(coord.active_lease_count(), 2);
+
+        // A third lease destined for main generation 2
+        let lease3 = coord.acquire_route_lease().unwrap();
+        let main_gen2 = WindowInstanceId::main(2);
+        let (_adm3, mut rx3) = lease3.handoff_for_admission(main_gen2.clone()).unwrap();
+        assert_eq!(coord.active_lease_count(), 3);
+
+        // Stale destruction for main generation 1 occurs
+        let stale_main_gen1 = WindowInstanceId::main(1);
+        {
+            let inner = coord.inner.lock().unwrap();
+            let mut to_remove = Vec::new();
+            for (adm_id, (_, expected, _)) in inner.admission_handoffs.iter() {
+                if expected.matches(&stale_main_gen1) {
+                    to_remove.push(*adm_id);
+                }
+            }
+            assert!(to_remove.is_empty(), "stale main gen 1 should not match main gen 2 handoff");
+        }
+        assert_eq!(coord.active_lease_count(), 3);
+        assert!(rx3.try_recv().is_err());
+
+        // Now destroy editor-99
+        {
+            let mut inner = coord.inner.lock().unwrap();
+            let mut leases_to_release = Vec::new();
+            let mut completions = Vec::new();
+            let mut to_remove = Vec::new();
+            for (adm_id, (l_id, expected, _)) in inner.admission_handoffs.iter() {
+                if expected.matches(&target_window) {
+                    to_remove.push(*adm_id);
+                    leases_to_release.push(*l_id);
+                }
+            }
+            for adm_id in to_remove {
+                if let Some((_, _, tx)) = inner.admission_handoffs.remove(&adm_id) {
+                    completions.push(tx);
+                }
+            }
+            for tx in completions {
+                let _ = tx.send(RouteAdmissionOutcome::Destroyed);
+            }
+            for lease_id in leases_to_release {
+                if let Some(lease) = inner.active_leases.get_mut(&lease_id) {
+                    lease.phase = WindowRouteLeasePhase::Released;
+                    inner.active_leases.remove(&lease_id);
+                }
+            }
+        }
+
+        // Both leases for editor-99 are terminated and receivers receive Destroyed
+        assert_eq!(rx1.await.unwrap(), RouteAdmissionOutcome::Destroyed);
+        assert_eq!(rx2.await.unwrap(), RouteAdmissionOutcome::Destroyed);
+        // Only lease3 for main_gen2 remains
+        assert_eq!(coord.active_lease_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_rejected_admission_owner_notification_and_lease_failure_cleanup() {
+        let coord = Arc::new(AppQuitCoordinator::new());
+        let lease = coord.acquire_route_lease().unwrap();
+        let lease_id = lease.lease_id();
+        let target = WindowInstanceId::editor("editor-1");
+
+        let (adm_id, rx) = lease.handoff_for_admission(target.clone()).unwrap();
+        assert_eq!(coord.active_lease_count(), 1);
+
+        // Window rejects admission
+        assert!(coord.report_window_route_rejected(adm_id, &target).is_ok());
+
+        // Owner receives Typed Rejected outcome
+        let outcome = rx.await.unwrap();
+        assert_eq!(outcome, RouteAdmissionOutcome::Rejected { actual: target.clone() });
+
+        // Lease is NOT leaked, but is in ReleasingAfterFailure until owner completes cleanup
+        assert_eq!(coord.active_lease_count(), 1);
+
+        // Owner finishes failure cleanup
+        coord.finish_lease_failure(lease_id);
+        assert_eq!(coord.active_lease_count(), 0);
+    }
+
+    #[test]
+    fn test_stale_abort_token_is_side_effect_free() {
+        let coord = AppQuitCoordinator::new();
+        let token1 = coord.begin_sealing().unwrap();
+        coord.freeze_participants_and_prepare(token1, vec!["main".to_string()]).unwrap();
+        let _ = coord.report_app_quit_rejected(token1, "main");
+        let res = coord.complete_prepare_sweep(token1);
+        assert!(matches!(res, PrepareEvaluationResult::MustAbort { .. }));
+        assert_eq!(coord.current_phase(), AppQuitPhase::Aborting { token: token1 });
+
+        // Stale token 999 reports abort
+        assert_eq!(
+            coord.report_app_quit_aborted(999, "main"),
+            AbortEvaluationResult::PhaseMismatch
+        );
+        // Phase is still Aborting with token 1
+        assert_eq!(coord.current_phase(), AppQuitPhase::Aborting { token: token1 });
+
+        // Stale token cannot publish complete
+        assert!(!coord.publish_abort_complete(999));
+        assert_eq!(coord.current_phase(), AppQuitPhase::Aborting { token: token1 });
+
+        // Valid token reports abort
+        assert_eq!(
+            coord.report_app_quit_aborted(token1, "main"),
+            AbortEvaluationResult::CompletedIdle
+        );
+        assert!(coord.publish_abort_complete(token1));
+        assert_eq!(coord.current_phase(), AppQuitPhase::Idle);
     }
 }

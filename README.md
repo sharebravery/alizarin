@@ -21,13 +21,16 @@ Local-first, Markdown-first desktop editor for quiet daily writing.
 
 ## Current phase
 
-R4 — Document lifecycle + FileSession is complete.
+R8 — Desktop Integration, Routing & Convergence.
 
-R5A/R5B Markdown fidelity work is complete: the production round-trip corpus is characterized, YAML frontmatter is preserved, inline attribute-less `<br>` is normalized safely, and no requested fixture remains LOSSY.
+Current implementation covers:
+- R8A: Multi-window architecture, main window bootstrap lifecycle, zero-window startup/re-creation
+- R8B: Workspace integration, folder tree, and single-instance open routing
+- R8C: Keyboard shortcuts, native menus, and two-phase app-wide quit barrier
+- R8D: HTML export and system print surface
+- R8E: Window geometry persistence and packaging convergence
 
-Immediate next checkpoint: UI Foundation convergence for the approved shadcn/ui + Tailwind strategy and the continuous titlebar/editor visual plane. The binding implementation contract is `docs/UI_FOUNDATION.md`; execution must follow it rather than choosing UI base, focus behavior, styling boundaries, or migration scope independently.
-
-After that, finish the remaining R5 external-change conflict hardening and Windows/macOS compatibility acceptance before moving to R6 folder/sidebar work.
+The binding implementation contract is `docs/R8_IMPLEMENTATION_PLAN.md` and `docs/R8_ARCHITECTURE_RECONCILIATION.md`.
 
 ## Execution rule
 

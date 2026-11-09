@@ -211,6 +211,13 @@ function App() {
           }
         }
 
+        if (quitAttemptRef.current !== null) {
+          if (typeof payload?.routeAdmissionId === 'number') {
+            void platform.windows.reportWindowRouteRejected?.(payload.routeAdmissionId)
+          }
+          return
+        }
+
         // 2. Deduplication guard
         if (typeof payload?.routeAdmissionId === 'number') {
           if (admittedRouteIdsRef.current.has(payload.routeAdmissionId)) {
@@ -220,12 +227,14 @@ function App() {
           admittedRouteIdsRef.current.add(payload.routeAdmissionId)
         }
 
-        // 3. Report admission ACK
+        // 3. Synchronously enqueue on controller identityTail BEFORE acknowledging admission (§4.3, B7)
+        const newDocPromise = controllerRef.current?.newDocument()
+
         if (typeof payload?.routeAdmissionId === 'number') {
           void platform.windows.reportWindowRouteAdmitted?.(payload.routeAdmissionId)
         }
 
-        void controllerRef.current?.newDocument()
+        void newDocPromise
       })
       .then((cleanup) => {
         if (cancelled) {
@@ -272,6 +281,13 @@ function App() {
               }
               return
             }
+          }
+
+          if (quitAttemptRef.current !== null) {
+            if (typeof payload.routeAdmissionId === 'number') {
+              void platform.windows.reportWindowRouteRejected?.(payload.routeAdmissionId)
+            }
+            return
           }
 
           // 2. Delivery deduplication guard
@@ -395,8 +411,27 @@ function App() {
     let unlisten: (() => void) | null = null
     if (typeof platform.windows?.onNativeCommandRequested === 'function') {
       void platform.windows
-        .onNativeCommandRequested((command) => {
+        .onNativeCommandRequested((payload) => {
           if (cancelled) return
+          if (quitAttemptRef.current !== null) {
+            return
+          }
+          const command = 'command' in payload ? payload.command : payload
+          const expectedInstance =
+            'expectedWindowInstance' in payload ? payload.expectedWindowInstance : undefined
+          if (expectedInstance && identityRef.current) {
+            if (expectedInstance.label !== identityRef.current.label) {
+              return
+            }
+            if (
+              expectedInstance.label === 'main' &&
+              identityRef.current.bootstrapTicket !== undefined
+            ) {
+              if (expectedInstance.generation !== identityRef.current.bootstrapTicket) {
+                return
+              }
+            }
+          }
           handleNativeCommandRef.current?.(command)
         })
 
@@ -446,6 +481,13 @@ function App() {
               }
               return
             }
+          }
+
+          if (quitAttemptRef.current !== null) {
+            if (typeof payload.routeAdmissionId === 'number') {
+              void platform.windows.reportWindowRouteRejected?.(payload.routeAdmissionId)
+            }
+            return
           }
 
           if (typeof payload.routeAdmissionId === 'number') {
@@ -505,21 +547,24 @@ function App() {
       void platform.windows
         .onAppQuitPrepareRequested(async ({ token }) => {
           if (cancelled) return
+          if (quitAttemptRef.current && quitAttemptRef.current.token > token) {
+            return
+          }
           quitAttemptRef.current = { token, phase: 'preparing', readonly: false }
           const controller = controllerRef.current
           if (controller) {
             controller.installQuitAttempt(token)
             const res = await controller.prepareAppQuit(token)
-            if (res.readonlyEstablished && quitAttemptRef.current) {
-              quitAttemptRef.current.readonly = true
-            }
-            if (res.ok) {
-              if (quitAttemptRef.current) {
-                quitAttemptRef.current.phase = 'prepared'
+            if (quitAttemptRef.current?.token === token) {
+              if (res.readonlyEstablished) {
+                quitAttemptRef.current.readonly = true
               }
-              void platform.windows.reportAppQuitPrepared?.(token)
-            } else {
-              void platform.windows.reportAppQuitRejected?.(token)
+              if (res.ok) {
+                quitAttemptRef.current.phase = 'prepared'
+                void platform.windows.reportAppQuitPrepared?.(token)
+              } else {
+                void platform.windows.reportAppQuitRejected?.(token)
+              }
             }
           }
         })
@@ -557,14 +602,17 @@ function App() {
       void platform.windows
         .onAppQuitAbortRequested(async ({ token }) => {
           if (cancelled) return
-          if (quitAttemptRef.current) {
-            quitAttemptRef.current.phase = 'aborting'
+          if (!quitAttemptRef.current || quitAttemptRef.current.token !== token) {
+            return
           }
+          quitAttemptRef.current.phase = 'aborting'
           const controller = controllerRef.current
           if (controller) {
             await controller.abortAppQuit(token)
           }
-          quitAttemptRef.current = null
+          if (quitAttemptRef.current?.token === token) {
+            quitAttemptRef.current = null
+          }
           void platform.windows.reportAppQuitAborted?.(token)
         })
         .then((cleanup) => {

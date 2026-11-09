@@ -52,15 +52,17 @@ export function isGlobalOpenError(error: unknown): error is GlobalOpenError {
 }
 
 /** Payload for open-routed-requested events. */
+export interface WindowInstanceId {
+  label: string
+  generation?: number
+}
+
 export interface RoutedOpenPayload {
   kind: 'routed'
   opId: string
   externalRequestId?: number
   routeAdmissionId?: number
-  expectedWindowInstance?: {
-    label: string
-    generation?: number
-  }
+  expectedWindowInstance?: WindowInstanceId
 }
 
 export interface WorkspaceRevealPlan {
@@ -93,7 +95,12 @@ export type NativeCommand =
   | { kind: 'export-pdf' }
   | { kind: 'print' }
 
-export type NativeCommandHandler = (command: NativeCommand) => void
+export interface NativeCommandEnvelope {
+  command: NativeCommand
+  expectedWindowInstance?: WindowInstanceId
+}
+
+export type NativeCommandHandler = (payload: NativeCommand | NativeCommandEnvelope) => void
 
 
 /** Authoritative workspace capabilities derived from Rust FileSession + WorkspaceRuntime. */
@@ -237,7 +244,7 @@ export async function onNativeCommandRequested(
   handler: NativeCommandHandler,
 ): Promise<WindowUnlisten> {
   const window = getCurrentWindow()
-  const unlisten = await window.listen<NativeCommand>(
+  const unlisten = await window.listen<NativeCommand | NativeCommandEnvelope>(
     'native-command-requested',
     (event) => handler(event.payload),
   )
