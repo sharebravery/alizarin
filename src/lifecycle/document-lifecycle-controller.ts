@@ -307,6 +307,12 @@ interface PersistenceCycleResult {
   stale: boolean
 }
 
+export interface QuitAttemptLatch {
+  token: number
+  phase: 'preparing' | 'prepared' | 'aborting'
+  readonlyEstablished: boolean
+}
+
 export class DocumentLifecycleController {
   private state: DocumentLifecycleState = { ...INITIAL_STATE }
   private readonly listeners = new Set<DocumentLifecycleListener>()
@@ -314,6 +320,22 @@ export class DocumentLifecycleController {
   private port: DocumentPort | null = null
   private unsubscribeUserEdit: Unsubscribe | null = null
   private unsubscribeCompositionEnd: Unsubscribe | null = null
+  private quitAttempt: QuitAttemptLatch | null = null
+
+  installQuitAttempt(token: number): void {
+    if (this.quitAttempt && this.quitAttempt.token === token) {
+      return
+    }
+    this.quitAttempt = {
+      token,
+      phase: 'preparing',
+      readonlyEstablished: false,
+    }
+  }
+
+  getQuitAttempt(): QuitAttemptLatch | null {
+    return this.quitAttempt
+  }
 
   /**
    * Single identity lane: when true, an identity operation (New, Open, Save
@@ -462,6 +484,9 @@ export class DocumentLifecycleController {
     if (this.recoveryError) {
       return Promise.resolve({ kind: 'recovery-error' })
     }
+    if (this.quitAttempt !== null) {
+      return Promise.resolve({ kind: 'canceled' })
+    }
     return this.enqueueIdentity(() => this.runNewIdentity())
   }
 
@@ -475,6 +500,9 @@ export class DocumentLifecycleController {
   openDocument(): Promise<OpenDocumentOutcome> {
     if (this.recoveryError) {
       return Promise.resolve({ kind: 'recovery-error' })
+    }
+    if (this.quitAttempt !== null) {
+      return Promise.resolve({ kind: 'canceled' })
     }
     return this.enqueueIdentity(() => this.runOpenIdentity())
   }
@@ -494,19 +522,15 @@ export class DocumentLifecycleController {
       beforeRecoverableError?: () => Promise<void> | void
     },
   ): Promise<OpenDocumentOutcome> {
-    if (this.recoveryError) {
-      // Must still clean up the routed op before returning.
-      return platform.documents
-        .abortOpen(opId)
-        .then(
-          () => ({ kind: 'recovery-error' as const }),
-          () => {
-            this.enterRecoveryError()
-            return { kind: 'recovery-error' as const }
-          },
-        )
-    }
     return this.enqueueIdentity(async () => {
+      if (this.recoveryError) {
+        try {
+          await platform.documents.abortOpen(opId)
+        } catch {
+          this.enterRecoveryError()
+        }
+        return { kind: 'recovery-error' as const }
+      }
       let outcome: OpenDocumentOutcome
       try {
         outcome = await this.runIdentityOperation<OpenDocumentOutcome>(
@@ -555,6 +579,9 @@ export class DocumentLifecycleController {
         }
         if (error.kind === 'superseded') {
           return { kind: 'superseded' }
+        }
+        if (error.kind === 'quitting') {
+          return { kind: 'canceled' }
         }
       }
 
@@ -629,6 +656,9 @@ export class DocumentLifecycleController {
     if (this.recoveryError) {
       return Promise.resolve({ kind: 'recovery-error' })
     }
+    if (this.quitAttempt !== null) {
+      return Promise.resolve({ kind: 'canceled' })
+    }
     return this.enqueueIdentity(() => this.runSaveAsIdentity())
   }
 
@@ -642,6 +672,9 @@ export class DocumentLifecycleController {
   restoreRecovery(recoveryId: string): Promise<RestoreRecoveryOutcome> {
     if (this.recoveryError) {
       return Promise.resolve({ kind: 'recovery-error' })
+    }
+    if (this.quitAttempt !== null) {
+      return Promise.resolve({ kind: 'canceled' })
     }
     return this.enqueueIdentity(() => this.runRestoreRecoveryIdentity(recoveryId))
   }
@@ -675,6 +708,9 @@ export class DocumentLifecycleController {
     if (this.recoveryError) {
       return this.destroyCurrentWindow()
     }
+    if (this.quitAttempt !== null) {
+      return Promise.resolve({ kind: 'canceled' })
+    }
     return this.enqueueIdentity(() => this.runCloseIdentity())
   }
 
@@ -694,7 +730,100 @@ export class DocumentLifecycleController {
     if (this.recoveryError) {
       return Promise.resolve({ kind: 'recovery-error' })
     }
+    if (this.quitAttempt !== null) {
+      return Promise.resolve({ kind: 'canceled' })
+    }
     return this.enqueueIdentity(() => this.runTrashActiveIdentity(entryId))
+  }
+
+  /**
+   * Prepare this document for app-wide quit (R8C4, R8_ARCHITECTURE_RECONCILIATION.md §8).
+   *
+   * Queues on the existing identity lane and reuses existing primitives:
+   * makes the editor readonly, promotes/drains pending writes, and runs
+   * the quiet protection gate for the exact latest revision.
+   */
+  prepareAppQuit(token: number): Promise<{ ok: boolean; recovery: boolean; readonlyEstablished: boolean }> {
+    if (this.recoveryError) {
+      return Promise.resolve({ ok: true, recovery: true, readonlyEstablished: false })
+    }
+    return this.enqueueIdentity(async () => {
+      if (this.recoveryError) {
+        return { ok: true, recovery: true, readonlyEstablished: false }
+      }
+      if (!this.quitAttempt || this.quitAttempt.token !== token) {
+        this.quitAttempt = { token, phase: 'preparing', readonlyEstablished: false }
+      }
+      const port = this.port
+      if (port === null) {
+        return { ok: false, recovery: false, readonlyEstablished: false }
+      }
+      let readonlyEstablished = false
+      const readonlyResult = this.safeSetEditable(port, false)
+      if (!readonlyResult.ok) {
+        return { ok: false, recovery: false, readonlyEstablished: false }
+      }
+      readonlyEstablished = true
+      this.quitAttempt.readonlyEstablished = true
+
+      this.promoteAutosaveToWriteLane()
+      await this.drainWriteLane()
+
+      if (this.recoveryError) {
+        this.quitAttempt.phase = 'prepared'
+        return { ok: true, recovery: true, readonlyEstablished }
+      }
+
+      const read = port.getMarkdown()
+      if (!read.ok) {
+        return { ok: false, recovery: false, readonlyEstablished }
+      }
+
+      const gateResult = await this.runQuietProtectionGate(port, read.markdown)
+      if (gateResult === 'recovery-error') {
+        this.quitAttempt.phase = 'prepared'
+        return { ok: true, recovery: true, readonlyEstablished }
+      }
+      if (gateResult !== 'proceed') {
+        return { ok: false, recovery: false, readonlyEstablished }
+      }
+
+      this.quitAttempt.phase = 'prepared'
+      // Prepared healthy window keeps editor readonly until commit/abort
+      return { ok: true, recovery: false, readonlyEstablished }
+    })
+  }
+
+  /**
+   * Abort app-wide quit on this document (R8C4, R8_ARCHITECTURE_RECONCILIATION.md §10).
+   *
+   * Queues on the same identity lane behind any running preparation.
+   * Restores editable state if this attempt established readonly and
+   * the document is not in recovery error.
+   */
+  abortAppQuit(token: number): Promise<void> {
+    return this.enqueueIdentity(async () => {
+      const attempt = this.quitAttempt
+      if (!attempt || attempt.token !== token) {
+        return
+      }
+      attempt.phase = 'aborting'
+      try {
+        if (!this.recoveryError && attempt.readonlyEstablished && this.port !== null) {
+          const res = this.safeSetEditable(this.port, true)
+          if (!res.ok) {
+            this.enterRecoveryError()
+          } else {
+            this.port.focus()
+            if (this.state.dirty) {
+              this.armAutosave()
+            }
+          }
+        }
+      } finally {
+        this.quitAttempt = null
+      }
+    })
   }
 
   /**
@@ -712,6 +841,12 @@ export class DocumentLifecycleController {
       return Promise.resolve({
         kind: 'recovery-error',
         message: 'document lifecycle is in recovery',
+      })
+    }
+    if (this.quitAttempt !== null) {
+      return Promise.resolve({
+        kind: 'mutation-failed',
+        message: 'quitting',
       })
     }
     return this.enqueueIdentity(() =>
@@ -735,6 +870,12 @@ export class DocumentLifecycleController {
       return Promise.resolve({
         kind: 'recovery-error',
         message: 'document lifecycle is in recovery',
+      })
+    }
+    if (this.quitAttempt !== null) {
+      return Promise.resolve({
+        kind: 'mutation-failed',
+        message: 'quitting',
       })
     }
     return this.enqueueIdentity(() =>
@@ -776,6 +917,9 @@ export class DocumentLifecycleController {
   async save(): Promise<NormalSaveOutcome> {
     if (this.recoveryError) {
       return { kind: 'recovery-error' }
+    }
+    if (this.quitAttempt !== null) {
+      return { kind: 'busy' }
     }
 
     // B1: Wait for in-flight materialization.
@@ -1290,6 +1434,9 @@ export class DocumentLifecycleController {
         }
         if (error.kind === 'superseded') {
           return { kind: 'superseded' }
+        }
+        if (error.kind === 'quitting') {
+          return { kind: 'canceled' }
         }
       }
 
@@ -2592,7 +2739,8 @@ function isOpenDocumentError(error: unknown): error is OpenDocumentError {
     'kind' in error &&
     (error.kind === 'read-failed' ||
       error.kind === 'superseded' ||
-      error.kind === 'recovery-error')
+      error.kind === 'recovery-error' ||
+      error.kind === 'quitting')
   )
 }
 

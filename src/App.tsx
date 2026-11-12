@@ -18,6 +18,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { SettingsDialog } from '@/components/SettingsDialog'
 import { countWords } from '@/editor'
+import { renderMarkdownToHtml, triggerSystemPrint, PRINT_SURFACE_ID } from '@/export'
 import { cn } from '@/lib/utils'
 import {
   platform,
@@ -122,6 +123,15 @@ function App() {
   const [nativeCommandListenerReady, setNativeCommandListenerReady] = useState(false)
   const [workspaceRevealListenerReady, setWorkspaceRevealListenerReady] = useState(false)
   const [recoveryErrorListenerReady, setRecoveryErrorListenerReady] = useState(false)
+  const [quitPrepareListenerReady, setQuitPrepareListenerReady] = useState(false)
+  const [quitAbortListenerReady, setQuitAbortListenerReady] = useState(false)
+  const identityRef = useRef<import('@/platform/windows').WindowIdentity | null>(null)
+  const admittedRouteIdsRef = useRef<Set<number>>(new Set())
+  const quitAttemptRef = useRef<{
+    token: number
+    phase: 'preparing' | 'prepared' | 'aborting'
+    readonly: boolean
+  } | null>(null)
   const [pendingRevealPlan, setPendingRevealPlan] = useState<import('@/platform/windows').WorkspaceRevealPlan | null>(null)
   const isMain = windowLabel === 'main'
   const hasNewDocumentSeam = typeof platform.windows?.onNewDocumentRequested === 'function'
@@ -129,6 +139,8 @@ function App() {
   const hasNativeCommandSeam = typeof platform.windows?.onNativeCommandRequested === 'function'
   const hasWorkspaceRevealSeam = typeof platform.windows?.onWorkspaceRevealRequested === 'function'
   const hasRecoveryErrorSeam = typeof platform.windows?.onRecoveryErrorRequested === 'function'
+  const hasQuitPrepareSeam = typeof platform.windows?.onAppQuitPrepareRequested === 'function'
+  const hasQuitAbortSeam = typeof platform.windows?.onAppQuitAbortRequested === 'function'
   const isReady =
     windowLabel !== null &&
     editorReady &&
@@ -136,6 +148,8 @@ function App() {
     (!hasOpenRoutedSeam || openRoutedListenerReady) &&
     (!hasNativeCommandSeam || nativeCommandListenerReady) &&
     (!hasRecoveryErrorSeam || recoveryErrorListenerReady) &&
+    (!hasQuitPrepareSeam || quitPrepareListenerReady) &&
+    (!hasQuitAbortSeam || quitAbortListenerReady) &&
     (!isMain || !hasNewDocumentSeam || newDocumentListenerReady) &&
     (!isMain || !hasWorkspaceRevealSeam || workspaceRevealListenerReady)
   const isReadyRef = useRef(isReady)
@@ -150,6 +164,7 @@ function App() {
         .then((id) => {
           if (cancelled) return
           if (id?.label) {
+            identityRef.current = id
             setWindowLabel(id.label)
           } else {
             void platform.windows.reportBootstrapFailure?.('invalid window identity')
@@ -177,8 +192,49 @@ function App() {
     let cancelled = false
     let unlisten: (() => void) | null = null
     void platform.windows
-      .onNewDocumentRequested(() => {
-        void controllerRef.current?.newDocument()
+      .onNewDocumentRequested((payload) => {
+        if (cancelled) return
+
+        // 1. Instance validation
+        if (payload?.expectedWindowInstance) {
+          const currentId = identityRef.current
+          const match =
+            currentId !== null &&
+            payload.expectedWindowInstance.label === currentId.label &&
+            (payload.expectedWindowInstance.label !== 'main' ||
+              payload.expectedWindowInstance.generation === currentId.bootstrapTicket)
+          if (!match) {
+            if (typeof payload.routeAdmissionId === 'number') {
+              void platform.windows.reportWindowRouteRejected?.(payload.routeAdmissionId)
+            }
+            return
+          }
+        }
+
+        if (quitAttemptRef.current !== null) {
+          if (typeof payload?.routeAdmissionId === 'number') {
+            void platform.windows.reportWindowRouteRejected?.(payload.routeAdmissionId)
+          }
+          return
+        }
+
+        // 2. Deduplication guard
+        if (typeof payload?.routeAdmissionId === 'number') {
+          if (admittedRouteIdsRef.current.has(payload.routeAdmissionId)) {
+            void platform.windows.reportWindowRouteAdmitted?.(payload.routeAdmissionId)
+            return
+          }
+          admittedRouteIdsRef.current.add(payload.routeAdmissionId)
+        }
+
+        // 3. Synchronously enqueue on controller identityTail BEFORE acknowledging admission (§4.3, B7)
+        const newDocPromise = controllerRef.current?.newDocument()
+
+        if (typeof payload?.routeAdmissionId === 'number') {
+          void platform.windows.reportWindowRouteAdmitted?.(payload.routeAdmissionId)
+        }
+
+        void newDocPromise
       })
       .then((cleanup) => {
         if (cancelled) {
@@ -210,17 +266,58 @@ function App() {
       void platform.windows
         .onOpenRoutedRequested(async (payload) => {
           if (cancelled) return
+
+          // 1. Instance validation before any mutation
+          if (payload.expectedWindowInstance) {
+            const currentId = identityRef.current
+            const match =
+              currentId !== null &&
+              payload.expectedWindowInstance.label === currentId.label &&
+              (payload.expectedWindowInstance.label !== 'main' ||
+                payload.expectedWindowInstance.generation === currentId.bootstrapTicket)
+            if (!match) {
+              if (typeof payload.routeAdmissionId === 'number') {
+                void platform.windows.reportWindowRouteRejected?.(payload.routeAdmissionId)
+              }
+              return
+            }
+          }
+
+          if (quitAttemptRef.current !== null) {
+            if (typeof payload.routeAdmissionId === 'number') {
+              void platform.windows.reportWindowRouteRejected?.(payload.routeAdmissionId)
+            }
+            return
+          }
+
+          // 2. Delivery deduplication guard
+          if (typeof payload.routeAdmissionId === 'number') {
+            if (admittedRouteIdsRef.current.has(payload.routeAdmissionId)) {
+              void platform.windows.reportWindowRouteAdmitted?.(payload.routeAdmissionId)
+              return
+            }
+            admittedRouteIdsRef.current.add(payload.routeAdmissionId)
+          }
+
           if (controllerRef.current) {
             let presentationOk = !isMain
+            // Synchronously append to identity lane
+            const openPromise = controllerRef.current.openRouted(payload.opId, {
+              beforeRecoverableError: async () => {
+                if (isMain && typeof platform.windows?.presentBootstrappingMain === 'function') {
+                  await platform.windows.presentBootstrappingMain()
+                  presentationOk = true
+                }
+              },
+            })
+
+            // Report admission ACK once queued
+            if (typeof payload.routeAdmissionId === 'number') {
+              void platform.windows.reportWindowRouteAdmitted?.(payload.routeAdmissionId)
+            }
+
             try {
-              await controllerRef.current.openRouted(payload.opId, {
-                beforeRecoverableError: async () => {
-                  if (isMain && typeof platform.windows?.presentBootstrappingMain === 'function') {
-                    await platform.windows.presentBootstrappingMain()
-                    presentationOk = true
-                  }
-                },
-              })
+              await openPromise
 
               if (isMain && !presentationOk && typeof platform.windows?.presentBootstrappingMain === 'function') {
                 try {
@@ -314,8 +411,27 @@ function App() {
     let unlisten: (() => void) | null = null
     if (typeof platform.windows?.onNativeCommandRequested === 'function') {
       void platform.windows
-        .onNativeCommandRequested((command) => {
+        .onNativeCommandRequested((payload) => {
           if (cancelled) return
+          if (quitAttemptRef.current !== null) {
+            return
+          }
+          const command = 'command' in payload ? payload.command : payload
+          const expectedInstance =
+            'expectedWindowInstance' in payload ? payload.expectedWindowInstance : undefined
+          if (expectedInstance && identityRef.current) {
+            if (expectedInstance.label !== identityRef.current.label) {
+              return
+            }
+            if (
+              expectedInstance.label === 'main' &&
+              identityRef.current.bootstrapTicket !== undefined
+            ) {
+              if (expectedInstance.generation !== identityRef.current.bootstrapTicket) {
+                return
+              }
+            }
+          }
           handleNativeCommandRef.current?.(command)
         })
 
@@ -352,10 +468,44 @@ function App() {
       void platform.windows
         .onRecoveryErrorRequested(async (payload) => {
           if (cancelled) return
+          if (payload.expectedWindowInstance) {
+            const currentId = identityRef.current
+            const match =
+              currentId !== null &&
+              payload.expectedWindowInstance.label === currentId.label &&
+              (payload.expectedWindowInstance.label !== 'main' ||
+                payload.expectedWindowInstance.generation === currentId.bootstrapTicket)
+            if (!match) {
+              if (typeof payload.routeAdmissionId === 'number') {
+                void platform.windows.reportWindowRouteRejected?.(payload.routeAdmissionId)
+              }
+              return
+            }
+          }
+
+          if (quitAttemptRef.current !== null) {
+            if (typeof payload.routeAdmissionId === 'number') {
+              void platform.windows.reportWindowRouteRejected?.(payload.routeAdmissionId)
+            }
+            return
+          }
+
+          if (typeof payload.routeAdmissionId === 'number') {
+            if (admittedRouteIdsRef.current.has(payload.routeAdmissionId)) {
+              void platform.windows.reportWindowRouteAdmitted?.(payload.routeAdmissionId)
+              return
+            }
+            admittedRouteIdsRef.current.add(payload.routeAdmissionId)
+          }
+
           controllerRef.current?.reportRecoveryError()
           if (typeof platform.windows?.completeMainRecovery === 'function') {
             try {
-              await platform.windows.completeMainRecovery(payload.requestId)
+              if (typeof payload.routeAdmissionId === 'number') {
+                await platform.windows.completeMainRecovery(payload.requestId, payload.routeAdmissionId)
+              } else {
+                await platform.windows.completeMainRecovery(payload.requestId)
+              }
             } catch {
               if (typeof platform.windows?.cancelMainRecovery === 'function') {
                 void platform.windows.cancelMainRecovery(payload.requestId)
@@ -388,6 +538,107 @@ function App() {
     }
   }, [windowLabel])
 
+  // 2f. Install app-quit-prepare-requested listener before reporting ready (R8C4 §13)
+  useEffect(() => {
+    if (windowLabel === null) return
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    if (typeof platform.windows?.onAppQuitPrepareRequested === 'function') {
+      void platform.windows
+        .onAppQuitPrepareRequested(async ({ token }) => {
+          if (cancelled) return
+          if (quitAttemptRef.current && quitAttemptRef.current.token > token) {
+            return
+          }
+          quitAttemptRef.current = { token, phase: 'preparing', readonly: false }
+          const controller = controllerRef.current
+          if (controller) {
+            controller.installQuitAttempt(token)
+            const res = await controller.prepareAppQuit(token)
+            if (quitAttemptRef.current?.token === token) {
+              if (res.readonlyEstablished) {
+                quitAttemptRef.current.readonly = true
+              }
+              if (res.ok) {
+                quitAttemptRef.current.phase = 'prepared'
+                void platform.windows.reportAppQuitPrepared?.(token)
+              } else {
+                void platform.windows.reportAppQuitRejected?.(token)
+              }
+            }
+          }
+        })
+        .then((cleanup) => {
+          if (cancelled) {
+            cleanup?.()
+          } else {
+            unlisten = cleanup
+            setQuitPrepareListenerReady(true)
+          }
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return
+          const msg = err instanceof Error ? err.message : String(err)
+          void platform.windows.reportBootstrapFailure?.(
+            `failed to register quit prepare listener: ${msg}`,
+          )
+        })
+    } else {
+      setQuitPrepareListenerReady(true)
+    }
+    return () => {
+      cancelled = true
+      setQuitPrepareListenerReady(false)
+      unlisten?.()
+    }
+  }, [windowLabel])
+
+  // 2g. Install app-quit-abort-requested listener before reporting ready (R8C4 §13)
+  useEffect(() => {
+    if (windowLabel === null) return
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    if (typeof platform.windows?.onAppQuitAbortRequested === 'function') {
+      void platform.windows
+        .onAppQuitAbortRequested(async ({ token }) => {
+          if (cancelled) return
+          if (!quitAttemptRef.current || quitAttemptRef.current.token !== token) {
+            return
+          }
+          quitAttemptRef.current.phase = 'aborting'
+          const controller = controllerRef.current
+          if (controller) {
+            await controller.abortAppQuit(token)
+          }
+          if (quitAttemptRef.current?.token === token) {
+            quitAttemptRef.current = null
+          }
+          void platform.windows.reportAppQuitAborted?.(token)
+        })
+        .then((cleanup) => {
+          if (cancelled) {
+            cleanup?.()
+          } else {
+            unlisten = cleanup
+            setQuitAbortListenerReady(true)
+          }
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return
+          const msg = err instanceof Error ? err.message : String(err)
+          void platform.windows.reportBootstrapFailure?.(
+            `failed to register quit abort listener: ${msg}`,
+          )
+        })
+    } else {
+      setQuitAbortListenerReady(true)
+    }
+    return () => {
+      cancelled = true
+      setQuitAbortListenerReady(false)
+      unlisten?.()
+    }
+  }, [windowLabel])
 
   // 3. Report ready when all required readiness criteria are met
   useEffect(() => {
@@ -737,7 +988,7 @@ function App() {
   }, [])
 
   const handleNewDocument = useCallback(() => {
-    if (!isReady) return
+    if (!isReady || quitAttemptRef.current !== null) return
     if (isMain) {
       void controllerRef.current?.newDocument()
     } else {
@@ -1058,12 +1309,41 @@ function App() {
     }
   }, [])
 
+  const handleExportHtml = useCallback(async () => {
+    const host = editorHostRef.current
+    const controller = controllerRef.current
+    if (!host || !controller) return
+    const read = host.getMarkdown()
+    if (!read.ok) return
+    try {
+      const title = controller.getState().displayPath || 'Untitled'
+      const html = await renderMarkdownToHtml(read.markdown, title)
+      if (typeof platform.windows.exportHtmlFile === 'function') {
+        await platform.windows.exportHtmlFile(html)
+      }
+    } catch (err: unknown) {
+      console.error('Failed to export HTML', err)
+    }
+  }, [])
+
+  const handlePrint = useCallback(async () => {
+    const host = editorHostRef.current
+    if (!host) return
+    const read = host.getMarkdown()
+    if (!read.ok) return
+    try {
+      await triggerSystemPrint(read.markdown)
+    } catch (err: unknown) {
+      console.error('Failed to trigger system print', err)
+    }
+  }, [])
+
   const handleNativeCommand = useCallback(
     (command: NativeCommand) => {
-      if (!isReadyRef.current) {
+      if (!isReadyRef.current || quitAttemptRef.current !== null) {
         return
       }
-      if (blockingDialogOpenRef.current && command.kind !== 'close-window') {
+      if (blockingDialogOpenRef.current) {
         return
       }
       switch (command.kind) {
@@ -1123,6 +1403,13 @@ function App() {
         case 'show-in-workspace':
           void handleShowInWorkspace()
           break
+        case 'export-html':
+          void handleExportHtml()
+          break
+        case 'export-pdf':
+        case 'print':
+          void handlePrint()
+          break
         default: {
           const _exhaustive: never = command
           break
@@ -1144,11 +1431,128 @@ function App() {
       handleToggleSourceMode,
       handleGoToWorkspace,
       handleShowInWorkspace,
+      handleExportHtml,
+      handlePrint,
     ],
   )
 
   const handleNativeCommandRef = useRef(handleNativeCommand)
   handleNativeCommandRef.current = handleNativeCommand
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // 1. Block dangerous browser shortcuts (reload, browser find)
+      if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && (e.key === 'r' || e.key === 'R'))) {
+        e.preventDefault()
+        return
+      }
+      if (e.key === 'F3' || ((e.ctrlKey || e.metaKey) && (e.key === 'g' || e.key === 'G') && !e.shiftKey)) {
+        e.preventDefault()
+        return
+      }
+
+      const isMod = e.metaKey || e.ctrlKey
+      if (!isMod) return
+
+      if (blockingDialogOpenRef.current) {
+        return
+      }
+
+      const key = e.key.toLowerCase()
+
+      // Cmd/Ctrl + S
+      if (key === 's') {
+        e.preventDefault()
+        if (e.shiftKey) {
+          handleNativeCommandRef.current?.({ kind: 'save-as' })
+        } else {
+          handleNativeCommandRef.current?.({ kind: 'save' })
+        }
+        return
+      }
+
+      // Cmd/Ctrl + N
+      if (key === 'n' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'new-document' })
+        return
+      }
+
+      // Cmd/Ctrl + O
+      if (key === 'o' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'open-file' })
+        return
+      }
+
+      // Cmd/Ctrl + W
+      if (key === 'w' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'close-window' })
+        return
+      }
+
+      // Cmd/Ctrl + P
+      if (key === 'p' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'print' })
+        return
+      }
+
+      // Cmd/Ctrl + ,
+      if (key === ',' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'settings' })
+        return
+      }
+
+      // Cmd/Ctrl + /
+      if (key === '/' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'toggle-source-mode' })
+        return
+      }
+
+      // Cmd/Ctrl + Shift + L (Toggle Sidebar)
+      if (key === 'l' && e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'toggle-sidebar' })
+        return
+      }
+
+      // Cmd/Ctrl + Shift + H (Go to Workspace)
+      if (key === 'h' && e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'go-to-workspace' })
+        return
+      }
+
+      // Cmd/Ctrl + F (Find)
+      if (key === 'f' && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'find' })
+        return
+      }
+
+      // Option+Cmd+F (Mac) or Ctrl+H (Win/Linux) (Replace)
+      // Note: macOS Cmd+H is native "Hide Alizarin" and must NOT be intercepted.
+      if (key === 'f' && e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'replace' })
+        return
+      }
+      if (key === 'h' && !e.metaKey && e.ctrlKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: 'replace' })
+        return
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [])
 
 
   const bindDocumentPort = useCallback((port: DocumentPort) => {
@@ -1289,6 +1693,7 @@ function App() {
           onChooseWorkspaceFolder={handleChooseWorkspaceFolder}
         />
       </SidebarProvider>
+      <div id={PRINT_SURFACE_ID} aria-hidden="true" />
     </TooltipProvider>
   )
 }

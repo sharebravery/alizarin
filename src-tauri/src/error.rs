@@ -19,6 +19,8 @@ use serde::Serialize;
 pub enum CommandError {
     /// A dynamically-created editor window could not be built.
     WindowCreate { message: String },
+    /// Operation denied because Quit is sealing or active.
+    Quitting { message: String },
 }
 
 /// Convenience alias so fallible commands share one result shape.
@@ -27,6 +29,12 @@ pub type CommandResult<T> = Result<T, CommandError>;
 impl CommandError {
     pub fn window_create(message: impl Into<String>) -> Self {
         CommandError::WindowCreate {
+            message: message.into(),
+        }
+    }
+
+    pub fn quitting(message: impl Into<String>) -> Self {
+        CommandError::Quitting {
             message: message.into(),
         }
     }

@@ -74,7 +74,17 @@ export {
   destroyCurrent,
   focusByLabel,
   isGlobalOpenError,
+  reportWindowRouteAdmitted,
+  reportWindowRouteRejected,
+  reportAppQuitPrepared,
+  reportAppQuitRejected,
+  reportAppQuitAborted,
+  requestAppQuit,
+  onAppQuitPrepareRequested,
+  onAppQuitAbortRequested,
+  exportHtmlFile,
 } from './windows'
+export type { ExportHtmlResult } from './windows'
 
 
 
@@ -203,6 +213,15 @@ export const platform = {
     onCloseRequested: windows.onCloseRequested,
     destroyCurrent: windows.destroyCurrent,
     focusByLabel: windows.focusByLabel,
+    reportWindowRouteAdmitted: windows.reportWindowRouteAdmitted,
+    reportWindowRouteRejected: windows.reportWindowRouteRejected,
+    reportAppQuitPrepared: windows.reportAppQuitPrepared,
+    reportAppQuitRejected: windows.reportAppQuitRejected,
+    reportAppQuitAborted: windows.reportAppQuitAborted,
+    requestAppQuit: windows.requestAppQuit,
+    onAppQuitPrepareRequested: windows.onAppQuitPrepareRequested,
+    onAppQuitAbortRequested: windows.onAppQuitAbortRequested,
+    exportHtmlFile: windows.exportHtmlFile,
   },
   recent: {
     listRecent: recentModule.listRecent,

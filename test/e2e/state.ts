@@ -30,6 +30,44 @@ async function pressCmdN(): Promise<void> {
 
 /** Reset main to a clean Untitled document with the sidebar collapsed. */
 export async function normalizeMainWindow(): Promise<void> {
+  await browser.tauri.switchWindow('main')
+
+  // Clean up any remaining secondary windows from prior tests
+  const windows = await browser.tauri.listWindows()
+  for (const win of windows) {
+    if (win !== 'main') {
+      try {
+        await browser.tauri.execute(
+          (tauri: { core: { invoke: (cmd: string, args: { label: string }) => Promise<void> } }, label: string) =>
+            tauri.core.invoke('destroy_window_for_e2e', { label }),
+          withExecuteOptions({ windowLabel: 'main' }),
+          win,
+        )
+      } catch {}
+    }
+  }
+
+  // Restore theme to pure if modified
+  const currentTheme = await browser.execute(() => document.documentElement.dataset.theme)
+  if (currentTheme && currentTheme !== 'pure') {
+    await browser.tauri.execute(
+      (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }) =>
+        tauri.core.invoke('update_preferences', {
+          update: {
+            theme: 'pure',
+            editorTextSize: 16,
+            showWordCount: false,
+            rememberSidebarState: false,
+          },
+        }),
+      withExecuteOptions({ windowLabel: 'main' }),
+    )
+    await browser.waitUntil(
+      async () => (await browser.execute(() => document.documentElement.dataset.theme)) === 'pure',
+      { timeout: 5000 },
+    )
+  }
+
   const docNameEl = await $('[data-testid="titlebar-doc-name"]')
   await docNameEl.waitForExist({ timeout: 15000 })
 

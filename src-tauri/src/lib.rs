@@ -44,7 +44,8 @@
 pub mod bootstrap;
 mod commands;
 pub mod documents;
-mod error;
+pub mod error;
+pub mod export;
 pub mod external_open;
 pub mod files;
 mod folder;
@@ -55,6 +56,7 @@ mod mutation;
 mod new;
 pub mod open;
 pub mod preferences;
+pub mod quit;
 pub mod recent;
 mod recovery;
 pub mod router;
@@ -76,6 +78,9 @@ use commands::{
     present_bootstrapping_main, complete_main_recovery, cancel_main_recovery,
     route_new_document, save_as_document, save_document, show_in_workspace, trash_entry,
     update_preferences,
+    report_window_route_admitted, report_window_route_rejected,
+    report_app_quit_prepared, report_app_quit_rejected, report_app_quit_aborted,
+    request_app_quit, export_html_file,
 };
 #[cfg(feature = "e2e")]
 use commands::{
@@ -140,7 +145,8 @@ pub fn spawn_external_open_driver<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                 | Ok(crate::router::GlobalOpenResult::RecoveryPending { .. }) => {
                     // Active request was already established by router before dispatching to destination window.
                 }
-                Err(crate::router::GlobalOpenError::Busy { .. }) => {
+                Err(crate::router::GlobalOpenError::Busy { .. })
+                | Err(crate::router::GlobalOpenError::Quitting { .. }) => {
                     state.external_open().requeue_busy_at_head(req);
                     state.external_open().wait_drain_signal().await;
                 }
@@ -192,6 +198,16 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .with_filter(|label| label == "main")
+                .build(),
+        )
         .on_menu_event(|app, event| {
             crate::menu::handle_menu_event(app, event);
         })
@@ -206,8 +222,20 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed => {
                     let label = window.label().to_owned();
                     let state = window.app_handle().state::<AppState>();
+                    let (instance, main_gen) = if label == "main" {
+                        let gen = window
+                            .app_handle()
+                            .get_webview_window(&label)
+                            .and_then(|w| crate::bootstrap::parse_window_bootstrap_generation(&w).ok())
+                            .unwrap_or_else(|| state.coordinator().generation());
+                        (crate::quit::WindowInstanceId::main(gen), Some(gen))
+                    } else {
+                        (crate::quit::WindowInstanceId::editor(&label), None)
+                    };
+
                     if label == "main" {
-                        let failed_waiters = state.coordinator().on_main_destroyed();
+                        let gen = main_gen.unwrap_or_else(|| state.coordinator().generation());
+                        let failed_waiters = state.coordinator().on_main_destroyed(gen);
                         for tx in failed_waiters {
                             let _ = tx.try_send(crate::bootstrap::BootstrapSignal::WindowDestroyed(
                                 crate::error::CommandError::window_create(
@@ -216,14 +244,15 @@ pub fn run() {
                             ));
                         }
                         cleanup_destroyed_window(&state, "main");
-                        state.coordinator().finish_main_destruction();
+                        state.external_open().on_window_destroyed(&label);
+                        state.app_quit().handle_window_destroyed(window.app_handle(), &state, &instance);
+                        state.coordinator().finish_main_destruction(gen);
                     } else {
-                        // Clear/wake any coordinator state for this secondary before
-                        // Documents cleanup, so bootstrap waiters are unblocked.
                         state.coordinator().unregister_secondary_failure(&label);
                         cleanup_destroyed_window(&state, &label);
+                        state.external_open().on_window_destroyed(&label);
+                        state.app_quit().handle_window_destroyed(window.app_handle(), &state, &instance);
                     }
-                    state.external_open().on_window_destroyed(&label);
                     let _ = crate::menu::refresh_app_menu(window.app_handle());
                 }
                 _ => {}
@@ -314,6 +343,13 @@ pub fn run() {
                 present_bootstrapping_main,
                 complete_main_recovery,
                 cancel_main_recovery,
+                report_window_route_admitted,
+                report_window_route_rejected,
+                report_app_quit_prepared,
+                report_app_quit_rejected,
+                report_app_quit_aborted,
+                request_app_quit,
+                export_html_file,
                 $($extra),*
             ]
         };
@@ -364,15 +400,31 @@ pub fn run() {
                     let handle = app_handle.clone();
                     tauri::async_runtime::spawn(async move {
                         let state = handle.state::<AppState>();
-                        let _ = crate::commands::ensure_main_flow(&handle, &state).await;
+                        if let Ok(lease) = state.app_quit().wait_and_acquire_route_lease().await {
+                            let res = crate::commands::ensure_main_flow(&handle, &state).await;
+                            match res {
+                                Ok(_) => lease.release_direct(),
+                                Err(_) => lease.release_after_failure(),
+                            }
+                        }
                     });
                 }
             }
         }
         tauri::RunEvent::ExitRequested { api, .. } => {
             let state = app_handle.state::<AppState>();
-            if crate::external_open::should_prevent_exit_for_external_work(state.external_open()) {
-                api.prevent_exit();
+            match state.app_quit().current_phase() {
+                crate::quit::AppQuitPhase::Committing { .. } => {
+                    // Approved exit
+                }
+                _ => {
+                    api.prevent_exit();
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = handle.state::<AppState>();
+                        crate::quit::begin_app_quit_flow(&handle, &state).await;
+                    });
+                }
             }
         }
         _ => {}

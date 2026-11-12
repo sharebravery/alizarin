@@ -55,10 +55,22 @@ pub enum NativeCommand {
     ToggleSourceMode,
     GoToWorkspace,
     ShowInWorkspace,
+    ExportHtml,
+    ExportPdf,
+    Print,
+}
+
+/// Envelope wrapping a native command and an expected target window instance (§4.3, B6).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeCommandEnvelope {
+    pub command: NativeCommand,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_window_instance: Option<crate::quit::WindowInstanceId>,
 }
 
 /// Parse a clicked menu item ID into an authoritative typed NativeCommand.
-/// Inoperable items (Export, PDF, Print, Quit) and predefined items return None.
+/// Predefined items return None.
 pub fn parse_menu_id_to_command(menu_id: &str) -> Option<NativeCommand> {
     if menu_id.starts_with("recent:") {
         let recent_id = menu_id["recent:".len()..].to_string();
@@ -80,6 +92,9 @@ pub fn parse_menu_id_to_command(menu_id: &str) -> Option<NativeCommand> {
         MENU_TOGGLE_SOURCE_MODE => Some(NativeCommand::ToggleSourceMode),
         MENU_GO_TO_WORKSPACE => Some(NativeCommand::GoToWorkspace),
         MENU_SHOW_IN_WORKSPACE => Some(NativeCommand::ShowInWorkspace),
+        MENU_EXPORT_HTML => Some(NativeCommand::ExportHtml),
+        MENU_EXPORT_PDF => Some(NativeCommand::ExportPdf),
+        MENU_PRINT => Some(NativeCommand::Print),
         _ => None,
     }
 }
@@ -228,7 +243,7 @@ pub fn build_macos_menu_spec(
                 id: MENU_QUIT.to_string(),
                 text: "Quit Alizarin".to_string(),
                 accelerator: Some("Cmd+Q".to_string()),
-                enabled: false,
+                enabled: true,
             },
         ],
     };
@@ -270,19 +285,19 @@ pub fn build_macos_menu_spec(
                 id: MENU_EXPORT_HTML.to_string(),
                 text: "Export as HTML…".to_string(),
                 accelerator: None,
-                enabled: false,
+                enabled: true,
             },
             MenuItemSpec::Item {
                 id: MENU_EXPORT_PDF.to_string(),
                 text: "Export as PDF…".to_string(),
                 accelerator: None,
-                enabled: false,
+                enabled: true,
             },
             MenuItemSpec::Item {
                 id: MENU_PRINT.to_string(),
                 text: "Print…".to_string(),
-                accelerator: None,
-                enabled: false,
+                accelerator: Some("Cmd+P".to_string()),
+                enabled: true,
             },
             MenuItemSpec::Separator,
             MenuItemSpec::Item {
@@ -434,19 +449,19 @@ pub fn build_windows_menu_spec(
                 id: MENU_EXPORT_HTML.to_string(),
                 text: "Export as HTML…".to_string(),
                 accelerator: None,
-                enabled: false,
+                enabled: true,
             },
             MenuItemSpec::Item {
                 id: MENU_EXPORT_PDF.to_string(),
                 text: "Export as PDF…".to_string(),
                 accelerator: None,
-                enabled: false,
+                enabled: true,
             },
             MenuItemSpec::Item {
                 id: MENU_PRINT.to_string(),
                 text: "Print…".to_string(),
-                accelerator: None,
-                enabled: false,
+                accelerator: Some("Ctrl+P".to_string()),
+                enabled: true,
             },
             MenuItemSpec::Separator,
 
@@ -467,7 +482,7 @@ pub fn build_windows_menu_spec(
                 id: MENU_QUIT.to_string(),
                 text: "Exit".to_string(),
                 accelerator: None,
-                enabled: false,
+                enabled: true,
             },
         ],
     };
@@ -741,8 +756,17 @@ pub fn refresh_app_menu<R: Runtime>(app: &AppHandle<R>) -> Result<(), tauri::Err
 
 
 
-pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEvent) {
+pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let menu_id = event.id().as_ref();
+    if menu_id == MENU_QUIT {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(state) = app_clone.try_state::<crate::state::AppState>() {
+                crate::quit::begin_app_quit_flow(&app_clone, &state).await;
+            }
+        });
+        return;
+    }
     let command = match parse_menu_id_to_command(menu_id) {
         Some(cmd) => cmd,
         None => return,
@@ -761,10 +785,47 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::Men
             let app_clone = app.clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(state) = app_clone.try_state::<crate::state::AppState>() {
-                    if let Ok(res) = crate::commands::ensure_main_flow(&app_clone, &state).await {
-                        if let Some(main) = app_clone.get_webview_window(&res.label) {
-                            let _ = main.emit("native-command-requested", &command);
+                    match command {
+                        NativeCommand::NewDocument => {
+                            let _ = crate::commands::route_new_document(app_clone.clone(), state).await;
                         }
+                        NativeCommand::GoToWorkspace => {
+                            let _ = crate::commands::go_to_workspace(app_clone.clone(), state).await;
+                        }
+                        NativeCommand::OpenRecent { recent_id } => {
+                            if let Some(path) = state.recent().get_canonical_path(&recent_id) {
+                                let _ = crate::router::route_target_with_request(
+                                    &app_clone,
+                                    &state,
+                                    &path,
+                                    crate::router::OpenRoutingIntent::Global,
+                                    None,
+                                )
+                                .await;
+                            }
+                        }
+                        NativeCommand::OpenFile => {
+                            let lease = match state.app_quit().acquire_route_lease() {
+                                Ok(l) => l,
+                                Err(_) => return,
+                            };
+                            if let Ok(res) = crate::commands::ensure_main_flow(&app_clone, &state).await {
+                                drop(lease);
+                                if let Some(main) = app_clone.get_webview_window(&res.label) {
+                                    let gen = crate::bootstrap::parse_window_bootstrap_generation(&main)
+                                        .unwrap_or_else(|_| state.coordinator().generation());
+                                    let instance = crate::quit::WindowInstanceId::main(gen);
+                                    let payload = NativeCommandEnvelope {
+                                        command,
+                                        expected_window_instance: Some(instance),
+                                    };
+                                    let _ = main.emit("native-command-requested", &payload);
+                                }
+                            } else {
+                                drop(lease);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             });
@@ -773,7 +834,17 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::Men
     }
 
     if let Some(window) = target_window {
-        let _ = window.emit("native-command-requested", &command);
+        let instance = if window.label() == "main" {
+            let gen = crate::bootstrap::parse_window_bootstrap_generation(&window).unwrap_or(0);
+            crate::quit::WindowInstanceId::main(gen)
+        } else {
+            crate::quit::WindowInstanceId::editor(window.label())
+        };
+        let payload = NativeCommandEnvelope {
+            command,
+            expected_window_instance: Some(instance),
+        };
+        let _ = window.emit("native-command-requested", &payload);
     }
 }
 
@@ -977,10 +1048,20 @@ mod tests {
             Some(NativeCommand::ShowInWorkspace)
         );
 
-        // Disabled placeholder items or unrecognized IDs return None
-        assert_eq!(parse_menu_id_to_command(MENU_EXPORT_HTML), None);
-        assert_eq!(parse_menu_id_to_command(MENU_EXPORT_PDF), None);
-        assert_eq!(parse_menu_id_to_command(MENU_PRINT), None);
+        assert_eq!(
+            parse_menu_id_to_command(MENU_EXPORT_HTML),
+            Some(NativeCommand::ExportHtml)
+        );
+        assert_eq!(
+            parse_menu_id_to_command(MENU_EXPORT_PDF),
+            Some(NativeCommand::ExportPdf)
+        );
+        assert_eq!(
+            parse_menu_id_to_command(MENU_PRINT),
+            Some(NativeCommand::Print)
+        );
+
+        // Predefined, quit, or unrecognized IDs return None
         assert_eq!(parse_menu_id_to_command(MENU_QUIT), None);
         assert_eq!(parse_menu_id_to_command("unknown-id"), None);
     }
@@ -1021,6 +1102,9 @@ mod tests {
                 NativeCommand::ShowInWorkspace,
                 "{\"kind\":\"show-in-workspace\"}",
             ),
+            (NativeCommand::ExportHtml, "{\"kind\":\"export-html\"}"),
+            (NativeCommand::ExportPdf, "{\"kind\":\"export-pdf\"}"),
+            (NativeCommand::Print, "{\"kind\":\"print\"}"),
         ];
 
         for (cmd, expected_json) in commands {
@@ -1080,7 +1164,7 @@ mod tests {
                     id: MENU_QUIT.to_string(),
                     text: "Quit Alizarin".to_string(),
                     accelerator: Some("Cmd+Q".to_string()),
-                    enabled: false,
+                    enabled: true,
                 }
             );
         }
@@ -1129,7 +1213,7 @@ mod tests {
                     id: MENU_EXPORT_HTML.to_string(),
                     text: "Export as HTML…".to_string(),
                     accelerator: None,
-                    enabled: false,
+                    enabled: true,
                 }
             );
             assert_eq!(
@@ -1138,7 +1222,7 @@ mod tests {
                     id: MENU_EXPORT_PDF.to_string(),
                     text: "Export as PDF…".to_string(),
                     accelerator: None,
-                    enabled: false,
+                    enabled: true,
                 }
             );
             assert_eq!(
@@ -1146,8 +1230,8 @@ mod tests {
                 MenuItemSpec::Item {
                     id: MENU_PRINT.to_string(),
                     text: "Print…".to_string(),
-                    accelerator: None,
-                    enabled: false,
+                    accelerator: Some("Cmd+P".to_string()),
+                    enabled: true,
                 }
             );
             assert_eq!(
@@ -1270,6 +1354,33 @@ mod tests {
                 }
             );
             assert_eq!(
+                items[7],
+                MenuItemSpec::Item {
+                    id: MENU_EXPORT_HTML.to_string(),
+                    text: "Export as HTML…".to_string(),
+                    accelerator: None,
+                    enabled: true,
+                }
+            );
+            assert_eq!(
+                items[8],
+                MenuItemSpec::Item {
+                    id: MENU_EXPORT_PDF.to_string(),
+                    text: "Export as PDF…".to_string(),
+                    accelerator: None,
+                    enabled: true,
+                }
+            );
+            assert_eq!(
+                items[9],
+                MenuItemSpec::Item {
+                    id: MENU_PRINT.to_string(),
+                    text: "Print…".to_string(),
+                    accelerator: Some("Ctrl+P".to_string()),
+                    enabled: true,
+                }
+            );
+            assert_eq!(
                 items[11],
                 MenuItemSpec::Item {
                     id: MENU_SETTINGS.to_string(),
@@ -1294,7 +1405,7 @@ mod tests {
                     id: MENU_QUIT.to_string(),
                     text: "Exit".to_string(),
                     accelerator: None,
-                    enabled: false,
+                    enabled: true,
                 }
             );
         }

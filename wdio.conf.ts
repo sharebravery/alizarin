@@ -11,11 +11,35 @@
 // so they can never drift apart. The config is a plain object so the typecheck
 // step does not need to resolve WebdriverIO's global types; wdio validates it
 // at load time.
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+
 const isWindows = process.platform === 'win32'
 const appBinaryPath = `./src-tauri/target/debug/${isWindows ? 'alizarin.exe' : 'alizarin'}`
 
+function getE2EDataDir(): string {
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', 'com.alizarin.editor.e2e')
+  } else if (process.platform === 'win32') {
+    return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'com.alizarin.editor.e2e')
+  } else {
+    return path.join(os.homedir(), '.config', 'com.alizarin.editor.e2e')
+  }
+}
+
 export const config = {
   runner: 'local',
+  onPrepare: function () {
+    const dir = getE2EDataDir()
+    if (fs.existsSync(dir)) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true })
+      } catch (err) {
+        console.warn('Failed to clean E2E data dir:', err)
+      }
+    }
+  },
   // Explicit order: the whole suite shares ONE app instance, so windows.spec
   // asserts the fresh-app state (only `main`, first editor label is
   // `editor-1`).
@@ -29,6 +53,10 @@ export const config = {
     './test/e2e/files-sidebar.spec.ts',
     './test/e2e/outline.spec.ts',
     './test/e2e/r6d-integration.spec.ts',
+    './test/e2e/r8a2-main-bootstrap.spec.ts',
+    './test/e2e/r8a3-settings.spec.ts',
+    './test/e2e/r8a4-sidebar-seed-resize.spec.ts',
+    './test/e2e/r8b2-drag.spec.ts',
     // recovery-acceptance irreversibly poisons the Documents lock and
     // destroys the main window, so it must run after every spec that needs a
     // healthy main window.

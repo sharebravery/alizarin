@@ -120,26 +120,26 @@ describe('App guarded-close wiring', () => {
     const unlisten = vi.fn()
     mockedOnCloseRequested.mockResolvedValue(unlisten)
 
-    act(() => {
+    await act(async () => {
       root.render(<App />)
+      await flush()
     })
-    await flush()
 
     expect(mockedOnCloseRequested).toHaveBeenCalledTimes(1)
     const handler = mockedOnCloseRequested.mock.calls[0][0] as CloseRequestedHandler
     expect(typeof handler).toBe('function')
 
-    act(() => {
+    await act(async () => {
       handler()
+      await flush()
     })
-    await flush()
 
     expect(mockedDestroyCurrent).toHaveBeenCalledTimes(1)
 
-    act(() => {
+    await act(async () => {
       root.unmount()
+      await flush()
     })
-    await flush()
     expect(unlisten).toHaveBeenCalledTimes(1)
   })
 
@@ -151,19 +151,21 @@ describe('App guarded-close wiring', () => {
       }),
     )
 
-    act(() => {
+    await act(async () => {
       root.render(<App />)
+      await flush()
     })
-    await flush()
 
-    act(() => {
+    await act(async () => {
       root.unmount()
+      await flush()
     })
-    await flush()
 
     const unlisten = vi.fn()
-    resolveListener(unlisten)
-    await flush()
+    await act(async () => {
+      resolveListener(unlisten)
+      await flush()
+    })
 
     expect(unlisten).toHaveBeenCalledTimes(1)
   })

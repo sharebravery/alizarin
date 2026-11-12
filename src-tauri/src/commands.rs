@@ -57,7 +57,7 @@ use crate::mutation::{
 };
 use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
 use crate::open::{
-    commit_open_core, open_flow, OpenDocumentError, OpenDocumentResult,
+    commit_open_core, OpenDocumentError, OpenDocumentResult,
 };
 use crate::preferences::{PreferencesError, PreferencesUpdate, PreferencesV1};
 use crate::recent::RecentFileDto;
@@ -302,13 +302,37 @@ pub async fn present_bootstrapping_main(
     }
 }
 
+/// Payload sent in `new-document-requested` (§4.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewDocumentRequestedPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_admission_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_window_instance: Option<crate::quit::WindowInstanceId>,
+}
+
 /// Ensure the `main` window is present, restored, brought to front, and focused.
 #[tauri::command]
 pub async fn ensure_main(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<EnsureMainResult> {
-    ensure_main_flow(&app, &state).await
+    let lease = state
+        .app_quit()
+        .acquire_route_lease()
+        .map_err(|e| CommandError::quitting(e.reason))?;
+    let res = ensure_main_flow(&app, &state).await;
+    match res {
+        Ok(result) => {
+            lease.release_direct();
+            Ok(result)
+        }
+        Err(err) => {
+            lease.release_after_failure();
+            Err(err)
+        }
+    }
 }
 
 /// Go to Workspace: semantic command from secondary windows to return to Home (`main`).
@@ -318,7 +342,21 @@ pub async fn go_to_workspace(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<EnsureMainResult> {
-    ensure_main_flow(&app, &state).await
+    let lease = state
+        .app_quit()
+        .acquire_route_lease()
+        .map_err(|e| CommandError::quitting(e.reason))?;
+    let res = ensure_main_flow(&app, &state).await;
+    match res {
+        Ok(result) => {
+            lease.release_direct();
+            Ok(result)
+        }
+        Err(err) => {
+            lease.release_after_failure();
+            Err(err)
+        }
+    }
 }
 
 /// New Document routing: ensures `main` is present/focused, and runs the semantic
@@ -328,12 +366,70 @@ pub async fn route_new_document(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<EnsureMainResult> {
-    let result = ensure_main_flow(&app, &state).await?;
-    app.emit_to("main", "new-document-requested", ())
-        .map_err(|err| {
-            CommandError::window_create(format!("failed to route New Document to main: {err}"))
-        })?;
-    Ok(result)
+    let lease = state
+        .app_quit()
+        .acquire_route_lease()
+        .map_err(|e| CommandError::quitting(e.reason))?;
+    let result = match ensure_main_flow(&app, &state).await {
+        Ok(res) => res,
+        Err(err) => {
+            lease.release_after_failure();
+            return Err(err);
+        }
+    };
+    let main = match app.get_webview_window("main") {
+        Some(m) => m,
+        None => {
+            lease.release_after_failure();
+            return Err(CommandError::window_create("main window not found"));
+        }
+    };
+    let gen = match crate::bootstrap::parse_window_bootstrap_generation(&main) {
+        Ok(g) => g,
+        Err(e) => {
+            lease.release_after_failure();
+            return Err(e);
+        }
+    };
+    let dest_instance = crate::quit::WindowInstanceId::main(gen);
+    lease.bind_destination(dest_instance.clone());
+    let (admission_id, admission_rx) = match lease.handoff_for_admission(dest_instance.clone()) {
+        Ok(res) => res,
+        Err(e) => {
+            lease.release_after_failure();
+            return Err(CommandError::quitting(e.reason));
+        }
+    };
+    let payload = NewDocumentRequestedPayload {
+        route_admission_id: Some(admission_id),
+        expected_window_instance: Some(dest_instance),
+    };
+    if let Err(err) = main.emit("new-document-requested", &payload) {
+        lease.release_after_failure();
+        return Err(CommandError::window_create(format!(
+            "failed to route New Document to main: {err}"
+        )));
+    }
+    match admission_rx.await {
+        Ok(crate::quit::RouteAdmissionOutcome::Admitted) => Ok(result),
+        Ok(crate::quit::RouteAdmissionOutcome::Rejected { actual }) => {
+            state.app_quit().finish_lease_failure(lease.lease_id());
+            Err(CommandError::quitting(format!(
+                "main window rejected new document admission (actual: {actual:?})"
+            )))
+        }
+        Ok(crate::quit::RouteAdmissionOutcome::Destroyed) => {
+            Err(CommandError::window_create(
+                "main window destroyed before new document admission",
+            ))
+        }
+        Err(_) => {
+            state.app_quit().finish_lease_failure(lease.lease_id());
+            Err(CommandError::quitting(
+                "admission receiver dropped before route acknowledgement",
+            ))
+        }
+    }
 }
 
 /// Result of `identity`: the real label and optional bootstrap ticket of the calling `WebviewWindow`.
@@ -407,17 +503,28 @@ pub async fn show_in_workspace<R: tauri::Runtime>(
         ancestor_ids,
     };
 
+    let lease = state
+        .app_quit()
+        .acquire_route_lease()
+        .map_err(|e| CommandError::quitting(e.reason))?;
+
     // ensure/focus main
-    let _ = ensure_main_flow(&app, &state)
-        .await
-        .map_err(|err| crate::error::CommandError::window_create(format!("{err:?}")))?;
+    let res = ensure_main_flow(&app, &state).await;
+    if let Err(err) = res {
+        lease.release_after_failure();
+        return Err(crate::error::CommandError::window_create(format!("{err:?}")));
+    }
 
     // Emit reveal plan to main window
-    app.emit_to("main", "workspace-reveal-requested", &plan)
-        .map_err(|err| {
-            crate::error::CommandError::window_create(format!("failed to emit: {err}"))
-        })?;
+    let emit_res = app.emit_to("main", "workspace-reveal-requested", &plan);
+    if let Err(err) = emit_res {
+        lease.release_after_failure();
+        return Err(crate::error::CommandError::window_create(format!(
+            "failed to emit: {err}"
+        )));
+    }
 
+    lease.release_direct();
     Ok(Some(plan))
 }
 
@@ -450,10 +557,34 @@ pub async fn open_document(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<OpenDocumentResult, OpenDocumentError> {
+    if state.app_quit().route_admission_gate() == crate::quit::WindowRouteAdmission::Closed {
+        return Ok(OpenDocumentResult::Canceled);
+    }
+
+    let calling_instance = if window.label() == "main" {
+        let gen = crate::bootstrap::parse_window_bootstrap_generation(&window)
+            .map_err(|e| OpenDocumentError::read_failed_message(format!("{e:?}")))?;
+        crate::quit::WindowInstanceId::main(gen)
+    } else {
+        crate::quit::WindowInstanceId::editor(window.label())
+    };
+
     let picked = pick_open_target(&window, &app).await?;
     let Some(selected) = picked else {
         return Ok(OpenDocumentResult::Canceled);
     };
+
+    if state.app_quit().route_admission_gate() == crate::quit::WindowRouteAdmission::Closed {
+        return Ok(OpenDocumentResult::Canceled);
+    }
+    if calling_instance.label == "main" {
+        if state.coordinator().generation() != calling_instance.generation.unwrap_or(0) {
+            return Ok(OpenDocumentResult::Canceled);
+        }
+    }
+    if app.get_webview_window(&calling_instance.label).is_none() {
+        return Ok(OpenDocumentResult::Canceled);
+    }
 
     let canonical = match canonicalize_existing(&selected) {
         Ok(c) => c,
@@ -503,6 +634,9 @@ pub async fn open_document(
         }
         Err(GlobalOpenError::RecoveryError { message }) => {
             Err(OpenDocumentError::recovery_error(message))
+        }
+        Err(GlobalOpenError::Quitting { message }) => {
+            Err(OpenDocumentError::quitting(message))
         }
     }
 }
@@ -954,7 +1088,7 @@ pub fn open_file_for_e2e(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<OpenDocumentResult, OpenDocumentError> {
-    open_flow(&state, window.label(), Some(PathBuf::from(path)))
+    crate::open::open_flow(&state, window.label(), Some(PathBuf::from(path)))
 }
 
 /// E2E-only folder setup: establish the caller window's `FolderContext` for a
@@ -1084,6 +1218,41 @@ pub fn abort_save_as(
     res
 }
 
+/// Export HTML file command (R8D1).
+///
+/// Parents the native Save dialog to the invoking `WebviewWindow`,
+/// prompts for a target with default name derived from active document,
+/// and writes the HTML bytes atomically. Does not mutate FileSession or Documents.
+#[tauri::command]
+pub async fn export_html_file(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    html_content: String,
+) -> Result<crate::export::ExportHtmlResult, crate::export::ExportHtmlError> {
+    let default_file_name = crate::export::export_default_file_name(&state, window.label());
+    let picked = app
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Export as HTML")
+        .set_file_name(default_file_name)
+        .add_filter("HTML Document", &["html", "htm"])
+        .blocking_save_file();
+
+    let picked_path = match picked {
+        Some(FilePath::Path(path)) => Some(path),
+        Some(FilePath::Url(url)) => {
+            return Err(crate::export::ExportHtmlError::DialogFailed {
+                message: format!("native Save dialog returned non-file result: {url}"),
+            })
+        }
+        None => None,
+    };
+
+    crate::export::export_html_core(&state, picked_path, &html_content)
+}
+
 /// Complete an active external open request after the destination window renderer finishes `openRouted`.
 ///
 /// Caller identity is derived strictly from the invoking `WebviewWindow`; renderer passes only `requestId`.
@@ -1099,11 +1268,15 @@ pub fn complete_external_open(
     Ok(accepted)
 }
 
-/// Recovery request payload emitted by Rust to renderer.
+/// Recovery request payload emitted by Rust to renderer (§4.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryRequestPayload {
     pub request_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_admission_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_window_instance: Option<crate::quit::WindowInstanceId>,
 }
 
 /// Complete a pending main recovery request, restoring readiness.
@@ -1159,17 +1332,18 @@ where
     Ok(())
 }
 
-/// Complete a pending main recovery request, restoring readiness.
+/// Complete a pending main recovery request, restoring readiness (§4.3).
 #[tauri::command]
 pub async fn complete_main_recovery(
     window: WebviewWindow,
     state: State<'_, AppState>,
     request_id: u64,
+    route_admission_id: Option<u64>,
 ) -> CommandResult<()> {
     let caller_label = window.label().to_string();
     let caller_generation = crate::bootstrap::parse_window_bootstrap_generation(&window)?;
     
-    complete_main_recovery_core(
+    let res = complete_main_recovery_core(
         &state,
         &caller_label,
         caller_generation,
@@ -1182,7 +1356,21 @@ pub async fn complete_main_recovery(
             window.set_focus().map_err(|e| CommandError::window_create(format!("{e}")))?;
             Ok(())
         }
-    )
+    );
+
+    if let Some(admission_id) = route_admission_id {
+        let caller_instance = crate::quit::WindowInstanceId {
+            label: caller_label,
+            generation: Some(caller_generation),
+        };
+        if res.is_ok() {
+            let _ = state.app_quit().report_window_route_admitted(admission_id, &caller_instance);
+        } else {
+            let _ = state.app_quit().report_window_route_rejected(admission_id, &caller_instance);
+        }
+    }
+
+    res
 }
 
 /// Cancel a pending main recovery request.
@@ -1527,6 +1715,105 @@ async fn pick_workspace_folder_target(
         ))),
         None => Ok(None),
     }
+}
+
+/// Report that the renderer synchronously admitted the routed operation (§4.3).
+#[tauri::command]
+pub fn report_window_route_admitted(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    route_admission_id: u64,
+) -> CommandResult<()> {
+    let caller_label = window.label().to_string();
+    let caller_gen = if caller_label == "main" {
+        Some(crate::bootstrap::parse_window_bootstrap_generation(&window)?)
+    } else {
+        None
+    };
+    let caller_instance = crate::quit::WindowInstanceId {
+        label: caller_label,
+        generation: caller_gen,
+    };
+    state
+        .app_quit()
+        .report_window_route_admitted(route_admission_id, &caller_instance)
+        .map_err(|e| CommandError::quitting(e.reason))
+}
+
+/// Report that the renderer rejected the routed operation (§4.3).
+#[tauri::command]
+pub fn report_window_route_rejected(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    route_admission_id: u64,
+) -> CommandResult<()> {
+    let caller_label = window.label().to_string();
+    let caller_gen = if caller_label == "main" {
+        Some(crate::bootstrap::parse_window_bootstrap_generation(&window)?)
+    } else {
+        None
+    };
+    let caller_instance = crate::quit::WindowInstanceId {
+        label: caller_label,
+        generation: caller_gen,
+    };
+    state
+        .app_quit()
+        .report_window_route_rejected(route_admission_id, &caller_instance)
+        .map_err(|e| CommandError::quitting(e.reason))
+}
+
+/// Report that a participant window has prepared for quit (§9).
+#[tauri::command]
+pub fn report_app_quit_prepared<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    token: u64,
+) -> CommandResult<()> {
+    let label = window.label();
+    let res = state.app_quit().report_app_quit_prepared(token, label);
+    crate::quit::handle_prepare_evaluation(&app, &state, res, token);
+    Ok(())
+}
+
+/// Report that a participant window has rejected quit preparation (§9).
+#[tauri::command]
+pub fn report_app_quit_rejected<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    token: u64,
+) -> CommandResult<()> {
+    let label = window.label();
+    let res = state.app_quit().report_app_quit_rejected(token, label);
+    crate::quit::handle_prepare_evaluation(&app, &state, res, token);
+    Ok(())
+}
+
+/// Report that a participant window has aborted quit (§10).
+#[tauri::command]
+pub fn report_app_quit_aborted<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    token: u64,
+) -> CommandResult<()> {
+    let label = window.label();
+    let res = state.app_quit().report_app_quit_aborted(token, label);
+    if res == crate::quit::AbortEvaluationResult::CompletedIdle {
+        crate::quit::finish_abort_complete(&state, token);
+    }
+    Ok(())
+}
+
+/// Request app-wide quit from UI or native action (§11).
+#[tauri::command]
+pub async fn request_app_quit<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> CommandResult<()> {
+    crate::quit::begin_app_quit_flow(&app, &state).await;
+    Ok(())
 }
 
 #[cfg(test)]

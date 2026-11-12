@@ -386,15 +386,17 @@ impl BootstrapCoordinator {
         }
     }
 
-    /// Mark that `main` is being destroyed. Fails any pending ready waiters for the current generation.
-    pub fn on_main_destroyed(&self) -> Vec<Sender<BootstrapSignal>> {
+    /// Mark that `main` is being destroyed (§4.3, B9). Fails any pending ready waiters for the expected generation.
+    pub fn on_main_destroyed(&self, expected_generation: u64) -> Vec<Sender<BootstrapSignal>> {
         let mut inner = self.inner.lock().unwrap();
-        let current_gen = inner.generation;
-        // Clear any pending recovery associated with the current generation
+        if inner.generation != expected_generation {
+            return Vec::new();
+        }
+        // Clear any pending recovery associated with the expected generation
         inner.pending_recovery = None;
         if inner.status
             == (MainBootstrapStatus::Destroying {
-                generation: current_gen,
+                generation: expected_generation,
             })
             || inner.status == MainBootstrapStatus::Absent
             || matches!(inner.status, MainBootstrapStatus::DestroyFailed { .. })
@@ -402,31 +404,50 @@ impl BootstrapCoordinator {
             return Vec::new();
         }
         inner.status = MainBootstrapStatus::Destroying {
-            generation: current_gen,
+            generation: expected_generation,
         };
         let mut to_fail = Vec::new();
         if let Some((gen, tx)) = inner.owner_ready_tx.take() {
-            if gen == current_gen {
+            if gen == expected_generation {
                 to_fail.push(tx);
             }
         }
         let waiters = std::mem::take(&mut inner.ready_waiters);
         for (gen, tx) in waiters {
-            if gen == current_gen {
+            if gen == expected_generation {
                 to_fail.push(tx);
             }
         }
         to_fail
     }
 
-    /// Finish destruction cleanup. Transitions status to `Absent` and wakes destroy waiters.
-    pub fn finish_main_destruction(&self) {
+    /// Finish destruction cleanup (§4.3, B9). Transitions status to `Absent` and wakes destroy waiters.
+    pub fn finish_main_destruction(&self, expected_generation: u64) {
         let mut inner = self.inner.lock().unwrap();
+        if inner.generation != expected_generation {
+            return;
+        }
+        if !matches!(
+            inner.status,
+            MainBootstrapStatus::Destroying { generation } if generation == expected_generation
+        ) {
+            return;
+        }
         inner.status = MainBootstrapStatus::Absent;
         let waiters = std::mem::take(&mut inner.destroy_waiters);
         for tx in waiters {
             let _ = tx.try_send(());
         }
+    }
+
+    #[cfg(test)]
+    pub fn on_main_destroyed_current(&self) -> Vec<Sender<BootstrapSignal>> {
+        self.on_main_destroyed(self.generation())
+    }
+
+    #[cfg(test)]
+    pub fn finish_main_destruction_current(&self) {
+        self.finish_main_destruction(self.generation())
     }
 
     /// Record destroy failure for `expected_generation`. Transitions status to `DestroyFailed` and notifies waiters
@@ -1347,7 +1368,7 @@ mod tests {
             }
 
             // 4. on_main_destroyed transitions to Destroying
-            let failed_waiters = coordinator.on_main_destroyed();
+            let failed_waiters = coordinator.on_main_destroyed_current();
             assert!(failed_waiters.is_empty());
             assert_eq!(
                 coordinator.status(),
@@ -1361,7 +1382,7 @@ mod tests {
             };
 
             // 6. finish_main_destruction transitions to Absent and wakes destroy waiter
-            coordinator.finish_main_destruction();
+            coordinator.finish_main_destruction_current();
             assert_eq!(coordinator.status(), MainBootstrapStatus::Absent);
             assert_eq!(destroy_rx.recv().await, Some(()));
 
@@ -1412,8 +1433,8 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
 
             let mut handles = Vec::new();
             for _ in 0..10 {
@@ -1586,8 +1607,8 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
 
             let (tx_built, mut rx_built) = channel(1);
             let state_clone = std::sync::Arc::clone(&state);
@@ -1614,14 +1635,14 @@ mod tests {
             rx_built.recv().await.expect("build signal");
 
             // Simulate window destroyed before ready (lib.rs WindowEvent::Destroyed flow)
-            let failed_waiters = state.coordinator().on_main_destroyed();
+            let failed_waiters = state.coordinator().on_main_destroyed_current();
             for tx in failed_waiters {
                 let _ = tx.try_send(BootstrapSignal::WindowDestroyed(
                     CommandError::window_create("main window was destroyed before becoming ready"),
                 ));
             }
             cleanup_destroyed_window(&state, "main");
-            state.coordinator().finish_main_destruction();
+            state.coordinator().finish_main_destruction_current();
 
             let res = handle.await.unwrap();
             assert!(
@@ -1669,7 +1690,7 @@ mod tests {
             assert!(state.coordinator().complete_bootstrap(1));
 
             // 1. Old main begins destruction -> Destroying { generation: 1 }
-            let _failed = state.coordinator().on_main_destroyed();
+            let _failed = state.coordinator().on_main_destroyed_current();
 
             // 2. Caller invokes ensure_main while in Destroying state
             let state_clone = std::sync::Arc::clone(&state);
@@ -1690,7 +1711,7 @@ mod tests {
 
             // 3. Authoritative cleanup finishes and transitions to Absent
             cleanup_destroyed_window(&state, "main");
-            state.coordinator().finish_main_destruction();
+            state.coordinator().finish_main_destruction_current();
 
             // 4. Recreation succeeds deterministically with exactly one main + one matching WindowState
             let result = handle.await.unwrap().expect("recreation must succeed");
@@ -1744,9 +1765,9 @@ mod tests {
 
             // Generation 1 begins then is destroyed
             let _ = state.coordinator().prepare_ensure_main().unwrap();
-            state.coordinator().on_main_destroyed();
+            state.coordinator().on_main_destroyed_current();
             cleanup_destroyed_window(&state, "main");
-            state.coordinator().finish_main_destruction();
+            state.coordinator().finish_main_destruction_current();
             assert_eq!(state.coordinator().status(), MainBootstrapStatus::Absent);
 
             // Generation 2 begins via prepare_ensure_main
@@ -1814,8 +1835,8 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
 
             let (tx_built, mut rx_built) = channel(1);
             let state_clone = std::sync::Arc::clone(&state);
@@ -1875,8 +1896,8 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
 
             let (tx_built, mut rx_built) = channel(1);
             let state_clone = std::sync::Arc::clone(&state);
@@ -1892,7 +1913,7 @@ mod tests {
                     |_| {
                         // Mock destroy succeeding: triggers WindowEvent::Destroyed flow
                         cleanup_destroyed_window(&state_clone, "main");
-                        state_clone.coordinator().finish_main_destruction();
+                        state_clone.coordinator().finish_main_destruction_current();
                         Ok(())
                     },
                 )
@@ -1935,8 +1956,8 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
 
             let (tx_built, mut rx_built) = channel(1);
             let state_clone = std::sync::Arc::clone(&state);
@@ -1952,7 +1973,7 @@ mod tests {
                     |_| {
                         // Window destroyed -> WindowEvent::Destroyed flow
                         cleanup_destroyed_window(&state_clone, "main");
-                        state_clone.coordinator().finish_main_destruction();
+                        state_clone.coordinator().finish_main_destruction_current();
                         Ok(())
                     },
                 )
@@ -2075,7 +2096,7 @@ mod tests {
                         destroyed_clone.store(true, Ordering::SeqCst);
                         // Simulate WindowEvent::Destroyed flow
                         cleanup_destroyed_window(&state_clone, "main");
-                        state_clone.coordinator().finish_main_destruction();
+                        state_clone.coordinator().finish_main_destruction_current();
                         Ok(())
                     },
                 )
@@ -2137,7 +2158,7 @@ mod tests {
                         destroyed_clone.store(true, Ordering::SeqCst);
                         // Simulate WindowEvent::Destroyed flow
                         cleanup_destroyed_window(&state_clone, "main");
-                        state_clone.coordinator().finish_main_destruction();
+                        state_clone.coordinator().finish_main_destruction_current();
                         Ok(())
                     },
                 )
@@ -2203,14 +2224,14 @@ mod tests {
             });
 
             // Window destroyed before ready: lib.rs WindowEvent::Destroyed flow
-            let failed_waiters = state.coordinator().on_main_destroyed();
+            let failed_waiters = state.coordinator().on_main_destroyed_current();
             for tx in failed_waiters {
                 let _ = tx.try_send(BootstrapSignal::WindowDestroyed(
                     CommandError::window_create("main window was destroyed before becoming ready"),
                 ));
             }
             cleanup_destroyed_window(&state, "main");
-            state.coordinator().finish_main_destruction();
+            state.coordinator().finish_main_destruction_current();
 
             let res = handle.await.unwrap();
             assert!(res.is_err());
@@ -2302,8 +2323,8 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
 
             let allow_show = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let allow_show_clone = std::sync::Arc::clone(&allow_show);
@@ -2424,8 +2445,8 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
 
             let (tx_built, mut rx_built) = channel(1);
             let waiter_focus_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2443,7 +2464,7 @@ mod tests {
                     || Ok(true),
                     |_| {
                         cleanup_destroyed_window(&state_clone, "main");
-                        state_clone.coordinator().finish_main_destruction();
+                        state_clone.coordinator().finish_main_destruction_current();
                         Ok(())
                     },
                 )
@@ -2573,7 +2594,7 @@ mod tests {
 
             // Simulate authoritative WindowEvent::Destroyed completion
             cleanup_destroyed_window(&state, "main");
-            state.coordinator().finish_main_destruction();
+            state.coordinator().finish_main_destruction_current();
 
             let res = handle
                 .await
@@ -2610,8 +2631,8 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
 
             let (tx_built, mut rx_built) = channel(1);
             let destroy_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2628,7 +2649,7 @@ mod tests {
                     },
                     |_| {
                         // Native show/focus succeeded, but window was immediately destroyed before complete_bootstrap
-                        let failed_waiters = state_clone.coordinator().on_main_destroyed();
+                        let failed_waiters = state_clone.coordinator().on_main_destroyed_current();
                         for tx in failed_waiters {
                             let _ = tx.try_send(BootstrapSignal::WindowDestroyed(
                                 CommandError::window_create(
@@ -2637,7 +2658,7 @@ mod tests {
                             ));
                         }
                         cleanup_destroyed_window(&state_clone, "main");
-                        state_clone.coordinator().finish_main_destruction();
+                        state_clone.coordinator().finish_main_destruction_current();
                         Ok(())
                     },
                     || Ok(true),
@@ -2740,9 +2761,9 @@ mod tests {
                     "mock-static-main",
                     |_| {
                         // Native show/focus succeeded, but window destroyed before complete_bootstrap
-                        let _failed = state_clone.coordinator().on_main_destroyed();
+                        let _failed = state_clone.coordinator().on_main_destroyed_current();
                         cleanup_destroyed_window(&state_clone, "main");
-                        state_clone.coordinator().finish_main_destruction();
+                        state_clone.coordinator().finish_main_destruction_current();
                         Ok(())
                     },
                     |_| {
@@ -2786,8 +2807,8 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
 
             let (tx_built_gen1, mut rx_built_gen1) = channel(1);
             let allow_gen1_show = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2831,14 +2852,14 @@ mod tests {
             );
 
             // 3. Native WindowEvent::Destroyed fires for generation 1 and finishes authoritative cleanup
-            let failed_waiters = state.coordinator().on_main_destroyed();
+            let failed_waiters = state.coordinator().on_main_destroyed_current();
             for tx in failed_waiters {
                 let _ = tx.try_send(BootstrapSignal::WindowDestroyed(
                     CommandError::window_create("gen1 window destroyed natively"),
                 ));
             }
             cleanup_destroyed_window(&state, "main");
-            state.coordinator().finish_main_destruction();
+            state.coordinator().finish_main_destruction_current();
             assert_eq!(state.coordinator().status(), MainBootstrapStatus::Absent);
 
             // 4. Start generation 2 BEFORE old generation 1 owner resumes
@@ -2985,8 +3006,8 @@ mod tests {
                 runtime,
                 PreferencesState::new(PreferencesV1::default()),
             ));
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
 
             let (tx_built, mut rx_built) = channel(1);
 
@@ -3069,8 +3090,8 @@ mod tests {
 
             // Start generation 1 and destroy it to Absent
             let _ = state.coordinator().prepare_ensure_main().unwrap();
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
             assert_eq!(state.coordinator().status(), MainBootstrapStatus::Absent);
 
             // Start generation 2
@@ -3219,8 +3240,8 @@ mod tests {
             ));
             // Start generation 1 and destroy it
             let _ = state.coordinator().prepare_ensure_main().unwrap();
-            state.coordinator().on_main_destroyed();
-            state.coordinator().finish_main_destruction();
+            state.coordinator().on_main_destroyed_current();
+            state.coordinator().finish_main_destruction_current();
 
             let captured_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             let captured_gen_clone = std::sync::Arc::clone(&captured_gen);
@@ -3274,8 +3295,8 @@ mod tests {
             );
 
             // Complete generation 1 destruction to reach Absent with generation 1
-            coordinator.on_main_destroyed();
-            coordinator.finish_main_destruction();
+            coordinator.on_main_destroyed_current();
+            coordinator.finish_main_destruction_current();
             assert_eq!(coordinator.status(), MainBootstrapStatus::Absent);
             assert_eq!(coordinator.generation(), 1);
 
@@ -3398,7 +3419,7 @@ mod tests {
         let coord = BootstrapCoordinator::new(true);
         let _ = coord.prepare_ensure_main();
         coord.begin_main_recovery(MainRecoveryMode::HeldBootstrapping { generation: 1 }, None).unwrap();
-        coord.on_main_destroyed();
+        coord.on_main_destroyed_current();
         assert!(!coord.has_pending_recovery());
         
         // Failure
@@ -3407,5 +3428,36 @@ mod tests {
         coord2.begin_main_recovery(MainRecoveryMode::HeldBootstrapping { generation: 1 }, None).unwrap();
         coord2.on_bootstrap_failed(1, "test".to_string());
         assert!(!coord2.has_pending_recovery());
+    }
+
+    #[test]
+    fn test_stale_main_destroyed_generation_ignored_without_affecting_new_generation() {
+        let coord = BootstrapCoordinator::new(true);
+        // Start gen 1 and complete it
+        let _ = coord.prepare_ensure_main();
+        assert!(coord.complete_bootstrap(1));
+        assert_eq!(coord.status(), MainBootstrapStatus::Ready { generation: 1 });
+
+        // Destroy gen 1 to absent
+        coord.on_main_destroyed(1);
+        coord.finish_main_destruction(1);
+        assert_eq!(coord.status(), MainBootstrapStatus::Absent);
+
+        // Start gen 2
+        let _ = coord.prepare_ensure_main();
+        assert_eq!(coord.generation(), 2);
+        assert!(coord.complete_bootstrap(2));
+        assert_eq!(coord.status(), MainBootstrapStatus::Ready { generation: 2 });
+
+        // A stale destroy signal arrives from gen 1:
+        let failed_waiters = coord.on_main_destroyed(1);
+        assert!(failed_waiters.is_empty());
+        // Status must NOT transition to Destroying! Still Ready { 2 }!
+        assert_eq!(coord.status(), MainBootstrapStatus::Ready { generation: 2 });
+
+        // A stale finish_main_destruction arrives from gen 1:
+        coord.finish_main_destruction(1);
+        // Status must NOT become Absent! Still Ready { 2 }!
+        assert_eq!(coord.status(), MainBootstrapStatus::Ready { generation: 2 });
     }
 }

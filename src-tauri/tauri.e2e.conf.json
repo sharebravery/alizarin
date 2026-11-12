@@ -1,5 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "com.alizarin.editor.e2e",
   "build": {
     "beforeBuildCommand": "pnpm build:e2e"
   },

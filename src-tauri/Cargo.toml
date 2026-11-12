@@ -42,3 +42,6 @@ trash = "5"
 # R8B1 Finder / Explorer reveal (R8_ARCHITECTURE.md §12, §14 approved plugin).
 # Called from Rust; the renderer never receives a writable path.
 tauri-plugin-opener = "2"
+# R8E1 Window geometry state persistence (R8_ARCHITECTURE.md §13, §14 approved plugin).
+tauri-plugin-window-state = "2"
+tokio = { version = "1", features = ["sync"] }

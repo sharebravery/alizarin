@@ -20,6 +20,7 @@ use crate::documents::Documents;
 use crate::external_open::ExternalOpenCoordinator;
 use crate::files::PathLanes;
 use crate::preferences::{PreferencesState, PreferencesV1};
+use crate::quit::AppQuitCoordinator;
 use crate::recent::RecentFilesState;
 use crate::workspace::WorkspaceRuntime;
 
@@ -41,6 +42,8 @@ pub struct AppState {
     coordinator: BootstrapCoordinator,
     /// OS file associations and single-instance external open coordinator.
     external_open: ExternalOpenCoordinator,
+    /// App-wide quit coordinator and two-phase commit barrier (R8C4).
+    app_quit: std::sync::Arc<AppQuitCoordinator>,
     /// Last focused editor window label for menu command dispatch.
     last_focused_window: RwLock<Option<String>>,
 }
@@ -56,6 +59,7 @@ impl AppState {
             recent: RecentFilesState::new(Vec::new()),
             coordinator: BootstrapCoordinator::new(false),
             external_open: ExternalOpenCoordinator::new(),
+            app_quit: AppQuitCoordinator::new(),
             last_focused_window: RwLock::new(None),
         }
     }
@@ -73,6 +77,7 @@ impl AppState {
             recent: RecentFilesState::new(Vec::new()),
             coordinator: BootstrapCoordinator::new(false),
             external_open: ExternalOpenCoordinator::new(),
+            app_quit: AppQuitCoordinator::new(),
             last_focused_window: RwLock::new(None),
         }
     }
@@ -91,6 +96,7 @@ impl AppState {
             recent,
             coordinator: BootstrapCoordinator::new(false),
             external_open: ExternalOpenCoordinator::new(),
+            app_quit: AppQuitCoordinator::new(),
             last_focused_window: RwLock::new(None),
         }
     }
@@ -133,6 +139,10 @@ impl AppState {
     /// Get the unified bootstrap coordinator.
     pub fn bootstrap_coordinator(&self) -> &BootstrapCoordinator {
         &self.coordinator
+    }
+    /// Get the app-wide quit coordinator (R8C4).
+    pub fn app_quit(&self) -> &std::sync::Arc<AppQuitCoordinator> {
+        &self.app_quit
     }
     /// Acquire the synchronous `Documents` state lock.
     ///
@@ -278,9 +288,12 @@ mod tests {
             recent,
             coordinator,
             external_open,
+            app_quit,
             last_focused_window,
         } = AppState::new();
         assert_eq!(next_editor_index.load(Ordering::Relaxed), 1);
+        assert_eq!(app_quit.current_phase(), crate::quit::AppQuitPhase::Idle);
+        assert_eq!(app_quit.route_admission_gate(), crate::quit::WindowRouteAdmission::Open);
         let docs = documents.lock().expect("fresh Documents is not poisoned");
         assert!(docs.windows.is_empty());
         assert!(docs.path_owners.is_empty());

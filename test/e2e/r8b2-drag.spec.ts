@@ -89,6 +89,9 @@ describe('R8B2 real WKWebView pointer drag-to-move', () => {
         { timeout: 5000, timeoutMsg: 'source and destination rows must be visible' },
       )
 
+      // Wait for any sidebar CSS expansion transition to finish before measuring geometry
+      await browser.pause(250)
+
       // The embedded WebDriver may report zero element rectangles in WKWebView.
       // Read-only renderer geometry stays in CSS/logical coordinates and is
       // used only to aim the external system-level CGEvent input.
