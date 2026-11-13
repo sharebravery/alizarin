@@ -203,6 +203,15 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     await browser.keys([Key.Command, 'n'])
     await browser.pause(300)
 
+    // Dispatch Cmd+W via real WDIO keys while Settings dialog is open (§4.3, blockingDialogOpenRef)
+    await browser.keys([Key.Command, 'w'])
+    await browser.pause(300)
+    const windowsDuringModal = await browser.tauri.listWindows()
+    assert.ok(
+      windowsDuringModal.includes('main'),
+      'main window must not be closed by Cmd+W while Settings dialog is open',
+    )
+
     // Prove Documents epoch has NOT incremented (no New transition took place behind modal)
     const epochDuring = await getWindowEpoch('main', 'main')
     assert.strictEqual(
