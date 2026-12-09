@@ -398,6 +398,7 @@ pub fn run() {
         .expect("error while building Alizarin");
 
     app.run(|app_handle, event| match event {
+        #[cfg(target_os = "macos")]
         tauri::RunEvent::Opened { urls } => {
             let paths = crate::external_open::parse_macos_urls(&urls);
             if let Some(ingress) =
