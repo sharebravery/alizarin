@@ -329,6 +329,21 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
     expect(mockedReportWindowReady).toHaveBeenCalledWith()
   })
 
+  it.each(['main', 'editor-1'])('the titlebar New button uses the shared command in %s', async (label) => {
+    mockedIdentity.mockResolvedValue({ label, bootstrapTicket: label === 'main' ? 1 : undefined })
+    await renderApp()
+
+    const button = container.querySelector<HTMLButtonElement>('[data-testid="titlebar-new-document"]')
+    expect(button?.getAttribute('aria-label')).toBe('New Document')
+    await act(async () => {
+      button?.click()
+      await flushTicks()
+    })
+
+    expect(mockedClearActive).toHaveBeenCalledTimes(label === 'main' ? 1 : 0)
+    expect(mockedRouteNewDocument).toHaveBeenCalledTimes(label === 'main' ? 0 : 1)
+  })
+
   it('Cmd/Ctrl+N with unresolved identity does not execute local new or route', async () => {
     mockedIdentity.mockReturnValue(new Promise(() => {}))
     await renderApp()

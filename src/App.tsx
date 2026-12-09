@@ -1021,7 +1021,7 @@ function App() {
   }, [])
 
   const handleNewDocument = useCallback(() => {
-    if (!isReady || quitAttemptRef.current !== null) return
+    if (!isReady || blockingDialogOpenRef.current || quitAttemptRef.current !== null) return
     if (isMain) {
       void controllerRef.current?.newDocument()
     } else {
