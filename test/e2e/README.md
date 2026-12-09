@@ -24,6 +24,13 @@ contract in `docs/E2E_TESTING.md`; use this file for how to run things on a macO
   `leftMouseDown`/`leftMouseDragged`/`leftMouseUp`.
 - Screenshots: `screencapture -x -R x,y,w,h`.
 
+The WDIO configuration selects the System Events Workspace picker and the
+CoreGraphics divider-resize and file-drag specs on macOS. The other specs use
+the shared desktop driver, including the
+native protection checks for external changes, guarded windows and recovery.
+The macOS drag results cover WKWebView. Real Windows drag remains part of
+WebView2 acceptance.
+
 These tools are supporting evidence only; the product contract is defined by real
 behavior and the binding docs.
 

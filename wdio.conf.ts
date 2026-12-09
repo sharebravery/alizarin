@@ -17,6 +17,11 @@ import os from 'node:os'
 
 const isWindows = process.platform === 'win32'
 const appBinaryPath = `./src-tauri/target/debug/${isWindows ? 'alizarin.exe' : 'alizarin'}`
+const macosNativeSpecs = [
+  './test/e2e/r8a3-workspace-picker.macos.spec.ts',
+  './test/e2e/r8a4-sidebar-seed-resize.spec.ts',
+  './test/e2e/r8b2-drag.spec.ts',
+]
 
 function getE2EDataDir(): string {
   if (process.platform === 'darwin') {
@@ -55,8 +60,7 @@ export const config = {
     './test/e2e/r6d-integration.spec.ts',
     './test/e2e/r8a2-main-bootstrap.spec.ts',
     './test/e2e/r8a3-settings.spec.ts',
-    './test/e2e/r8a4-sidebar-seed-resize.spec.ts',
-    './test/e2e/r8b2-drag.spec.ts',
+    ...(process.platform === 'darwin' ? macosNativeSpecs : []),
     // recovery-acceptance irreversibly poisons the Documents lock and
     // destroys the main window, so it must run after every spec that needs a
     // healthy main window.

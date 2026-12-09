@@ -94,7 +94,7 @@ describe('FindReplaceBar', () => {
 
     const queryInput = container.querySelector<HTMLInputElement>('[data-testid="find-query-input"]')
     expect(queryInput).not.toBeNull()
-    expect(queryInput?.getAttribute('placeholder')).toBe('Find')
+    expect(queryInput?.getAttribute('aria-label')).toBe('Find')
     expect(queryInput?.getAttribute('autocomplete')).toBe('off')
     expect(queryInput?.getAttribute('spellcheck')).toBe('false')
 
@@ -121,7 +121,7 @@ describe('FindReplaceBar', () => {
 
     const replaceInput = container.querySelector<HTMLInputElement>('[data-testid="replace-input"]')
     expect(replaceInput).not.toBeNull()
-    expect(replaceInput?.getAttribute('placeholder')).toBe('Replace')
+    expect(replaceInput?.getAttribute('aria-label')).toBe('Replace with')
     expect(replaceInput?.getAttribute('autocomplete')).toBe('off')
     expect(replaceInput?.getAttribute('spellcheck')).toBe('false')
 

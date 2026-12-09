@@ -89,6 +89,7 @@ export type { ExportHtmlResult } from './windows'
 
 
 export type { SaveDocumentResult, SaveDocumentError } from './save-document'
+export { readDocumentImage } from './document-image'
 export { saveDocument } from './save-document'
 
 export type {

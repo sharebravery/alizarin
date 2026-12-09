@@ -1253,6 +1253,27 @@ pub async fn export_html_file(
     crate::export::export_html_core(&state, picked_path, &html_content)
 }
 
+#[tauri::command]
+pub async fn read_document_image(
+    window: WebviewWindow,
+    session_id: Uuid,
+    source: String,
+) -> Option<String> {
+    let app = window.app_handle().clone();
+    let caller = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::document_image::read_document_image(
+            &app.state::<AppState>(),
+            &caller,
+            session_id,
+            &source,
+        )
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Complete an active external open request after the destination window renderer finishes `openRouted`.
 ///
 /// Caller identity is derived strictly from the invoking `WebviewWindow`; renderer passes only `requestId`.

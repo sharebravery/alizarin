@@ -39,12 +39,12 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
         path: path.to_path_buf(),
         message: "target has no parent directory".to_owned(),
     })?;
-    let file_name = path.file_name().ok_or_else(|| FileError::InvalidTarget {
+    path.file_name().ok_or_else(|| FileError::InvalidTarget {
         path: path.to_path_buf(),
         message: "target has no file name".to_owned(),
     })?;
 
-    let (mut temp_file, temp_path) = create_temp_file(parent, file_name)?;
+    let (mut temp_file, temp_path) = create_temp_file(parent, path)?;
 
     let result = (|| {
         temp_file
@@ -80,12 +80,19 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
 /// write through the handle that actually reserved the name.
 fn create_temp_file(
     parent: &Path,
-    file_name: &std::ffi::OsStr,
+    target: &Path,
 ) -> Result<(std::fs::File, PathBuf), FileError> {
     let pid = std::process::id();
     for _ in 0..MAX_TEMP_ATTEMPTS {
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_name = format!(".{}.{pid}.{seq}{TEMP_SUFFIX}", file_name.to_string_lossy());
+        // Keep the temporary component short even when the target is near
+        // the filesystem's per-component limit.
+        let temp_name = format!(".alizarin-{pid:x}-{seq:x}{TEMP_SUFFIX}");
+        if target.file_name().is_some_and(|name| {
+            name.as_encoded_bytes().eq_ignore_ascii_case(temp_name.as_bytes())
+        }) {
+            continue;
+        }
         let temp_path = parent.join(temp_name);
         match std::fs::OpenOptions::new()
             .write(true)
@@ -103,7 +110,7 @@ fn create_temp_file(
         }
     }
     Err(FileError::WriteFailed {
-        path: parent.join(format!(".{}.alizarin-tmp", file_name.to_string_lossy())),
+        path: target.to_path_buf(),
         message: format!(
             "could not allocate a unique temp name after {MAX_TEMP_ATTEMPTS} attempts"
         ),
@@ -197,6 +204,21 @@ mod tests {
 
         atomic_write(&file, b"second, longer").expect("rewrite");
         assert_eq!(fs::read(&file).unwrap(), b"second, longer");
+        assert_no_temp_files_remain(&dir);
+    }
+
+    #[test]
+    fn atomic_write_handles_a_243_byte_markdown_filename() {
+        let dir = test_dir("long-name");
+        let filename = format!("{}.md", "a".repeat(240));
+        assert_eq!(filename.len(), 243);
+        let file = dir.join(filename);
+
+        atomic_write(&file, b"first").expect("write long filename");
+        assert_eq!(fs::read(&file).unwrap(), b"first");
+
+        atomic_write(&file, b"updated").expect("replace long filename");
+        assert_eq!(fs::read(&file).unwrap(), b"updated");
         assert_no_temp_files_remain(&dir);
     }
 

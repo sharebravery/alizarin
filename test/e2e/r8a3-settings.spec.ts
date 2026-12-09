@@ -1,19 +1,16 @@
-// R8A3 Real-Tauri macOS WDIO Verification Spec.
+// R8A3 shared desktop Settings verification.
 //
-// Verifies the frozen A3 invariants against the real compiled Tauri binary on macOS:
+// Verifies the frozen A3 invariants against the real compiled Tauri binary:
 //   1. open Settings via Cmd+, verify focus is trapped inside dialog with full wrap-around traversal, and Escape closes
 //   2. document shortcuts (Cmd+N) do not fire behind Settings dialog
 //   3. live preferences updates (theme, editor size, word count value) sync across real windows without reload
-//   4. Workspace Change triggers native picker seam, cancels cleanly, and leaves effectiveRoot and FolderContext unchanged
 
 import assert from 'node:assert'
-import { exec } from 'node:child_process'
-import { promisify } from 'node:util'
 import { Key } from 'webdriverio'
 import { withExecuteOptions } from '@wdio/tauri-service'
 import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
 
-const execAsync = promisify(exec)
+const modifier = process.platform === 'darwin' ? Key.Command : Key.Control
 
 interface PreferencesV1 {
   theme: string
@@ -23,52 +20,11 @@ interface PreferencesV1 {
   workspaceFolder: string | null
 }
 
-interface WorkspaceRuntimeSnapshot {
-  configuredWorkspace: string | null
-  effectiveRoot: string
-  fallbackNotice: string | null
-}
-
-interface NativeDialogCounts {
-  sheetCount: number
-  winCount: number
-}
-
-/** Helper to query macOS System Events for sheet and window counts of Alizarin */
-async function getNativeDialogCounts(): Promise<NativeDialogCounts> {
-  const { stdout } = await execAsync(
-    `osascript -e 'tell application "System Events" to tell (first process whose name is "alizarin") to get {count of sheets of front window, count of windows}'`,
-  )
-  const parts = stdout.trim().split(',').map((s) => parseInt(s.trim(), 10))
-  return {
-    sheetCount: isNaN(parts[0]) ? 0 : parts[0],
-    winCount: isNaN(parts[1]) ? 1 : parts[1],
-  }
-}
-
 /** Helper to read preferences via Tauri invoke */
 async function invokeGetPreferences(windowLabel: string): Promise<PreferencesV1> {
   return browser.tauri.execute(
     (tauri: { core: { invoke: (cmd: string) => Promise<PreferencesV1> } }) =>
       tauri.core.invoke('get_preferences'),
-    withExecuteOptions({ windowLabel }),
-  )
-}
-
-/** Helper to read workspace runtime via Tauri invoke */
-async function invokeGetWorkspaceRuntime(windowLabel: string): Promise<WorkspaceRuntimeSnapshot> {
-  return browser.tauri.execute(
-    (tauri: { core: { invoke: (cmd: string) => Promise<WorkspaceRuntimeSnapshot> } }) =>
-      tauri.core.invoke('get_workspace_runtime'),
-    withExecuteOptions({ windowLabel }),
-  )
-}
-
-/** Helper to read FolderContext snapshot */
-async function invokeFolderSnapshot(windowLabel: string): Promise<unknown> {
-  return browser.tauri.execute(
-    (tauri: { core: { invoke: (cmd: string) => Promise<unknown> } }) =>
-      tauri.core.invoke('folder_snapshot'),
     withExecuteOptions({ windowLabel }),
   )
 }
@@ -111,7 +67,7 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
 
   it('1. opens Settings via Cmd+, traps focus with boundary wrap-around, and closes on Escape', async () => {
     // Open Settings via real WDIO Cmd+, shortcut
-    await browser.keys([Key.Command, ','])
+    await browser.keys([modifier, ','])
 
     const dialog = await $('[data-testid="settings-dialog"]')
     await dialog.waitForDisplayed({ timeout: 5000 })
@@ -194,17 +150,17 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     const epochBefore = await getWindowEpoch('main', 'main')
 
     // Open Settings via real WDIO Cmd+, shortcut
-    await browser.keys([Key.Command, ','])
+    await browser.keys([modifier, ','])
 
     const dialog = await $('[data-testid="settings-dialog"]')
     await dialog.waitForDisplayed({ timeout: 5000 })
 
     // Dispatch Cmd+N via real WDIO keys while Settings dialog is open
-    await browser.keys([Key.Command, 'n'])
+    await browser.keys([modifier, 'n'])
     await browser.pause(300)
 
     // Dispatch Cmd+W via real WDIO keys while Settings dialog is open (§4.3, blockingDialogOpenRef)
-    await browser.keys([Key.Command, 'w'])
+    await browser.keys([modifier, 'w'])
     await browser.pause(300)
     const windowsDuringModal = await browser.tauri.listWindows()
     assert.ok(
@@ -226,7 +182,7 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     await dialog.waitForDisplayed({ reverse: true, timeout: 3000 })
 
     // Dispatch Cmd+N now that Settings is closed
-    await browser.keys([Key.Command, 'n'])
+    await browser.keys([modifier, 'n'])
 
     // Prove New Document transition executes normally and epoch increments
     await browser.waitUntil(
@@ -270,7 +226,7 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     )
 
     // Open Settings in main
-    await browser.keys([Key.Command, ','])
+    await browser.keys([modifier, ','])
     const dialog = await $('[data-testid="settings-dialog"]')
     await dialog.waitForDisplayed({ timeout: 5000 })
 
@@ -343,98 +299,6 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
 
     // Clean up second window
     await destroyEditorWindow(secondLabel, 'main')
-  })
-
-  it('4. Workspace Change triggers native picker seam without modifying current effective root or FolderContext', async () => {
-    // Read effective workspace root and FolderContext snapshot before
-    const runtimeBefore = await invokeGetWorkspaceRuntime('main')
-    assert.ok(runtimeBefore.effectiveRoot.length > 0)
-    const snapshotBefore = await invokeFolderSnapshot('main')
-
-    // Record baseline native sheet and window counts before clicking Change
-    const baseCounts = await getNativeDialogCounts()
-
-    // Open Settings
-    await browser.keys([Key.Command, ','])
-    const dialog = await $('[data-testid="settings-dialog"]')
-    await dialog.waitForDisplayed({ timeout: 5000 })
-
-    // Click Workspace Change… button (invokes native folder picker)
-    await browser.execute(() => {
-      const btn = document.querySelector<HTMLButtonElement>('[data-testid="settings-change-workspace-button"]')
-      btn?.click()
-    })
-
-    // Poll macOS System Events until the native folder panel/sheet is positively observed
-    await browser.waitUntil(
-      async () => {
-        try {
-          const current = await getNativeDialogCounts()
-          return current.sheetCount > baseCounts.sheetCount || current.winCount > baseCounts.winCount
-        } catch {
-          return false
-        }
-      },
-      { timeout: 5000, timeoutMsg: 'native folder picker sheet/window must be positively observed on macOS' },
-    )
-
-    // Send Cancel/Escape to dismiss native folder picker
-    const dismissNativePicker = async () => {
-      try {
-        await execAsync(
-          `osascript -e 'tell application "System Events" to tell (first process whose name is "alizarin")
-            set frontmost to true
-            try
-              click button "Cancel" of sheet 1 of front window
-            on error
-              key code 53
-            end try
-          end tell'`,
-        )
-      } catch {
-        try {
-          await execAsync(`osascript -e 'tell application "System Events" to key code 53'`)
-        } catch {}
-      }
-    }
-    await dismissNativePicker()
-
-    // Poll until native folder picker is fully dismissed: sheet count and window count must both return to baseline
-    await browser.waitUntil(
-      async () => {
-        try {
-          const current = await getNativeDialogCounts()
-          if (current.sheetCount === baseCounts.sheetCount && current.winCount === baseCounts.winCount) {
-            return true
-          }
-          await dismissNativePicker()
-          return false
-        } catch {
-          return false
-        }
-      },
-      { timeout: 10000, timeoutMsg: 'native folder picker sheet/window must return to baseline after Cancel' },
-    )
-
-    // Verify effective root is completely unchanged
-    const runtimeAfter = await invokeGetWorkspaceRuntime('main')
-    assert.strictEqual(
-      runtimeAfter.effectiveRoot,
-      runtimeBefore.effectiveRoot,
-      'effectiveRoot must remain unchanged when canceling workspace change',
-    )
-
-    // Verify FolderContext snapshot is completely unchanged
-    const snapshotAfter = await invokeFolderSnapshot('main')
-    assert.deepStrictEqual(
-      snapshotAfter,
-      snapshotBefore,
-      'FolderContext snapshot must remain unchanged when canceling workspace change',
-    )
-
-    // Close Settings
-    await browser.keys([Key.Escape])
-    await dialog.waitForDisplayed({ reverse: true, timeout: 3000 })
   })
 
   after(async () => {

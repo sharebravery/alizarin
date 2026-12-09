@@ -64,7 +64,6 @@ export const lifecycleCopy = {
   sourceModeNotice: {
     unsafeLoss:
       'This document contains formatting that cannot be represented in Visual Mode without changes.',
-    dismiss: 'Dismiss',
   },
 
   /**

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Alizarin - local-first Markdown desktop editor"
 authors = ["Alizarin"]
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.88"
 
 [lib]
 name = "alizarin_lib"
@@ -30,6 +30,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Raw-byte fingerprinting for DiskSnapshot conflict baselines (files/snapshot.rs).
 sha2 = "0.10"
+base64 = "0.22"
+percent-encoding = "2.3"
 # R4A pending-op / FileSession identity (documents.rs). v4 for op/session ids,
 # serde so ids can cross the command boundary in later R4 phases.
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -45,3 +47,11 @@ tauri-plugin-opener = "2"
 # R8E1 Window geometry state persistence (R8_ARCHITECTURE.md §13, §14 approved plugin).
 tauri-plugin-window-state = "2"
 tokio = { version = "1", features = ["sync"] }
+
+# Handle-relative, no-follow opens for document image previews.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+fs_at = "0.2.1"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

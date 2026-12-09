@@ -1,18 +1,18 @@
 # Alizarin — R8 Integration / Acceptance Gate Report
 
-Status: **R8 Final Integration & Acceptance Gate Executed on `main` (Post-R8A–R8E Code Freeze)**
+Status: **Historical macOS integration evidence. Cross-platform acceptance remains open.**
 
 Date: 2026-11-14
 
-Environment: macOS 26.6.0 (arm64), WKWebView real Tauri application. Windows 11 / WebView2 parity documented per binding contracts.
+Environment: macOS 26.6.0 (arm64), WKWebView real Tauri application.
 
 ---
 
 ## 1. Result Summary
 
-- **R8 Phase Result**: **PASS (Ready for Final Architecture Acceptance Review)**
-- **macOS / WKWebView R8 Full Acceptance**: **PASS** (100% automated + real app packaging evidence below)
-- **Windows 11 / WebView2 Cross-Platform Parity**: Code and API surfaces are strictly cross-platform aligned (using normalized `Option+Cmd+F` vs `Ctrl+H`, `APPDATA` directory fallback, `trash` 5.x cross-platform crate, `tauri-plugin-single-instance`, and `canonicalize_existing` parent resolution). Formal physical Windows execution remains owner-deferred to the dedicated Windows agent.
+- **macOS / WKWebView** — this run recorded the automated tests and bundle checks below. A later WKWebView reproduction confirmed the native print capability was missing from this revision.
+- **Windows 11 / WebView2** — physical execution and native integration acceptance are pending.
+- **Release signing** — the local arm64 bundle inspected in the follow-up has a linker ad hoc signature with no Team ID. Developer ID, notarization and Windows installer signing evidence are pending.
 - **Packaged Production Artifacts**: Successfully bundled and verified:
   - macOS Application Bundle: `src-tauri/target/release/bundle/macos/Alizarin.app` (Mach-O 64-bit arm64)
   - macOS Installer Disk Image: `src-tauri/target/release/bundle/dmg/Alizarin_0.1.0_aarch64.dmg`
@@ -99,4 +99,4 @@ All critical architectural boundaries from `docs/R8_ARCHITECTURE_RECONCILIATION.
 
 ## 5. Review & Acceptance Gate Conclusion
 
-All implementation slices (R8A1–R8E1) are complete, code-frozen, merged, and fully verified. The project satisfies all acceptance gates stipulated in `docs/R8_IMPLEMENTATION_PLAN.md` §9.
+The recorded run covers the checks above for the frozen implementation slices. The full platform matrix, native printing on the historical revision, and release signing require additional evidence. The final review decision remains governed by `docs/R8_IMPLEMENTATION_PLAN.md` §9.

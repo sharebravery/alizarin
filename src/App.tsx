@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { EditorDocumentHost, type DocumentPort, type OutlinePort } from '@/editor'
 import {
   useUiStore,
@@ -9,7 +9,7 @@ import {
 import { Titlebar } from '@/components/Titlebar'
 import { Sidebar } from '@/components/Sidebar'
 import { EditorPane, type EditorPaneHandle } from '@/components/EditorPane'
-import { SourceModeNoticeBanner } from '@/components/SourceModeNoticeBanner'
+import { EditorNoticeBanner } from '@/components/EditorNoticeBanner'
 import { LifecycleErrorDialog } from '@/components/LifecycleErrorDialog'
 import { RecoveryErrorBanner } from '@/components/RecoveryErrorBanner'
 import { RecoveryNoticeBanner } from '@/components/RecoveryNoticeBanner'
@@ -20,6 +20,7 @@ import { SettingsDialog } from '@/components/SettingsDialog'
 import { countWords } from '@/editor'
 import { renderMarkdownToHtml, triggerSystemPrint, PRINT_SURFACE_ID } from '@/export'
 import { cn } from '@/lib/utils'
+import { readDocumentImage } from '@/platform/document-image'
 import {
   platform,
   isGlobalOpenError,
@@ -669,9 +670,29 @@ function App() {
   const [mode, setMode] = useState<'wysiwyg' | 'source'>('wysiwyg')
   const [switching, setSwitching] = useState(false)
   const [sourceModeNotice, setSourceModeNotice] = useState<string | null>(null)
+  const [outputError, setOutputError] = useState<string | null>(null)
+  const printSurfaceRef = useRef<HTMLDivElement>(null)
+  const printDispatchingRef = useRef(false)
   const lifecycleErrorResolverRef = useRef<((choice: LifecycleErrorChoice) => void) | null>(null)
   const [lifecycleError, setLifecycleError] = useState<LifecycleErrorSurface | null>(null)
   const [lifecycleState, setLifecycleState] = useState<DocumentLifecycleState | null>(null)
+  const [imageLocationRevision, setImageLocationRevision] = useState(0)
+  const imageLocationRevisionRef = useRef(0)
+  const imageSession = lifecycleState?.transitionState === 'idle' ? lifecycleState.sessionId : null
+  const readLocalImage = useMemo(() => {
+    if (!imageSession) return undefined
+    const isCurrent = () => {
+      const current = controllerRef.current?.getState()
+      return current?.sessionId === imageSession
+        && current.transitionState === 'idle'
+        && imageLocationRevisionRef.current === imageLocationRevision
+    }
+    return async (source: string) => {
+      if (!isCurrent()) return null
+      const dataUrl = await readDocumentImage(imageSession, source)
+      return isCurrent() ? dataUrl : null
+    }
+  }, [imageSession, imageLocationRevision])
   const [recoveryCandidates, setRecoveryCandidates] = useState<RecoveryCandidate[]>([])
   const [recoveryDialogOpen, setRecoveryDialogOpen] = useState(false)
   const [preferences, setPreferences] = useState<PreferencesV1 | null>(null)
@@ -1150,6 +1171,13 @@ function App() {
         }
       }
       const outcome = await controller.moveFilesEntry(entryId, destinationParentEntryId)
+      if (outcome.kind === 'moved' && outcome.sessionId !== null
+        && controller.getState().sessionId === outcome.sessionId) {
+        // A successful active move changes the image base while retaining
+        // the same FileSession, history and editor content.
+        imageLocationRevisionRef.current += 1
+        setImageLocationRevision(imageLocationRevisionRef.current)
+      }
       refreshCapabilities()
       return outcome
     },
@@ -1313,30 +1341,36 @@ function App() {
     const host = editorHostRef.current
     const controller = controllerRef.current
     if (!host || !controller) return
+    setOutputError(null)
     const read = host.getMarkdown()
-    if (!read.ok) return
     try {
+      if (!read.ok) throw new Error(read.message)
       const title = controller.getState().displayPath || 'Untitled'
-      const html = await renderMarkdownToHtml(read.markdown, title)
-      if (typeof platform.windows.exportHtmlFile === 'function') {
-        await platform.windows.exportHtmlFile(html)
-      }
+      const html = await renderMarkdownToHtml(read.markdown, title, readLocalImage)
+      await platform.windows.exportHtmlFile(html)
     } catch (err: unknown) {
       console.error('Failed to export HTML', err)
+      setOutputError('Couldn’t export HTML. Check the destination and try again.')
     }
-  }, [])
+  }, [readLocalImage])
 
   const handlePrint = useCallback(async () => {
     const host = editorHostRef.current
-    if (!host) return
+    const surface = printSurfaceRef.current
+    if (!host || !surface || printDispatchingRef.current) return
+    printDispatchingRef.current = true
+    setOutputError(null)
     const read = host.getMarkdown()
-    if (!read.ok) return
     try {
-      await triggerSystemPrint(read.markdown)
+      if (!read.ok) throw new Error(read.message)
+      await triggerSystemPrint(read.markdown, surface, readLocalImage)
     } catch (err: unknown) {
       console.error('Failed to trigger system print', err)
+      setOutputError('Couldn’t print this document. Try Print again from the File menu.')
+    } finally {
+      printDispatchingRef.current = false
     }
-  }, [])
+  }, [readLocalImage])
 
   const handleNativeCommand = useCallback(
     (command: NativeCommand) => {
@@ -1651,13 +1685,20 @@ function App() {
               }
               onReview={handleOpenRecoveryDialog}
             />
-            <SourceModeNoticeBanner
+            <EditorNoticeBanner
+              testId="source-mode-notice"
               message={sourceModeNotice}
               onDismiss={() => setSourceModeNotice(null)}
+            />
+            <EditorNoticeBanner
+              testId="output-error-notice"
+              message={outputError}
+              onDismiss={() => setOutputError(null)}
             />
             <EditorPane
               ref={editorPaneRef}
               host={editorHostRef.current}
+              readLocalImage={readLocalImage}
               onDocumentPort={bindDocumentPort}
               onOutlineReady={bindOutlinePort}
               onModeChange={(newMode) => {
@@ -1693,7 +1734,7 @@ function App() {
           onChooseWorkspaceFolder={handleChooseWorkspaceFolder}
         />
       </SidebarProvider>
-      <div id={PRINT_SURFACE_ID} aria-hidden="true" />
+      <div id={PRINT_SURFACE_ID} ref={printSurfaceRef} aria-hidden="true" />
     </TooltipProvider>
   )
 }

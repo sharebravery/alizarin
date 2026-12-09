@@ -1,49 +1,56 @@
 # Alizarin
 
-Local-first, Markdown-first desktop editor for quiet daily writing.
+Alizarin is a desktop editor for writing in Markdown. Open it and start typing.
+The page shows your formatting as you write, and every document is an ordinary
+local `.md` or `.markdown` file.
 
-> open → caret ready → write
+- Start writing in a blank document. Alizarin creates a file for it in your
+  Workspace and saves subsequent edits automatically. The default Workspace is
+  `Documents/Alizarin`. Choose another folder in Settings to use it on the next launch.
+- Write with headings, lists, checkboxes, links, tables, code and images. Use
+  **View → Source Mode** to edit the Markdown directly or **Edit → Find** and
+  **Replace** to work across the current document.
+- Open the sidebar for **Files** or **Outline**. Use **File → Open Recent** to
+  return to a named document. Opening an already active file focuses its window.
+- If the file changes outside Alizarin, you can save your edits as a separate
+  copy or keep editing. Alizarin can offer recovered edits after an interrupted
+  session.
+- Use **File → Export as HTML…** for standalone HTML. **Print…** and **Export as
+  PDF…** open the system print flow. Supported relative raster images are
+  resolved from the saved Markdown file's directory and embedded in the output.
+  Unavailable images are shown with their alternative text.
 
-## Current stack
+## Preview or run locally
 
-- Tauri 2 + Rust
-- React + TypeScript + Vite
-- Tailwind CSS + Alizarin semantic design tokens
-- shadcn/ui as the preferred on-demand source for ordinary application UI primitives
-- Milkdown Kit / ProseMirror WYSIWYG editor
-- CodeMirror 6 planned for Source Mode
+Open the [editor design preview](designs/alizarin/Alizarin%20Prototype%20v6.html)
+or [desktop interaction preview](designs/alizarin/Alizarin%20R8%20Prototype%20v6.html)
+in a browser. These interactive design references use sample documents.
 
-## v1 platforms
+To build and run the editor, install Node.js 24, pnpm 10.34.5, and Rust 1.88 or
+later. On macOS, install the Xcode command line tools. On Windows, development
+requires the Microsoft C++ build tools and Evergreen WebView2.
 
-- Windows 11 + Evergreen WebView2
-- macOS 14+
-- Linux deferred
+```sh
+pnpm --version
+pnpm install --frozen-lockfile
+pnpm tauri dev
+```
 
-## Current phase
+The project pins pnpm 10.34.5 to match CI. pnpm 12.16.1 applies a stricter
+dependency build-script policy and can stop at unreviewed scripts. Use the pinned
+version for the commands above. For a local production build, run
+`pnpm tauri build`.
 
-R8 — Desktop Integration, Routing & Convergence.
+## Platform evidence
 
-Current implementation covers:
-- R8A: Multi-window architecture, main window bootstrap lifecycle, zero-window startup/re-creation
-- R8B: Workspace integration, folder tree, and single-instance open routing
-- R8C: Keyboard shortcuts, native menus, and two-phase app-wide quit barrier
-- R8D: HTML export and system print surface
-- R8E: Window geometry persistence and packaging convergence
+| Platform | Status |
+| --- | --- |
+| macOS 14 or later | Local arm64 builds and WKWebView checks have run on macOS 26.6. The local build has no Developer ID or notarization evidence. |
+| Windows 11 with Evergreen WebView2 | Target platform. Real Windows 11 acceptance and installer signing remain open. |
+| Linux | Release support is deferred. |
 
-The binding implementation contract is `docs/R8_IMPLEMENTATION_PLAN.md` and `docs/R8_ARCHITECTURE_RECONCILIATION.md`.
-
-## Execution rule
-
-Small, low-risk changes may use a short linear task prompt. Architecture-sensitive or failure-prone work must be specified before implementation with the relevant decisions, data/state structures, API/ownership boundaries, ordered execution steps, non-goals, and acceptance criteria. The execution AI implements that frozen contract; it does not invent missing architecture policy.
-
-Do not start implementation from this README alone. Read, in order:
-
-1. `docs/PRD.md`
-2. `docs/ARCHITECTURE.md`
-3. `docs/DOCUMENT_LIFECYCLE.md`
-4. `docs/FILE_SAFETY.md`
-5. `docs/DESIGN_HANDOFF.md`
-6. `docs/IMPLEMENTATION_PLAN.md`
-7. the current phase/checkpoint execution specification when one exists (currently `docs/UI_FOUNDATION.md`)
-
-Runtime decision/history constraints are in `docs/TAURI_REWRITE.md`.
+See the [local release evidence](docs/RELEASE_READINESS.md) and the
+[historical R8 report](docs/R8_ACCEPTANCE_GATE_REPORT.md) for verification
+details. The [implementation plan](docs/R8_IMPLEMENTATION_PLAN.md) and
+[architecture reconciliation](docs/R8_ARCHITECTURE_RECONCILIATION.md) govern
+development.

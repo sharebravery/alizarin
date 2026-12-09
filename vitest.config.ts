@@ -12,6 +12,7 @@ export default defineConfig({
     include: ['test/**/*.{test,spec}.?(c|m)[jt]s?(x)'],
     exclude: ['test/e2e/**'],
     passWithNoTests: true,
+    css: { include: [/neutral\.css\?raw$/] },
     testTimeout: 1000 * 29,
   },
 })

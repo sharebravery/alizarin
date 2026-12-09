@@ -203,22 +203,6 @@
     display: block !important;
     position: static !important;
     width: 100% !important;
-    max-width: 100% !important;
-    margin: 0 !important;
-    padding: 0 !important;
     overflow: visible !important;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
-    font-size: 14pt !important;
-    line-height: 1.6 !important;
-  }
-
-  #alizarin-print-surface h1,
-  #alizarin-print-surface h2,
-  #alizarin-print-surface h3,
-  #alizarin-print-surface pre,
-  #alizarin-print-surface table,
-  #alizarin-print-surface blockquote {
-    page-break-inside: avoid;
   }
 }
-

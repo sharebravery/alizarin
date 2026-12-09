@@ -225,6 +225,44 @@ describe('Find/Replace Integration', () => {
     host.destroy()
   })
 
+  it('lets an IME handle Enter and Escape before applying Find or Replace shortcuts', async () => {
+    const host = new EditorDocumentHost()
+    const ref = createRef<EditorPaneHandle>()
+    await act(async () => {
+      root.render(<EditorPane ref={ref} host={host} />)
+    })
+    await act(async () => {
+      ref.current?.openReplace()
+    })
+
+    for (const id of ['find-query-input', 'replace-input']) {
+      const input = container.querySelector<HTMLInputElement>(`[data-testid="${id}"]`)!
+      input.focus()
+      for (const key of ['Enter', 'Escape']) {
+        const event = new KeyboardEvent('keydown', {
+          key,
+          isComposing: true,
+          bubbles: true,
+          cancelable: true,
+        })
+        await act(async () => {
+          input.dispatchEvent(event)
+        })
+        expect(event.defaultPrevented).toBe(false)
+        expect(document.activeElement).toBe(input)
+      }
+    }
+
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => {
+      document.activeElement?.dispatchEvent(escape)
+    })
+    expect(escape.defaultPrevented).toBe(true)
+    expect(container.querySelector('[data-testid="find-replace-bar"]')).toBeNull()
+    expect(document.activeElement).toBe(container.querySelector('.milkdown [contenteditable]'))
+    host.destroy()
+  })
+
   it('App responds to native Find/Replace commands and does not hijack macOS Cmd+H', async () => {
     // --- Test macOS (darwin) ---
     document.documentElement.dataset.platform = 'darwin'

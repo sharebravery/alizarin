@@ -58,6 +58,7 @@ pub mod open;
 pub mod preferences;
 pub mod quit;
 pub mod recent;
+mod document_image;
 mod recovery;
 pub mod router;
 mod save;
@@ -80,7 +81,7 @@ use commands::{
     update_preferences,
     report_window_route_admitted, report_window_route_rejected,
     report_app_quit_prepared, report_app_quit_rejected, report_app_quit_aborted,
-    request_app_quit, export_html_file,
+    request_app_quit, export_html_file, read_document_image,
 };
 #[cfg(feature = "e2e")]
 use commands::{
@@ -350,6 +351,7 @@ pub fn run() {
                 report_app_quit_aborted,
                 request_app_quit,
                 export_html_file,
+                read_document_image,
                 $($extra),*
             ]
         };

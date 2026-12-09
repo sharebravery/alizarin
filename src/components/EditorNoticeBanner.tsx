@@ -1,12 +1,12 @@
 import { AlertCircle, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { lifecycleCopy } from '@/lifecycle/copy'
-
-export function SourceModeNoticeBanner({
+export function EditorNoticeBanner({
   message,
+  testId,
   onDismiss,
 }: {
   message: string | null
+  testId: string
   onDismiss: () => void
 }) {
   if (!message) {
@@ -15,7 +15,7 @@ export function SourceModeNoticeBanner({
   return (
     <div
       className="flex items-center justify-between border-b border-hairline bg-muted/60 px-4 py-1.5 text-[11px] text-foreground"
-      data-testid="source-mode-notice"
+      data-testid={testId}
       role="status"
     >
       <div className="flex items-center gap-2">
@@ -27,7 +27,7 @@ export function SourceModeNoticeBanner({
         variant="ghost"
         size="icon-sm"
         className="size-5 shrink-0 hover:bg-muted"
-        aria-label={lifecycleCopy.sourceModeNotice.dismiss}
+        aria-label="Dismiss"
         onClick={onDismiss}
       >
         <X className="size-3" aria-hidden="true" />

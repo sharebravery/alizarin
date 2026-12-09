@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
@@ -17,6 +18,7 @@ import {
   type OutlinePort,
 } from '@/editor'
 import { FindReplaceBar } from '@/components/FindReplaceBar'
+import type { ReadLocalImage } from '@/editor/image-preview'
 import '@/editor/styles'
 
 export interface EditorPaneHandle {
@@ -28,6 +30,7 @@ export interface EditorPaneHandle {
 
 export interface EditorPaneProps {
   host?: EditorDocumentHost | null
+  readLocalImage?: ReadLocalImage
   onDocumentPort?: (port: DocumentPort) => void
   onOutlineReady?: (port: OutlinePort) => void
   onModeChange?: (mode: 'wysiwyg' | 'source') => void
@@ -50,6 +53,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
   function EditorPane(
     {
       host,
+      readLocalImage,
       onDocumentPort,
       onOutlineReady,
       onModeChange,
@@ -59,6 +63,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
   ) {
     const mountContainerRef = useRef<HTMLDivElement>(null)
     const activeEngineRef = useRef<ActiveEngine | null>(null)
+    const imageReaderRef = useRef(readLocalImage)
     const hostRef = useRef(host)
     hostRef.current = host
     const onDocPortRef = useRef(onDocumentPort)
@@ -74,6 +79,12 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     const [replaceExpanded, setReplaceExpanded] = useState(false)
     const [findReplacePort, setFindReplacePort] = useState<FindReplacePort | null>(null)
     const [focusSignal, setFocusSignal] = useState(0)
+
+    useLayoutEffect(() => {
+      imageReaderRef.current = readLocalImage
+      const engine = activeEngineRef.current
+      if (engine?.kind === 'wysiwyg') engine.handle.setImageReader(readLocalImage)
+    }, [readLocalImage])
 
     // Initial mount: create and mount the default WYSIWYG editor
     useEffect(() => {
@@ -117,6 +128,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         handle,
         root: initialRoot,
       }
+
+      handle.setImageReader(imageReaderRef.current)
 
       void handle.editor.create().catch(() => {
         /* destruction or mount race handled safely */
@@ -172,6 +185,9 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
 
         if (outcome.ok) {
           activeEngineRef.current = outcome.newEngine
+          if (outcome.newEngine.kind === 'wysiwyg') {
+            outcome.newEngine.handle.setImageReader(imageReaderRef.current)
+          }
           // Close Find/Replace bar and update port to new active engine
           setFindOpen(false)
           setReplaceExpanded(false)
@@ -225,7 +241,6 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           replaceExpanded={replaceExpanded}
           focusSignal={focusSignal}
           onClose={closeFind}
-          onOpenReplace={openReplace}
         />
         <div className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-width:thin] max-lg:px-6">
           <div

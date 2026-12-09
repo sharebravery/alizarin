@@ -30,6 +30,7 @@ import { ProseMirrorFindReplacePort } from './prosemirror-find-replace-port'
 import { R35_EDITOR_PLUGINS } from './editor-plugins'
 import { selectionToolbarTooltip, configureSelectionToolbar } from './selection-toolbar'
 import { placeholderPlugin } from './placeholder'
+import { createImagePreviews, type ReadLocalImage } from './image-preview'
 import type { DocumentPort, FindReplacePort, OutlinePort } from './types'
 
 export interface EditorHandle {
@@ -37,6 +38,7 @@ export interface EditorHandle {
   readonly editor: Editor
   /** The FindReplacePort for WYSIWYG search/replace operations (R7C). */
   readonly findReplace?: FindReplacePort
+  setImageReader: (read: ReadLocalImage | undefined) => void
 }
 
 export interface CreateEditorOptions {
@@ -83,6 +85,7 @@ export function createEditor(
   const port = new MilkdownDocumentPort()
   const outlinePort = new MilkdownOutlinePort()
   const findReplacePort = new ProseMirrorFindReplacePort()
+  const imagePreviews = createImagePreviews()
   const initialEditable = options.editable ?? true
   const autoFocus = options.autoFocus ?? true
 
@@ -140,6 +143,7 @@ export function createEditor(
       })
     })
     .use(R35_EDITOR_PLUGINS)
+    .use(imagePreviews.plugin)
     .use(selectionToolbarTooltip)
     .use(placeholderPlugin(() => port.isEditable()))
 
@@ -167,5 +171,5 @@ export function createEditor(
     port.setEditable(false)
   }
 
-  return { editor, findReplace: findReplacePort }
+  return { editor, findReplace: findReplacePort, setImageReader: imagePreviews.setReader }
 }

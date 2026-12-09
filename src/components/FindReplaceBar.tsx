@@ -16,7 +16,6 @@ export interface FindReplaceBarProps {
   replaceExpanded: boolean
   focusSignal?: number
   onClose: () => void
-  onOpenReplace?: () => void
   className?: string
 }
 
@@ -32,7 +31,6 @@ export function FindReplaceBar({
   replaceExpanded,
   focusSignal,
   onClose,
-  onOpenReplace: _onOpenReplace,
   className,
 }: FindReplaceBarProps) {
   const [query, setQuery] = useState('')
@@ -86,11 +84,7 @@ export function FindReplaceBar({
   }
 
   const handleQueryKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      e.stopPropagation()
-      onClose()
-    } else if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault()
       e.stopPropagation()
       if (e.shiftKey) {
@@ -102,11 +96,7 @@ export function FindReplaceBar({
   }
 
   const handleReplaceKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      e.stopPropagation()
-      onClose()
-    } else if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault()
       e.stopPropagation()
       port?.replaceCurrent()
@@ -119,12 +109,13 @@ export function FindReplaceBar({
       aria-label="Find and Replace"
       data-testid="find-replace-bar"
       className={cn(
-        'absolute top-3 right-4 z-20 flex flex-col gap-1 rounded-[var(--radius-menu,9px)] border border-border bg-background/95 p-1.5 shadow-[var(--menu-shadow,0_12px_32px_rgba(0,0,0,0.11))] backdrop-blur-xs',
+        'absolute top-3 right-4 z-20 flex w-max max-w-[calc(100%_-_2rem)] flex-col gap-1 rounded-[var(--radius-menu)] border border-border bg-background/95 p-1.5 shadow-menu backdrop-blur-xs',
         className,
       )}
       onKeyDown={(e) => {
-        if (e.key === 'Escape') {
+        if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
           e.preventDefault()
+          e.stopPropagation()
           onClose()
         }
       }}
@@ -133,14 +124,16 @@ export function FindReplaceBar({
         <Input
           ref={queryInputRef}
           type="text"
-          placeholder="Find"
+          name="find"
+          aria-label="Find"
+          placeholder="Find…"
           autoComplete="off"
           spellCheck={false}
           data-testid="find-query-input"
           value={query}
           onChange={handleQueryChange}
           onKeyDown={handleQueryKeyDown}
-          className="h-7 w-48 rounded-[var(--radius-control,7px)] px-2 text-xs"
+          className="h-7 w-48 min-w-0 flex-1 rounded-sm px-2 text-xs"
         />
         <Tooltip>
           <TooltipTrigger
@@ -199,14 +192,16 @@ export function FindReplaceBar({
         <div className="flex items-center gap-1">
           <Input
             type="text"
-            placeholder="Replace"
+            name="replace"
+            aria-label="Replace with"
+            placeholder="Replace with…"
             autoComplete="off"
             spellCheck={false}
             data-testid="replace-input"
             value={replacement}
             onChange={handleReplacementChange}
             onKeyDown={handleReplaceKeyDown}
-            className="h-7 w-48 rounded-[var(--radius-control,7px)] px-2 text-xs"
+            className="h-7 w-48 min-w-0 flex-1 rounded-sm px-2 text-xs"
           />
           <Button
             type="button"

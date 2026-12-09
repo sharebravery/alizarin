@@ -4,11 +4,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   buildNeutralHtmlDocument,
   renderMarkdownToHtml,
-  generatePrintSurfaceHtml,
   triggerSystemPrint,
   PRINT_SURFACE_ID,
 } from '@/export'
-import { platform } from '@/platform'
 
 describe('R8D1 — HTML export', () => {
   it('buildNeutralHtmlDocument creates valid standalone HTML5 with neutral styling', () => {
@@ -59,20 +57,17 @@ const x: number = 42
 })
 
 describe('R8D2 — Print + PDF', () => {
+  let surface: HTMLDivElement
+
   beforeEach(() => {
-    document.body.innerHTML = ''
+    surface = document.createElement('div')
+    surface.id = PRINT_SURFACE_ID
+    document.body.append(surface)
   })
 
   afterEach(() => {
     document.body.innerHTML = ''
     vi.restoreAllMocks()
-  })
-
-  it('generatePrintSurfaceHtml generates neutral fragment', async () => {
-    const fragment = await generatePrintSurfaceHtml('# Printable Section\n\nContent to print.')
-    expect(fragment).toContain('Printable Section')
-    expect(fragment).toContain('Content to print.')
-    expect(fragment).not.toContain('<!DOCTYPE html>')
   })
 
   it('triggerSystemPrint populates surface, invokes window.print, and cleans up ephemerally', async () => {
@@ -81,16 +76,24 @@ describe('R8D2 — Print + PDF', () => {
       const surface = document.getElementById(PRINT_SURFACE_ID)
       surfaceHtmlDuringPrint = surface?.innerHTML ?? ''
     })
-    window.print = printSpy
+    vi.spyOn(window, 'print').mockImplementation(printSpy)
 
-    await triggerSystemPrint('# Printed Title\n\nPrinted Body')
+    await triggerSystemPrint('# Printed Title\n\nPrinted Body', surface)
 
     expect(printSpy).toHaveBeenCalledTimes(1)
     expect(surfaceHtmlDuringPrint).toContain('Printed Title')
     expect(surfaceHtmlDuringPrint).toContain('Printed Body')
 
-    // Ephemeral cleanup: after print, surface should be empty
-    const surfaceAfter = document.getElementById(PRINT_SURFACE_ID)
-    expect(surfaceAfter?.innerHTML).toBe('')
+    // macOS dispatch can return while the native dialog still needs the page.
+    expect(surface.textContent).toContain('Printed Title')
+    window.dispatchEvent(new Event('afterprint'))
+    expect(surface.innerHTML).toBe('')
+  })
+
+  it('propagates a rejected native print request and clears the failed output', async () => {
+    vi.spyOn(window, 'print').mockRejectedValue(new Error('native print rejected'))
+
+    await expect(triggerSystemPrint('# Printed Title', surface)).rejects.toThrow('native print rejected')
+    expect(surface.innerHTML).toBe('')
   })
 })

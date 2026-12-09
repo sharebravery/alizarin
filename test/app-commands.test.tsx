@@ -241,6 +241,9 @@ async function openActiveFile() {
 }
 
 beforeEach(() => {
+  // These tests exercise explicit commands. Autosave has its own clock-driven
+  // suite, and its pending timer must never write into the next fixture's mocks.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   document.documentElement.dataset.platform = 'darwin'
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -293,6 +296,8 @@ afterEach(() => {
     root.unmount()
   })
   container.remove()
+  vi.clearAllTimers()
+  vi.useRealTimers()
 })
 
 describe('R4F/R8 document command keyboard shortcuts and routing', () => {
