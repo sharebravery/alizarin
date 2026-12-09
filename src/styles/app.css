@@ -6,8 +6,7 @@
  * on the React elements (UI_FOUNDATION.md §4). This file keeps only rules that
  * cannot reasonably be owned by JSX/Tailwind:
  *
- * 1. decorative Alizarin SVG artwork (brand pompon, floral watermark) whose
- *    stroke/fill selectors target generated SVG elements;
+ * 1. decorative Alizarin brand artwork stroke/fill selectors;
  * 2. Milkdown/ProseMirror editor-mount layout, where the generated DOM is
  *    outside React ownership.
  */
@@ -23,39 +22,6 @@
 .brand-mark .core {
   fill: currentColor;
   opacity: 0.88;
-}
-
-/* Floral watermark - decorative pompon cluster, sidebar bottom corner only.
-   Never tiled, never placed behind the writing column. */
-.floral-watermark {
-  position: absolute;
-  right: -24px;
-  bottom: 20px;
-  width: 164px;
-  height: 190px;
-  color: var(--floral);
-  pointer-events: none;
-  z-index: 0;
-  transition: color 0.2s ease;
-}
-.floral-watermark svg {
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-.floral-watermark path,
-.floral-watermark ellipse,
-.floral-watermark circle {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.25;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.floral-watermark .ghost-fill {
-  fill: currentColor;
-  stroke: none;
-  opacity: 0.13;
 }
 
 /* ---------- Milkdown/ProseMirror editor mount ---------- */

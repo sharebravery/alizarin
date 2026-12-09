@@ -129,8 +129,8 @@ describe('Sidebar shell', () => {
     const outlinePanel = document.querySelector('[data-testid="sidebar-outline-panel"]')
     expect(filesPanel).not.toBeNull()
     expect(outlinePanel).not.toBeNull()
-    expect(filesPanel?.classList.contains('hidden')).toBe(true)
-    expect(outlinePanel?.classList.contains('hidden')).toBe(false)
+    expect(filesPanel?.hasAttribute('hidden')).toBe(true)
+    expect(outlinePanel?.hasAttribute('hidden')).toBe(false)
     // FilesSidebar is still mounted: its rows remain in the DOM.
     expect(
       document.querySelector('[data-testid="file-row"][data-entry-id="a.md"]'),
@@ -144,7 +144,7 @@ describe('Sidebar shell', () => {
     act(() => {
       useUiStore.getState().setSidebarView('files')
     })
-    expect(filesPanel?.classList.contains('hidden')).toBe(false)
+    expect(filesPanel?.hasAttribute('hidden')).toBe(false)
     expect(
       document.querySelector('[data-testid="file-row"][data-entry-id="sub/nested.md"]'),
     ).not.toBeNull()

@@ -7,7 +7,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, FileText, Folder, FolderOpen } from 'lucide-react'
 import {
   Collapsible,
   CollapsibleContent,
@@ -1089,17 +1089,17 @@ export function FilesSidebar({
     <ContextMenu>
       <ContextMenuTrigger
         className={cn(
-          'block min-h-full px-2 py-1.5 outline-none',
+          'block min-h-full px-2 outline-none',
           rootDropState === 'valid' &&
-            'rounded-[7px] bg-muted ring-1 ring-signal/45',
+            'rounded-sm bg-accent ring-1 ring-inset ring-signal',
           rootDropState === 'invalid' &&
-            'cursor-no-drop rounded-[7px] bg-muted/50 ring-1 ring-accent-strong/30',
+            'cursor-no-drop rounded-sm bg-muted ring-1 ring-inset ring-muted-foreground/60',
         )}
         data-testid="files-tab"
         data-drop-state={rootDropState}
         data-files-drop-kind="root"
       >
-        <div className="flex flex-col gap-[9px]">
+        <div className="flex flex-col gap-0.5">
           <SidebarMenu>
             <FolderHeader displayName={folder.displayName} />
           </SidebarMenu>
@@ -1141,14 +1141,13 @@ export function FilesSidebar({
 function FolderHeader({ displayName }: { displayName: string }) {
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton
-        render={<div />}
+      <div
         data-testid="files-folder-name"
-        className="cursor-default gap-1.5 px-1.5 font-[560] text-foreground hover:bg-transparent focus-visible:ring-0 active:bg-transparent"
+        className="truncate px-1 pt-1 pb-0.5 text-[10px] font-semibold text-muted-foreground"
         title={displayName}
       >
-        <span className="truncate">{displayName}</span>
-      </SidebarMenuButton>
+        {displayName}
+      </div>
     </SidebarMenuItem>
   )
 }
@@ -1185,6 +1184,12 @@ type TreeActions = {
   ) => void
 }
 
+const treeRowClass = 'relative h-7 gap-1.5 px-1 text-[11px] text-foreground hover:bg-sidebar-accent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-foreground/55'
+const treeDropClass = {
+  valid: 'bg-accent hover:bg-accent data-open:hover:bg-accent ring-1 ring-inset ring-signal',
+  invalid: 'cursor-no-drop bg-muted hover:bg-muted data-open:hover:bg-muted ring-1 ring-inset ring-muted-foreground/60',
+}
+
 function FileTreeNode({
   child,
   parentEntryId,
@@ -1216,6 +1221,7 @@ function FileTreeNode({
 
   if (child.kind === 'folder') {
     const isExpanded = actions.expanded.has(child.id)
+    const FolderIcon = isExpanded ? FolderOpen : Folder
     const isLoading = actions.loadingParents.has(child.id)
     const error = actions.parentErrors.get(child.id)
     const children = actions.childrenByParent.get(child.id)
@@ -1225,7 +1231,6 @@ function FileTreeNode({
           <Collapsible
             open={isExpanded}
             onOpenChange={(open) => actions.onToggleFolder(child, open)}
-            className="group/collapsible"
           >
             <CollapsibleTrigger
               render={
@@ -1234,6 +1239,7 @@ function FileTreeNode({
                   data-entry-id={child.id}
                   data-drop-state={targetState}
                   data-files-drop-kind="folder"
+                  title={child.name}
                   onPointerDown={(event) =>
                     actions.onPointerDown(event, child, parentEntryId)
                   }
@@ -1241,22 +1247,22 @@ function FileTreeNode({
                     actions.onClickCapture(event, child.id)
                   }
                   className={cn(
-                    'h-7 gap-1 px-2',
-                    targetState === 'valid' &&
-                      'bg-muted ring-1 ring-inset ring-signal/45',
-                    targetState === 'invalid' &&
-                      'cursor-no-drop bg-muted/50 ring-1 ring-inset ring-accent-strong/30',
+                    treeRowClass,
+                    targetState && treeDropClass[targetState],
                   )}
                 >
-                  <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center">
-                    <ChevronRight className="size-3 text-faint motion-safe:transition-transform group-data-open/collapsible:rotate-90" />
+                  <span aria-hidden="true" className="grid size-3 shrink-0 place-items-center">
+                    <ChevronRight
+                      className={cn('!size-2.5 text-muted-foreground motion-safe:transition-transform', isExpanded && 'rotate-90')}
+                    />
                   </span>
-                  <span className="truncate">{child.name}</span>
+                  <FolderIcon aria-hidden="true" className="!size-3.5 text-muted-foreground" strokeWidth={1.65} />
+                  <span className="min-w-0 truncate">{child.name}</span>
                 </SidebarMenuButton>
               }
             />
             <CollapsibleContent>
-              <SidebarMenuSub>
+              <SidebarMenuSub className="ml-3 gap-0">
                 {isLoading ? (
                   <SidebarMenuSubItem>
                     <span className="block px-2 py-0.5 text-[10px] leading-[1.5] text-faint">
@@ -1313,6 +1319,7 @@ function FileTreeNode({
     'data-drop-state': targetState,
     'data-files-drop-kind': 'file',
     'aria-current': isActive ? ('true' as const) : undefined,
+    title: child.name,
     isActive,
     onClick: () => actions.onOpenFile(child.id),
     onPointerDown: (event: ReactPointerEvent<HTMLElement>) =>
@@ -1320,18 +1327,19 @@ function FileTreeNode({
     onClickCapture: (event: ReactMouseEvent<HTMLElement>) =>
       actions.onClickCapture(event, child.id),
     className: cn(
-      'h-7 gap-1 px-2',
-      isActive && 'text-foreground',
-      targetState === 'invalid' &&
-        'cursor-no-drop bg-muted/50 ring-1 ring-inset ring-accent-strong/30',
+      treeRowClass,
+      'data-active:hover:bg-accent',
+      targetState && treeDropClass[targetState],
     ),
   }
   const content = (
     <>
-      <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center">
-        {isActive && <span data-testid="active-signal" className="size-1 rounded-full bg-signal" />}
-      </span>
-      <span className="truncate">{child.name}</span>
+      <span aria-hidden="true" className="size-3 shrink-0" />
+      {isActive && (
+        <span aria-hidden="true" data-testid="active-signal" className="absolute inset-y-2 left-1 w-0.5 rounded-full bg-signal" />
+      )}
+      <FileText aria-hidden="true" className="!size-3.5 text-muted-foreground" strokeWidth={1.65} />
+      <span className="min-w-0 truncate">{child.name}</span>
     </>
   )
 
@@ -1382,7 +1390,7 @@ function InlineEditorRow({
         value={edit.value}
         disabled={edit.busy}
         aria-label={text(edit.kind === 'rename' ? 'Rename item' : 'New item name')}
-        className="h-6 min-w-0 select-text rounded-[5px] px-1.5 text-[10.5px] shadow-none"
+        className="h-7 min-w-0 select-text rounded-[5px] px-1.5 text-[11px] shadow-none disabled:opacity-60"
         onChange={(event) => actions.onInlineValueChange(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {

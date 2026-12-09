@@ -6,10 +6,8 @@ import { cn } from '@/lib/utils'
  * Alizarin tabs primitive (shadcn/ui source on Base UI, project-owned).
  *
  * Base UI owns the conventional tab interaction (roving keyboard focus,
- * `role="tab"` / `aria-selected`, active-tab state); this wrapper supplies the
- * Alizarin visual language: quiet 10px tabs, ink active state and the small
- * accent rule only on the active tab (DESIGN_HANDOFF §17-18). The active tab
- * is exposed through Base UI's `data-composite-item-active` state attribute.
+ * `role="tab"` / `aria-selected`, active-tab state); this wrapper supplies
+ * the compact Alizarin segmented appearance.
  */
 const Tabs = TabsPrimitive.Root
 
@@ -20,7 +18,7 @@ const TabsList = React.forwardRef<
   <TabsPrimitive.List
     ref={ref}
     data-slot="tabs-list"
-    className={cn('inline-flex items-center gap-[14px]', className)}
+    className={cn('grid grid-cols-2 gap-0.5 rounded-sm bg-muted p-0.5', className)}
     {...props}
   />
 ))
@@ -34,7 +32,7 @@ const TabsTrigger = React.forwardRef<
     ref={ref}
     data-slot="tabs-trigger"
     className={cn(
-      'relative inline-flex h-[25px] items-center text-[10px] text-faint outline-none transition-colors after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring data-[composite-item-active]:font-[560] data-[composite-item-active]:text-foreground data-[composite-item-active]:after:bg-signal',
+      'inline-flex h-[26px] min-w-0 items-center justify-center gap-1.5 rounded-[5px] px-1 text-[11px] text-muted-foreground motion-safe:transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-foreground/55 aria-selected:bg-paper-raised aria-selected:font-semibold aria-selected:text-foreground aria-selected:shadow-[0_0_0_1px_var(--hairline)]',
       className,
     )}
     {...props}

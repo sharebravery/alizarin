@@ -1,6 +1,6 @@
 import { useText, useUiLanguage } from '@/lib/locale'
 import { useState } from 'react'
-import { Ellipsis, PanelLeft, TriangleAlert } from 'lucide-react'
+import { Ellipsis, PanelLeftClose, PanelLeftOpen, TriangleAlert } from 'lucide-react'
 import { useUiStore } from '@/stores/ui-store'
 import { useLifecycleCopy } from '@/lifecycle/copy'
 import type { DocumentLifecycleState } from '@/lifecycle/document-lifecycle-controller'
@@ -113,6 +113,7 @@ export function Titlebar({
   const lifecycleCopy = useLifecycleCopy()
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
   const toggleSidebar = useUiStore((s) => s.toggleSidebar)
+  const SidebarToggleIcon = sidebarOpen ? PanelLeftClose : PanelLeftOpen
   const [menuOpen, setMenuOpen] = useState(false)
   const displayPath = state?.displayPath ?? null
   const fileName = displayPath?.trim()
@@ -166,7 +167,7 @@ export function Titlebar({
                 aria-label={text('Toggle sidebar')}
                 aria-pressed={sidebarOpen}
                 data-testid="sidebar-toggle"
-                className={sidebarOpen ? 'bg-accent text-accent-strong' : ''}
+                className="size-8 text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
                 onMouseDown={(event) => {
                   // Pointer toggling can leave an active caret or IME in place.
                   // Keyboard focus and activation continue through the button.
@@ -175,7 +176,7 @@ export function Titlebar({
                 }}
                 onClick={onToggleSidebar ?? toggleSidebar}
               >
-                <PanelLeft aria-hidden="true" className="size-3.5" />
+                <SidebarToggleIcon aria-hidden="true" className="size-4" />
               </Button>
             }
           />

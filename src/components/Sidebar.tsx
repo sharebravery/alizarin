@@ -1,7 +1,8 @@
 import { useText } from '@/lib/locale'
-import { Settings } from 'lucide-react'
+import { Folder, ListTree, Settings } from 'lucide-react'
 import { useUiStore, type SidebarView } from '@/stores/ui-store'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { FilesSidebar, type FilesSidebarProps } from '@/components/FilesSidebar'
 import { OutlineSidebar } from '@/components/OutlineSidebar'
 import { useLifecycleCopy } from '@/lifecycle/copy'
@@ -15,12 +16,11 @@ import {
   SidebarHeader,
   SidebarResizeHandle,
 } from '@/components/ui/sidebar'
-import { cn } from '@/lib/utils'
 
-const TABS: { id: SidebarView; label: string }[] = [
-  { id: 'files', label: 'Files' },
-  { id: 'outline', label: 'Outline' },
-]
+const TABS = [
+  { id: 'files', label: 'Files', Icon: Folder },
+  { id: 'outline', label: 'Outline', Icon: ListTree },
+] as const
 
 /**
  * The pompon chrysanthemum - Alizarin's fixed floral brand signature (v5).
@@ -48,55 +48,6 @@ function BrandMark() {
   )
 }
 
-/** Decorative low-contrast floral cluster, bottom corner of the sidebar only. */
-function FloralWatermark() {
-  return (
-    <div className="floral-watermark" aria-hidden="true">
-      <svg viewBox="0 0 170 200">
-        <path d="M100 194 C99 155 94 124 78 91" />
-        <path d="M104 194 C112 158 120 129 133 105" />
-        <path d="M99 194 C81 166 63 144 43 125" />
-        <path d="M91 154 C75 146 64 145 53 149" />
-        <path d="M109 153 C122 145 132 142 143 144" />
-        <path d="M72 136 C58 130 46 131 37 137" />
-        <g transform="translate(74 64)">
-          <ellipse cx="0" cy="-18" rx="8" ry="17" />
-          <ellipse cx="0" cy="18" rx="8" ry="17" />
-          <ellipse cx="-18" cy="0" rx="17" ry="8" />
-          <ellipse cx="18" cy="0" rx="17" ry="8" />
-          <ellipse cx="-13" cy="-13" rx="8" ry="16" transform="rotate(-45 -13 -13)" />
-          <ellipse cx="13" cy="13" rx="8" ry="16" transform="rotate(-45 13 13)" />
-          <ellipse cx="13" cy="-13" rx="8" ry="16" transform="rotate(45 13 -13)" />
-          <ellipse cx="-13" cy="13" rx="8" ry="16" transform="rotate(45 -13 13)" />
-          <circle className="ghost-fill" cx="0" cy="0" r="7" />
-        </g>
-        <g transform="translate(134 90) scale(.78)">
-          <ellipse cx="0" cy="-18" rx="8" ry="17" />
-          <ellipse cx="0" cy="18" rx="8" ry="17" />
-          <ellipse cx="-18" cy="0" rx="17" ry="8" />
-          <ellipse cx="18" cy="0" rx="17" ry="8" />
-          <ellipse cx="-13" cy="-13" rx="8" ry="16" transform="rotate(-45 -13 -13)" />
-          <ellipse cx="13" cy="13" rx="8" ry="16" transform="rotate(-45 13 13)" />
-          <ellipse cx="13" cy="-13" rx="8" ry="16" transform="rotate(45 13 -13)" />
-          <ellipse cx="-13" cy="13" rx="8" ry="16" transform="rotate(45 -13 13)" />
-          <circle className="ghost-fill" cx="0" cy="0" r="7" />
-        </g>
-        <g transform="translate(41 111) scale(.62)">
-          <ellipse cx="0" cy="-18" rx="8" ry="17" />
-          <ellipse cx="0" cy="18" rx="8" ry="17" />
-          <ellipse cx="-18" cy="0" rx="17" ry="8" />
-          <ellipse cx="18" cy="0" rx="17" ry="8" />
-          <ellipse cx="-13" cy="-13" rx="8" ry="16" transform="rotate(-45 -13 -13)" />
-          <ellipse cx="13" cy="13" rx="8" ry="16" transform="rotate(-45 13 13)" />
-          <ellipse cx="13" cy="-13" rx="8" ry="16" transform="rotate(45 13 -13)" />
-          <ellipse cx="-13" cy="13" rx="8" ry="16" transform="rotate(45 -13 13)" />
-          <circle className="ghost-fill" cx="0" cy="0" r="7" />
-        </g>
-      </svg>
-    </div>
-  )
-}
-
 export interface SidebarProps extends FilesSidebarProps {
   outlinePort?: OutlinePort | null
   onOpenSettings?: () => void
@@ -121,6 +72,7 @@ export function Sidebar({
 }: SidebarProps) {
   const text = useText()
   const lifecycleCopy = useLifecycleCopy()
+  const isMac = document.documentElement.dataset.platform === 'darwin'
   const sidebarView = useUiStore((s) => s.sidebarView)
   const setSidebarView = useUiStore((s) => s.setSidebarView)
 
@@ -136,76 +88,66 @@ export function Sidebar({
       data-testid="sidebar"
     >
       <SidebarResizeHandle onResizeEnd={onResizeEnd} />
-      <SidebarHeader className="gap-0 p-0">
-        {/* Native/titlebar chrome spacer: keeps brand/tabs clear of the macOS
-            traffic lights and stays draggable when the Sidebar is open. Only
-            this strip is a drag region - the rest of the Sidebar is not. */}
-        <div className="h-[var(--titlebar-height)] shrink-0" data-tauri-drag-region />
-        <div className="relative z-[1] mb-[9px] mt-[7px] flex h-[29px] items-center gap-2 px-[13px] text-foreground">
-          <BrandMark />
-          <span className="text-[10px] font-[640] tracking-[0.015em]">Alizarin</span>
-        </div>
-
-        <Tabs
-          value={sidebarView}
-          onValueChange={handleTabChange}
-          className="relative z-[1] mb-[15px] px-2"
-        >
-          <TabsList aria-label={text('Sidebar views')}>
-            {TABS.map((t) => (
+      <Tabs
+        value={sidebarView}
+        onValueChange={handleTabChange}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        <SidebarHeader className="shrink-0 gap-1 p-0 pb-2">
+          <div
+            className={`flex h-[var(--titlebar-height)] items-center px-3 text-foreground ${isMac ? 'pl-20' : ''}`}
+            data-tauri-drag-region
+          >
+            <span className="pointer-events-none flex items-center gap-1.5">
+              <BrandMark />
+              <span className="text-[11px] font-semibold">Alizarin</span>
+            </span>
+          </div>
+          <TabsList className="mx-2" aria-label={text('Sidebar views')}>
+            {TABS.map(({ id, label, Icon }) => (
               <TabsTrigger
-                key={t.id}
-                value={t.id}
-                data-testid={`sidebar-tab-${t.id}`}
+                key={id}
+                value={id}
+                data-testid={`sidebar-tab-${id}`}
               >
-                {text(t.label)}
+                <Icon aria-hidden="true" className="size-3 shrink-0" strokeWidth={1.75} />
+                <span className="truncate">{text(label)}</span>
               </TabsTrigger>
             ))}
           </TabsList>
-        </Tabs>
-      </SidebarHeader>
+        </SidebarHeader>
 
-      <SidebarContent className="overflow-y-auto pb-2">
-        <SidebarGroup className="p-0">
-          <SidebarGroupContent>
-            {/* Both panels stay mounted so FilesSidebar keeps its folder/tree
-                state while the Outline tab is active; only the inactive panel
-                is hidden (R6B review blocker: Open Folder → expand → Outline
-                → Files must preserve the tree). */}
-            <div
-              data-testid="sidebar-files-panel"
-              className={cn(sidebarView !== 'files' && 'hidden')}
-            >
-              <FilesSidebar
-                sessionId={sessionId}
-                revealPlan={revealPlan}
-                onRevealHandled={onRevealHandled}
-                onOpenFolderEntry={onOpenFolderEntry}
-                onRenameEntry={onRenameEntry}
-                onMoveEntry={onMoveEntry}
-                onTrashActiveDocument={onTrashActiveDocument}
-                onOpenInNewWindow={onOpenInNewWindow}
-                onRecoveryError={onRecoveryError}
-              />
-            </div>
-            <div
-              data-testid="sidebar-outline-panel"
-              className={cn(
-                'px-2 py-1.5',
-                sidebarView !== 'outline' && 'hidden',
-              )}
-            >
-              <OutlineSidebar outlinePort={outlinePort ?? null} />
-            </div>
-          </SidebarGroupContent>
-        </SidebarGroup>
-      </SidebarContent>
+        <SidebarContent className="overflow-y-auto pb-2">
+          <SidebarGroup className="p-0">
+            <SidebarGroupContent>
+              {/* Keep Files mounted so switching to Outline preserves expanded folders. */}
+              <TabsContent value="files" keepMounted tabIndex={-1} data-testid="sidebar-files-panel">
+                <FilesSidebar
+                  sessionId={sessionId}
+                  revealPlan={revealPlan}
+                  onRevealHandled={onRevealHandled}
+                  onOpenFolderEntry={onOpenFolderEntry}
+                  onRenameEntry={onRenameEntry}
+                  onMoveEntry={onMoveEntry}
+                  onTrashActiveDocument={onTrashActiveDocument}
+                  onOpenInNewWindow={onOpenInNewWindow}
+                  onRecoveryError={onRecoveryError}
+                />
+              </TabsContent>
+              <TabsContent value="outline" keepMounted tabIndex={-1} className="px-2" data-testid="sidebar-outline-panel">
+                <OutlineSidebar outlinePort={outlinePort ?? null} />
+              </TabsContent>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </SidebarContent>
+      </Tabs>
 
-      <SidebarFooter className="relative z-[1] p-0">
+      <SidebarFooter className="p-0">
         <div className="border-t border-sidebar-border px-2 py-1.5">
-          <button
+          <Button
             type="button"
-            className="flex h-8 w-full items-center gap-2 rounded-[7px] px-2 text-left text-[10.5px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+            variant="ghost"
+            className="h-8 w-full justify-start gap-2 px-2 text-[11px] text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
             data-testid="sidebar-settings-button"
             onClick={(event) => {
               // The Settings root is outside the sidebar. Give the primitive
@@ -217,13 +159,11 @@ export function Sidebar({
             <Settings className="size-3.5 shrink-0" aria-hidden="true" />
             <span>{lifecycleCopy.settings.sidebarFooter}</span>
             <span className="ml-auto text-[8.5px] text-faint">
-              {document.documentElement.dataset.platform === 'darwin' ? '⌘,' : 'Ctrl+,'}
+              {isMac ? '⌘,' : 'Ctrl+,'}
             </span>
-          </button>
+          </Button>
         </div>
       </SidebarFooter>
-
-      <FloralWatermark />
     </SidebarPrimitive>
   )
 }

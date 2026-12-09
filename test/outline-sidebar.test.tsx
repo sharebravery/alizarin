@@ -320,8 +320,8 @@ describe('Sidebar shell with Outline', () => {
     })
     const filesPanel = document.querySelector('[data-testid="sidebar-files-panel"]')
     const outlinePanel = document.querySelector('[data-testid="sidebar-outline-panel"]')
-    expect(filesPanel?.classList.contains('hidden')).toBe(true)
-    expect(outlinePanel?.classList.contains('hidden')).toBe(false)
+    expect(filesPanel?.hasAttribute('hidden')).toBe(true)
+    expect(outlinePanel?.hasAttribute('hidden')).toBe(false)
     expect(
       document.querySelector('[data-testid="outline-row"]')?.textContent,
     ).toBe('Heading One')
@@ -339,7 +339,7 @@ describe('Sidebar shell with Outline', () => {
     act(() => {
       useUiStore.getState().setSidebarView('files')
     })
-    expect(filesPanel?.classList.contains('hidden')).toBe(false)
+    expect(filesPanel?.hasAttribute('hidden')).toBe(false)
     expect(
       document.querySelector(
         '[data-testid="file-row"][data-entry-id="sub/nested.md"]',

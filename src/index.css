@@ -75,7 +75,7 @@
   /* Official shadcn Sidebar token aliases -> Alizarin semantics
      (R6B_SHADCN_SIDEBAR.md §5). `--sidebar-accent` stays neutral so hover is
      restrained; the active file row uses `data-active:bg-accent` (accent-soft)
-     plus the small signal dot in the Files composition. */
+     plus the short accent mark at the leading edge. */
   --color-sidebar: var(--paper-raised);
   --color-sidebar-foreground: var(--ink-2);
   --color-sidebar-accent: var(--paper-soft);
