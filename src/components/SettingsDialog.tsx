@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import type { PreferencesUpdate, PreferencesV1, Theme } from '@/platform'
 import { lifecycleCopy } from '@/lifecycle/copy'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import {
   Dialog,
   DialogContent,
@@ -54,11 +55,6 @@ export function SettingsDialog({
   onChooseWorkspaceFolder,
 }: SettingsDialogProps) {
   const closeButtonRef = useRef<HTMLButtonElement>(null)
-  const isShiftPressedRef = useRef(false)
-
-  if (!open) {
-    return null
-  }
 
   const currentTheme = preferences?.theme ?? 'pure'
   const currentTextSize = preferences?.editorTextSize ?? 16
@@ -83,48 +79,10 @@ export function SettingsDialog({
       }}
     >
       <DialogContent
-        className="w-[552px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-78px)] overflow-y-auto rounded-[13px] border border-border bg-background p-0 shadow-dialog"
+        className="w-[552px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-78px)] overflow-y-auto overscroll-contain rounded-[13px] border border-border bg-background p-0 shadow-dialog"
         overlayClassName="fixed inset-0 grid place-items-center bg-scrim"
         initialFocus={closeButtonRef}
-        finalFocus={false}
         data-testid="settings-dialog"
-        onKeyDown={(e) => {
-          if (e.key === 'Shift') {
-            isShiftPressedRef.current = true
-          }
-          if (e.key === 'Tab') {
-            const dialog = e.currentTarget
-            const focusables = Array.from(
-              dialog.querySelectorAll<HTMLElement>(
-                'button:not(:disabled):not([disabled]):not([data-floating-ui-focus-guard]), [tabindex]:not([tabindex="-1"]):not(:disabled):not([data-floating-ui-focus-guard]), [role="switch"]:not(:disabled):not([data-floating-ui-focus-guard])',
-              ),
-            ).filter(
-              (node) =>
-                !node.hasAttribute('disabled') &&
-                !(node as HTMLButtonElement).disabled &&
-                !node.hasAttribute('data-floating-ui-focus-guard'),
-            )
-
-            if (focusables.length === 0) return
-
-            const currentIndex = focusables.indexOf(document.activeElement as HTMLElement)
-            e.preventDefault()
-
-            const isShift = e.shiftKey || e.getModifierState?.('Shift') || isShiftPressedRef.current
-            if (isShift) {
-              const prevIndex = currentIndex > 0 ? currentIndex - 1 : focusables.length - 1
-              focusables[prevIndex]?.focus()
-            } else {
-              const nextIndex = currentIndex >= 0 && currentIndex < focusables.length - 1 ? currentIndex + 1 : 0
-              focusables[nextIndex]?.focus()
-            }
-          }
-        }}
-        onKeyUp={(e) => {
-          if (e.key === 'Shift') {
-            isShiftPressedRef.current = false
-          }
-        }}
       >
         {/* Head */}
         <div className="flex h-[54px] items-center justify-between border-b border-hairline px-5">
@@ -139,14 +97,14 @@ export function SettingsDialog({
             aria-label={lifecycleCopy.settings.close}
             data-testid="settings-close-button"
             onClick={onClose}
-            className="size-[26px] rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="size-7 rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
             <X className="size-4" />
           </Button>
         </div>
 
         {/* Body */}
-        <div className="flex flex-col gap-5 p-5">
+        <div className="flex flex-col gap-4 p-4">
           {/* Section 1: Appearance */}
           <div className="flex flex-col gap-3">
             <div className="text-[10px] font-[650] tracking-[0.01em] text-foreground">
@@ -185,14 +143,14 @@ export function SettingsDialog({
             {/* Editor Text Size */}
             <div className="mt-1 flex min-h-[38px] items-center justify-between gap-4">
               <div className="min-w-0">
-                <strong className="block text-[10.5px] font-[580] text-foreground">
+                <strong className="block text-[11px] font-[580] text-foreground">
                   {lifecycleCopy.settings.editorTextSize.title}
                 </strong>
-                <span className="mt-0.5 block text-[9px] leading-[1.4] text-faint">
+                <span className="mt-0.5 block text-[10px] leading-[1.5] text-muted-foreground">
                   {lifecycleCopy.settings.editorTextSize.subtitle}
                 </span>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -200,7 +158,7 @@ export function SettingsDialog({
                   disabled={currentTextSize <= 13}
                   aria-label={lifecycleCopy.settings.editorTextSize.decrease}
                   data-testid="settings-text-size-decrease"
-                  className="size-[27px] rounded-[6px] text-xs font-medium"
+                  className="size-7 rounded-[6px] text-xs font-medium"
                   onClick={() => {
                     if (currentTextSize > 13) {
                       onUpdatePreferences({ editorTextSize: currentTextSize - 1 })
@@ -211,7 +169,7 @@ export function SettingsDialog({
                 </Button>
                 <span
                   data-testid="settings-text-size-value"
-                  className="w-12 select-none text-center text-[10.5px] font-medium text-foreground"
+                  className="w-12 select-none text-center text-[11px] font-medium text-foreground"
                 >
                   {currentTextSize} px
                 </span>
@@ -222,7 +180,7 @@ export function SettingsDialog({
                   disabled={currentTextSize >= 24}
                   aria-label={lifecycleCopy.settings.editorTextSize.increase}
                   data-testid="settings-text-size-increase"
-                  className="size-[27px] rounded-[6px] text-xs font-medium"
+                  className="size-7 rounded-[6px] text-xs font-medium"
                   onClick={() => {
                     if (currentTextSize < 24) {
                       onUpdatePreferences({ editorTextSize: currentTextSize + 1 })
@@ -244,34 +202,19 @@ export function SettingsDialog({
             </div>
             <div className="flex min-h-[38px] items-center justify-between gap-4">
               <div className="min-w-0">
-                <strong className="block text-[10.5px] font-[580] text-foreground">
+                <strong className="block text-[11px] font-[580] text-foreground">
                   {lifecycleCopy.settings.wordCount.title}
                 </strong>
-                <span className="mt-0.5 block text-[9px] leading-[1.4] text-faint">
+                <span className="mt-0.5 block text-[10px] leading-[1.5] text-muted-foreground">
                   {lifecycleCopy.settings.wordCount.subtitle}
                 </span>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={currentWordCount}
+              <Switch
+                checked={currentWordCount}
                 aria-label={lifecycleCopy.settings.wordCount.title}
                 data-testid="settings-word-count-switch"
-                onClick={() => {
-                  onUpdatePreferences({ showWordCount: !currentWordCount })
-                }}
-                className={cn(
-                  'relative inline-flex h-[18px] w-[30px] shrink-0 cursor-pointer rounded-full p-[2px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-signal',
-                  currentWordCount ? 'bg-signal' : 'bg-hairline-strong',
-                )}
-              >
-                <span
-                  className={cn(
-                    'pointer-events-none block size-[14px] rounded-full bg-paper shadow-[0_1px_3px_rgba(0,0,0,0.16)] transition-transform',
-                    currentWordCount ? 'translate-x-[12px]' : 'translate-x-0',
-                  )}
-                />
-              </button>
+                onCheckedChange={(showWordCount) => onUpdatePreferences({ showWordCount })}
+              />
             </div>
           </div>
 
@@ -284,46 +227,22 @@ export function SettingsDialog({
             </div>
             <div className="flex min-h-[38px] items-center justify-between gap-4">
               <div className="min-w-0">
-                <strong className="block text-[10.5px] font-[580] text-foreground">
+                <strong className="block text-[11px] font-[580] text-foreground">
                   {lifecycleCopy.settings.rememberSidebar.title}
                 </strong>
-                <span className="mt-0.5 block text-[9px] leading-[1.4] text-faint">
+                <span className="mt-0.5 block text-[10px] leading-[1.5] text-muted-foreground">
                   {lifecycleCopy.settings.rememberSidebar.subtitle}
                 </span>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={currentRememberSidebar}
+              <Switch
+                checked={currentRememberSidebar}
                 aria-label={lifecycleCopy.settings.rememberSidebar.title}
                 data-testid="settings-remember-sidebar-switch"
-                onClick={() => {
-                  const nextRemember = !currentRememberSidebar
-                  if (nextRemember) {
-                    const current = useUiStore.getState()
-                    const seedSnapshot = getSidebarSeedSnapshot(current)
-                    onUpdatePreferences({
-                      rememberSidebarState: true,
-                      sidebarSeed: seedSnapshot,
-                    })
-                  } else {
-                    onUpdatePreferences({
-                      rememberSidebarState: false,
-                    })
-                  }
-                }}
-                className={cn(
-                  'relative inline-flex h-[18px] w-[30px] shrink-0 cursor-pointer rounded-full p-[2px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-signal',
-                  currentRememberSidebar ? 'bg-signal' : 'bg-hairline-strong',
-                )}
-              >
-                <span
-                  className={cn(
-                    'pointer-events-none block size-[14px] rounded-full bg-paper shadow-[0_1px_3px_rgba(0,0,0,0.16)] transition-transform',
-                    currentRememberSidebar ? 'translate-x-[12px]' : 'translate-x-0',
-                  )}
-                />
-              </button>
+                onCheckedChange={(rememberSidebarState) => onUpdatePreferences({
+                  rememberSidebarState,
+                  ...(rememberSidebarState && { sidebarSeed: getSidebarSeedSnapshot(useUiStore.getState()) }),
+                })}
+              />
             </div>
           </div>
 
@@ -336,12 +255,12 @@ export function SettingsDialog({
             </div>
             <div className="flex min-h-[38px] items-center justify-between gap-4">
               <div className="min-w-0 flex-1">
-                <strong className="block text-[10.5px] font-[580] text-foreground">
+                <strong className="block text-[11px] font-[580] text-foreground">
                   {lifecycleCopy.settings.workspace.folderTitle}
                 </strong>
                 <span
                   data-testid="settings-workspace-path"
-                  className="mt-0.5 block truncate text-[9px] leading-[1.4] text-muted-foreground"
+                  className="mt-0.5 block truncate text-[10px] leading-[1.5] text-muted-foreground"
                   title={displayWorkspacePath}
                 >
                   {displayWorkspacePath}
@@ -366,7 +285,7 @@ export function SettingsDialog({
                 'mt-1.5 text-[8.8px]',
                 workspaceChangedThisSession
                   ? 'font-medium text-muted-foreground'
-                  : 'text-faint',
+                  : 'text-muted-foreground',
               )}
             >
               {workspaceChangedThisSession

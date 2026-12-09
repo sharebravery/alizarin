@@ -11,8 +11,8 @@ import { cn } from '@/lib/utils'
  *   the Base UI stack;
  * - no default close button: lifecycle surfaces decide their own actions and
  *   never expose a hidden X that maps to an implicit action;
- * - no open/close animation classes: the Alizarin lifecycle dialog language
- *   is instant, with the existing button transitions only.
+ * - the same short fade on the backdrop and surface, without repositioning;
+ *   reduced-motion preference disables the fade.
  *
  * Visuals come from the usage site's Alizarin classes (`.lifecycle-dialog`,
  * `.lifecycle-backdrop`); the primitive only supplies Base UI interaction,
@@ -31,7 +31,10 @@ const DialogOverlay = React.forwardRef<
   <DialogPrimitive.Backdrop
     ref={ref}
     data-slot="dialog-overlay"
-    className={cn('fixed inset-0 z-50', className)}
+    className={cn(
+      'fixed inset-0 z-50 motion-safe:transition-opacity motion-safe:duration-100 motion-safe:ease-out motion-safe:data-starting-style:opacity-0 motion-safe:data-ending-style:opacity-0',
+      className,
+    )}
     {...props}
   />
 ))
@@ -50,7 +53,7 @@ const DialogContent = React.forwardRef<
       data-slot="dialog-content"
       aria-modal="true"
       className={cn(
-        'fixed left-1/2 top-1/2 z-60 -translate-x-1/2 -translate-y-1/2 bg-background',
+        'fixed left-1/2 top-1/2 z-60 -translate-x-1/2 -translate-y-1/2 bg-background motion-safe:transition-opacity motion-safe:duration-100 motion-safe:ease-out motion-safe:data-starting-style:opacity-0 motion-safe:data-ending-style:opacity-0',
         className,
       )}
       {...props}

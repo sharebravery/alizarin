@@ -109,7 +109,7 @@ export function FindReplaceBar({
       aria-label="Find and Replace"
       data-testid="find-replace-bar"
       className={cn(
-        'absolute top-3 right-4 z-20 flex w-max max-w-[calc(100%_-_2rem)] flex-col gap-1 rounded-[var(--radius-menu)] border border-border bg-background/95 p-1.5 shadow-menu backdrop-blur-xs',
+        'absolute top-3 right-4 z-20 grid w-max max-w-[calc(100%_-_2rem)] grid-cols-[minmax(0,12rem)_auto] gap-1 rounded-[var(--radius-menu)] border border-border bg-background/95 p-1.5 shadow-menu backdrop-blur-xs',
         className,
       )}
       onKeyDown={(e) => {
@@ -120,7 +120,7 @@ export function FindReplaceBar({
         }
       }}
     >
-      <div className="flex items-center gap-1">
+      <div className="col-span-2 grid grid-cols-subgrid items-center gap-1">
         <Input
           ref={queryInputRef}
           type="text"
@@ -133,63 +133,65 @@ export function FindReplaceBar({
           value={query}
           onChange={handleQueryChange}
           onKeyDown={handleQueryKeyDown}
-          className="h-7 w-48 min-w-0 flex-1 rounded-sm px-2 text-xs"
+          className="h-7 min-w-0 rounded-sm px-2 text-xs"
         />
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Previous (Shift+Enter)"
-                data-testid="find-prev-button"
-                onClick={() => port?.findPrevious()}
-              >
-                <ChevronUp aria-hidden="true" className="size-3.5" />
-              </Button>
-            }
-          />
-          <TooltipContent>Previous (Shift+Enter)</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Next (Enter)"
-                data-testid="find-next-button"
-                onClick={() => port?.findNext()}
-              >
-                <ChevronDown aria-hidden="true" className="size-3.5" />
-              </Button>
-            }
-          />
-          <TooltipContent>Next (Enter)</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Close (Escape)"
-                data-testid="find-close-button"
-                onClick={onClose}
-              >
-                <X aria-hidden="true" className="size-3.5" />
-              </Button>
-            }
-          />
-          <TooltipContent>Close (Escape)</TooltipContent>
-        </Tooltip>
+        <div className="flex items-center justify-end gap-1">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Previous (Shift+Enter)"
+                  data-testid="find-prev-button"
+                  onClick={() => port?.findPrevious()}
+                >
+                  <ChevronUp aria-hidden="true" className="size-3.5" />
+                </Button>
+              }
+            />
+            <TooltipContent>Previous (Shift+Enter)</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Next (Enter)"
+                  data-testid="find-next-button"
+                  onClick={() => port?.findNext()}
+                >
+                  <ChevronDown aria-hidden="true" className="size-3.5" />
+                </Button>
+              }
+            />
+            <TooltipContent>Next (Enter)</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Close (Escape)"
+                  data-testid="find-close-button"
+                  onClick={onClose}
+                >
+                  <X aria-hidden="true" className="size-3.5" />
+                </Button>
+              }
+            />
+            <TooltipContent>Close (Escape)</TooltipContent>
+          </Tooltip>
+        </div>
       </div>
 
       {replaceExpanded && (
-        <div className="flex items-center gap-1">
+        <div className="col-span-2 grid grid-cols-subgrid items-center gap-1">
           <Input
             type="text"
             name="replace"
@@ -201,28 +203,30 @@ export function FindReplaceBar({
             value={replacement}
             onChange={handleReplacementChange}
             onKeyDown={handleReplaceKeyDown}
-            className="h-7 w-48 min-w-0 flex-1 rounded-sm px-2 text-xs"
+            className="h-7 min-w-0 rounded-sm px-2 text-xs"
           />
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            data-testid="replace-button"
-            onClick={() => port?.replaceCurrent()}
-            className="h-7 px-2 text-[10px]"
-          >
-            Replace
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            data-testid="replace-all-button"
-            onClick={() => port?.replaceAll()}
-            className="h-7 px-2 text-[10px]"
-          >
-            Replace All
-          </Button>
+          <div className="flex items-center justify-end gap-1">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="replace-button"
+              onClick={() => port?.replaceCurrent()}
+              className="h-7 px-2 text-[10px]"
+            >
+              Replace
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="replace-all-button"
+              onClick={() => port?.replaceAll()}
+              className="h-7 px-2 text-[10px]"
+            >
+              Replace All
+            </Button>
+          </div>
         </div>
       )}
     </div>

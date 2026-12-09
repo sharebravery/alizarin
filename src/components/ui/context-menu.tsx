@@ -42,7 +42,7 @@ function ContextMenuContent({
   return (
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.Positioner
-        className="isolate z-50 outline-none"
+        className="isolate z-(--layer-menu) outline-none"
         align={align}
         alignOffset={alignOffset}
         side={side}
@@ -51,7 +51,7 @@ function ContextMenuContent({
         <ContextMenuPrimitive.Popup
           data-slot="context-menu-content"
           className={cn(
-            "z-50 max-h-(--available-height) min-w-[168px] overflow-x-hidden overflow-y-auto rounded-md border border-border bg-[color-mix(in_srgb,var(--paper)_96%,transparent)] p-[5px] text-foreground shadow-menu backdrop-blur-[16px] outline-none",
+            "z-50 max-h-(--available-height) max-w-(--available-width) min-w-[168px] overflow-x-hidden overflow-y-auto overscroll-contain motion-safe:transition-opacity motion-safe:duration-100 motion-safe:ease-out motion-safe:data-starting-style:opacity-0 motion-safe:data-ending-style:opacity-0 rounded-md border border-border bg-[color-mix(in_srgb,var(--paper)_96%,transparent)] p-[5px] text-foreground shadow-menu backdrop-blur-[16px] outline-none",
             className
           )}
           {...props}

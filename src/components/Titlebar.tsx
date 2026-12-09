@@ -146,8 +146,8 @@ export function Titlebar({
 
   return (
     <header
-      className={`titlebar relative z-[8] grid h-[var(--titlebar-height)] grid-cols-[1fr_auto_1fr] items-center bg-background px-[11px] ${
-        isMac && !sidebarOpen ? 'pl-[78px]' : ''
+      className={`titlebar relative z-[8] grid h-[var(--titlebar-height)] grid-cols-[minmax(36px,1fr)_minmax(0,2fr)_minmax(36px,1fr)] items-center bg-background px-3 ${
+        isMac && !sidebarOpen ? 'pl-20' : ''
       }`}
       data-tauri-drag-region
     >
@@ -224,7 +224,7 @@ export function Titlebar({
       </div>
 
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-        <div className="flex items-center justify-self-end" data-tauri-drag-region>
+        <div className="flex min-w-0 max-w-full items-center justify-self-end" data-tauri-drag-region>
           {showWordCount && wordCount != null && (
             <span
               className="mr-2 select-none truncate text-[10px] text-faint max-[900px]:hidden"
@@ -258,7 +258,7 @@ export function Titlebar({
           </Tooltip>
         </div>
         <DropdownMenuContent
-          className="z-[40] w-[182px] rounded-md border border-border bg-[color-mix(in_srgb,var(--paper)_96%,transparent)] p-[5px] shadow-menu backdrop-blur-[16px]"
+          className="w-48 rounded-md border border-border bg-[color-mix(in_srgb,var(--paper)_96%,transparent)] p-1 shadow-menu backdrop-blur-[16px]"
           data-testid="document-menu"
           align="end"
           side="bottom"
@@ -266,40 +266,40 @@ export function Titlebar({
           finalFocus={false}
         >
           <DropdownMenuItem
-            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+            className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
             data-testid="document-menu-new"
             onClick={() => run(onNewDocument)}
           >
             <span>{lifecycleCopy.documentMenu.newDocument}</span>
-            <span className="text-[9px] text-faint">{shortcut.newDocument}</span>
+            <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground">{shortcut.newDocument}</span>
           </DropdownMenuItem>
           <DropdownMenuItem
-            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+            className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
             data-testid="document-menu-open"
             onClick={() => run(onOpenFile)}
           >
             <span>{lifecycleCopy.documentMenu.openFile}</span>
-            <span className="text-[9px] text-faint">{shortcut.openFile}</span>
+            <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground">{shortcut.openFile}</span>
           </DropdownMenuItem>
           <DropdownMenuItem
-            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+            className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
             data-testid="document-menu-save"
             onClick={() => run(onSave)}
           >
             <span>{lifecycleCopy.documentMenu.save}</span>
-            <span className="text-[9px] text-faint">{shortcut.save}</span>
+            <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground">{shortcut.save}</span>
           </DropdownMenuItem>
           <DropdownMenuItem
-            className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+            className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
             data-testid="document-menu-save-as"
             onClick={() => run(onSaveAs)}
           >
             <span>{lifecycleCopy.documentMenu.saveAs}</span>
-            <span className="text-[9px] text-faint">{shortcut.saveAs}</span>
+            <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground">{shortcut.saveAs}</span>
           </DropdownMenuItem>
           {hasRecoveryCandidates && (
             <DropdownMenuItem
-              className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+              className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
               data-testid="document-menu-recover-changes"
               onClick={() => run(onRecoverChanges ?? (() => {}))}
             >
@@ -310,7 +310,7 @@ export function Titlebar({
             <>
               <DropdownMenuSeparator className="mx-0.5 my-1 bg-hairline" />
               <DropdownMenuItem
-                className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+                className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
                 data-testid="document-menu-toggle-source"
                 onClick={() => run(onToggleSourceMode)}
               >
@@ -319,7 +319,7 @@ export function Titlebar({
                     ? lifecycleCopy.documentMenu.visualMode
                     : lifecycleCopy.documentMenu.sourceMode}
                 </span>
-                <span className="text-[9px] text-faint">{shortcut.toggleSourceMode}</span>
+                <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground">{shortcut.toggleSourceMode}</span>
               </DropdownMenuItem>
             </>
           )}
@@ -327,18 +327,18 @@ export function Titlebar({
             <>
               <DropdownMenuSeparator className="mx-0.5 my-1 bg-hairline" />
               <DropdownMenuItem
-                className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+                className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
                 data-testid="document-menu-go-to-workspace"
                 onClick={() => run(onGoToWorkspace)}
               >
                 <span>{lifecycleCopy.documentMenu.goToWorkspace}</span>
-                <span className="text-[9px] text-faint">{shortcut.goToWorkspace}</span>
+                <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground">{shortcut.goToWorkspace}</span>
               </DropdownMenuItem>
             </>
           )}
           {!isMain && canShowInWorkspace && onShowInWorkspace && (
             <DropdownMenuItem
-              className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+              className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
               data-testid="document-menu-show-in-workspace"
               onClick={() => run(onShowInWorkspace)}
             >
@@ -350,12 +350,12 @@ export function Titlebar({
             <>
               <DropdownMenuSeparator className="mx-0.5 my-1 bg-hairline" />
               <DropdownMenuItem
-                className="h-[29px] w-full justify-between rounded-[6px] px-2 text-[10px] text-foreground"
+                className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
                 data-testid="document-menu-settings"
                 onClick={() => run(onOpenSettings)}
               >
                 <span>{lifecycleCopy.documentMenu.settings}</span>
-                <span className="text-[9px] text-faint">{shortcut.settings}</span>
+                <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground">{shortcut.settings}</span>
               </DropdownMenuItem>
             </>
           )}

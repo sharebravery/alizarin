@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
  *   positioned by the primitive's anchor logic;
  * - items are styled through Alizarin tokens (paper surface, paper-soft
  *   highlight, 10px type, 29px row) instead of default shadcn fills;
- * - no open/close animation classes (the approved menu appears instantly).
+ * - short input-triggered fades, with static layout and reduced-motion support.
  */
 const DropdownMenu = MenuPrimitive.Root
 const DropdownMenuTrigger = MenuPrimitive.Trigger
@@ -32,7 +32,7 @@ const DropdownMenuContent = React.forwardRef<
   <MenuPrimitive.Portal>
     <MenuPrimitive.Positioner
       data-slot="dropdown-menu-positioner"
-      className="isolate z-50 outline-none"
+      className="isolate z-(--layer-menu) outline-none"
       align={align}
       alignOffset={alignOffset}
       side={side}
@@ -41,7 +41,10 @@ const DropdownMenuContent = React.forwardRef<
       <MenuPrimitive.Popup
         ref={ref}
         data-slot="dropdown-menu-content"
-        className={cn('z-50 min-w-[8rem] overflow-hidden', className)}
+        className={cn(
+          'max-h-(--available-height) max-w-(--available-width) min-w-[8rem] overflow-x-hidden overflow-y-auto overscroll-contain motion-safe:transition-opacity motion-safe:duration-100 motion-safe:ease-out motion-safe:data-starting-style:opacity-0 motion-safe:data-ending-style:opacity-0',
+          className,
+        )}
         {...props}
       />
     </MenuPrimitive.Positioner>

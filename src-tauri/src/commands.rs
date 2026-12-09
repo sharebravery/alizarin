@@ -1506,6 +1506,8 @@ pub(crate) fn build_editor_window<R: tauri::Runtime>(
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
+        // Keep the 14-point controls centered in the 42-point titlebar.
+        .traffic_light_position(tauri::LogicalPosition::new(9.0, 14.0))
         .hidden_title(true);
 
     builder

@@ -26,7 +26,7 @@ export function EditorNoticeBanner({
         type="button"
         variant="ghost"
         size="icon-sm"
-        className="size-5 shrink-0 hover:bg-muted"
+        className="size-6 shrink-0 hover:bg-muted"
         aria-label="Dismiss"
         onClick={onDismiss}
       >
