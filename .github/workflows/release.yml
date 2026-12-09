@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Dispatch previews are independent of tag releases. Never cancel an active
+# publisher. The group serializes attempts for the same version tag.
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release source and version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.release.outputs.commit }}
+      tag-object: ${{ steps.release.outputs.tag-object }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check versions and tag provenance
+        id: release
+        env:
+          PUSH_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          if [[ -n "$PUSH_TAG" ]]; then
+            node .github/scripts/check-release.mjs "$PUSH_TAG" --check-push
+          else
+            node .github/scripts/check-release.mjs
+          fi
+
+  macos:
+    name: Package macOS arm64
+    needs: validate
+    runs-on: macos-15
+    outputs:
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.34.5
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build, sign and verify ZIP
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: bash .github/scripts/package-macos.sh "$RELEASE_TAG" "$RUNNER_TEMP/alizarin-release"
+
+      - name: Retain verified release files
+        id: artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos-arm64-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alizarin-release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'sharebravery/alizarin'
+    needs: [validate, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/publish-release.sh
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.macos.outputs.artifact-id }}
+          path: ${{ runner.temp }}/alizarin-release
+
+      - name: Stage assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
+          RELEASE_TAG_OBJECT: ${{ needs.validate.outputs.tag-object }}
+          RELEASE_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: bash .github/scripts/publish-release.sh "$RUNNER_TEMP/alizarin-release"

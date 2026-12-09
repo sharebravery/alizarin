@@ -77,7 +77,7 @@
 | Windows | 新的 Windows 原生语言模块可用 `x86_64-pc-windows-msvc` 交叉检查。应用整体检查到 Tauri 编译资源步骤需要宿主 `llvm-rc`。Windows 11 实机、图标在 Explorer 中的显示、WebView2、安装包和签名仍待验。 |
 | 发布 | 本地 arm64 生产包使用 linker ad hoc 签名。没有 Team ID 或公证票据。严格签名校验和 Gatekeeper 分发评估仍未通过。导出只复验本轮涉及的文案及原生入口。 |
 
-对比证据见 [本地截图与日志](../test-results/chrome-bilingual/)。可直接打开 [改前标题栏](../test-results/chrome-bilingual/before-native-titlebar.png)、[改前窄窗口](../test-results/chrome-bilingual/before-en-720x480.png)、[改后窄窗口](../test-results/chrome-bilingual/after-en-720x480.png)、[中文设置](../test-results/chrome-bilingual/after-zh-CN-720x480-settings.png)、[中文查找替换](../test-results/chrome-bilingual/after-zh-CN-720x480-find.png)、[32 px 图标](../test-results/chrome-bilingual/icon-32.png) 和 [macOS 本地生产包](../src-tauri/target/release/bundle/macos/Alizarin.app)。临时取证脚本随日志保留。所有本地证据和包产物均由 Git 忽略。
+对比证据见 [本地截图与日志](../test-results/chrome-bilingual/)。可直接打开 [改前标题栏](../test-results/chrome-bilingual/before-native-titlebar.png)、[改前窄窗口](../test-results/chrome-bilingual/before-en-720x480.png)、[改后窄窗口](../test-results/chrome-bilingual/after-en-720x480.png)、[中文设置](../test-results/chrome-bilingual/after-zh-CN-720x480-settings.png)、[中文查找替换](../test-results/chrome-bilingual/after-zh-CN-720x480-find.png)、[32 px 图标](../test-results/chrome-bilingual/icon-32.png)。当时的 macOS 生产包位于本地 `src-tauri/target/release/bundle/macos/Alizarin.app`。临时取证脚本随日志保留。本段所列的本地证据和包产物均由 Git 忽略。
 
 本轮验证保留原生保护、冲突和恢复测试。Settings 删除自管的 Tab/Shift+Tab 遍历与重复开关渲染，原生遍历和 Base UI 焦点行为已核对。移除只绑定旧菜单宽度、旧标题栏内边距的桌面断言，保留菜单样式、边界、点击区域及标题栏相对对齐检查。未删除历史设计、阶段文档或平台专用用例。
 
