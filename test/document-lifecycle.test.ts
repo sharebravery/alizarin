@@ -1,3 +1,4 @@
+import { createRasterImage } from '@/editor/image-preview'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   platform,
@@ -25,6 +26,8 @@ import {
   type SaveAsDocumentOutcome,
 } from '../src/lifecycle/document-lifecycle-controller'
 
+vi.mock('@/editor/image-preview', () => ({ createRasterImage: vi.fn() }))
+
 vi.mock('@/platform', () => ({
   platform: {
     documents: {
@@ -38,6 +41,7 @@ vi.mock('@/platform', () => ({
       abortSaveAs: vi.fn(),
       materializeUntitled: vi.fn(),
     },
+    images: { validate: vi.fn(), publish: vi.fn(), discard: vi.fn() },
     recovery: {
       checkpoint: vi.fn(),
       clear: vi.fn(),
@@ -5700,5 +5704,80 @@ describe('DocumentLifecycleController — R8B2 Files rename/move identity lane',
     })
     expect(controller.getState().displayPath).toBe('ORIGINAL.md')
     expect(controller.getState().transitionState).toBe('idle')
+  })
+})
+
+describe('Local image import lifecycle', () => {
+  const input = async () => ({ kind: 'clipboard' as const, encoded: ['mock-file-bytes'] })
+  const validate = vi.mocked(platform.images.validate)
+  const publish = vi.mocked(platform.images.publish)
+  const discard = vi.mocked(platform.images.discard)
+  const decode = vi.mocked(createRasterImage)
+
+  beforeEach(() => {
+    validate.mockReset().mockResolvedValue({ token: 'image-operation', previews: ['image-preview'] })
+    publish.mockReset().mockResolvedValue(['assets/photo.png'])
+    discard.mockReset().mockResolvedValue(undefined)
+    decode.mockReset().mockResolvedValue({ naturalWidth: 50, naturalHeight: 30 } as HTMLImageElement)
+    mockedMaterializeUntitled.mockReset()
+  })
+
+  it('discards a corrupt image before creating an Untitled file', async () => {
+    const controller = new DocumentLifecycleController()
+    controller.bindDocumentPort(makePort('').port)
+    const anchor = { current: () => true, insert: vi.fn(() => true) }
+    decode.mockResolvedValue(null)
+
+    await expect(controller.importImages(anchor, input, () => true)).resolves.toBe('invalid-image')
+    expect(discard).toHaveBeenCalledWith('image-operation')
+    expect(mockedMaterializeUntitled).not.toHaveBeenCalled()
+    expect(publish).not.toHaveBeenCalled()
+    expect(anchor.insert).not.toHaveBeenCalled()
+  })
+
+  it('materializes the captured draft and waits for the attachment before insertion', async () => {
+    const controller = new DocumentLifecycleController()
+    controller.bindDocumentPort(makePort('').port)
+    const anchor = { current: () => true, insert: vi.fn(() => true) }
+    mockedMaterializeUntitled.mockResolvedValue({ kind: 'materialized', sessionId: 'same-draft', displayPath: '/workspace/Untitled.md' })
+    const publication = deferred<string[]>()
+    const entered = deferred<void>()
+    publish.mockImplementation(() => {
+      entered.resolve()
+      return publication.promise
+    })
+
+    const result = controller.importImages(anchor, input, () => true)
+    await entered.promise
+    expect(validate).toHaveBeenCalledWith(await input(), null)
+    expect(mockedMaterializeUntitled).toHaveBeenCalledWith('', 'image-operation')
+    expect(publish).toHaveBeenCalledWith('image-operation', 'same-draft')
+    expect(anchor.insert).not.toHaveBeenCalled()
+    publication.resolve(['assets/photo.png'])
+    await expect(result).resolves.toBe('inserted')
+    expect(anchor.insert).toHaveBeenCalledWith(['assets/photo.png'])
+  })
+
+  it('does not insert a published asset after a competing edit or move of the insertion anchor', async () => {
+    const controller = new DocumentLifecycleController()
+    controller.bindDocumentPort(makePort('Existing draft').port)
+    controller.applyCommittedFileIdentity('original', '/workspace/Current.md')
+    let current = true
+    const anchor = { current: () => current, insert: vi.fn(() => true) }
+    const publication = deferred<string[]>()
+    const entered = deferred<void>()
+    publish.mockImplementation(() => {
+      entered.resolve()
+      return publication.promise
+    })
+
+    const result = controller.importImages(anchor, input, () => true)
+    await entered.promise
+    current = false
+    publication.resolve(['assets/photo.png'])
+    await expect(result).resolves.toBe('superseded')
+    expect(anchor.insert).not.toHaveBeenCalled()
+    expect(discard).not.toHaveBeenCalled()
+    expect(controller.getState().sessionId).toBe('original')
   })
 })

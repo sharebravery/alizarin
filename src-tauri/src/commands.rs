@@ -977,9 +977,26 @@ pub async fn materialize_untitled(
     app: AppHandle,
     state: State<'_, AppState>,
     markdown: String,
+    image_import_token: Option<Uuid>,
 ) -> Result<MaterializeUntitledResult, MaterializeUntitledError> {
-    let result = materialize_untitled_flow(&state, &app, window.label(), &markdown)?;
-    if let MaterializeUntitledResult::Materialized { .. } = &result {
+    let image_import = match image_import_token {
+        Some(token) => {
+            let instance = crate::directory_search::window_instance(&window)
+                .map_err(MaterializeUntitledError::read_failed)?;
+            let Some(epoch) = crate::attachment::draft_epoch(&state, &instance, token) else {
+                return Ok(MaterializeUntitledResult::Superseded);
+            };
+            Some((instance, token, epoch))
+        }
+        None => None,
+    };
+    let result = materialize_untitled_flow(
+        &state, &app, window.label(), &markdown, image_import.as_ref().map(|(_, _, epoch)| *epoch),
+    )?;
+    if let MaterializeUntitledResult::Materialized { session_id, .. } = &result {
+        if let Some((instance, token, _)) = image_import {
+            crate::attachment::did_materialize(&state, &instance, token, *session_id);
+        }
         if let Some(canonical_path) = {
             let docs = state.lock_documents().ok();
             docs.and_then(|d| {
@@ -1113,7 +1130,9 @@ pub fn open_folder_for_e2e(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<OpenFolderResult, OpenFolderError> {
-    open_folder_core(&state, window.label(), &PathBuf::from(path))
+    let result = open_folder_core(&state, window.label(), &PathBuf::from(path))?;
+    let _ = window.emit_to(window.label(), "directory-search-scope-changed", ());
+    Ok(result)
 }
 
 /// E2E-only window creation: creates a secondary `editor-*` window to drive multi-window acceptance tests.
@@ -1521,11 +1540,16 @@ pub(crate) fn build_editor_window<R: tauri::Runtime>(
         .traffic_light_position(tauri::LogicalPosition::new(9.0, 23.0))
         .hidden_title(true);
 
-    builder
-        .build()
-        .map_err(|err| {
-            CommandError::window_create(format!("failed to build editor window {label}: {err}"))
-        })
+    let window = builder.build().map_err(|err| {
+        CommandError::window_create(format!("failed to build editor window {label}: {err}"))
+    })?;
+    let exact_window = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::DragDrop(drop) = event {
+            crate::attachment::on_window_drop(&exact_window, drop);
+        }
+    });
+    Ok(window)
 }
 
 /// Typed outcome of `choose_workspace_folder`.

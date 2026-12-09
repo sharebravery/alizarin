@@ -20,7 +20,7 @@ pub const BOOTSTRAP_GENERATION_QUERY_KEY: &str = "alizarinBootstrapGeneration";
 pub const INITIAL_MAIN_GENERATION: u64 = 1;
 
 /// Parse the bootstrap generation from a `main` window's URL.
-pub fn parse_window_bootstrap_generation(window: &WebviewWindow) -> CommandResult<u64> {
+pub fn parse_window_bootstrap_generation<R: tauri::Runtime>(window: &WebviewWindow<R>) -> CommandResult<u64> {
     let url = window
         .url()
         .map_err(|e| CommandError::window_create(e.to_string()))?;

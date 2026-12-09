@@ -24,6 +24,8 @@
  *   explicitly.
  */
 
+import { isolateHistory } from '@codemirror/commands'
+import type { ImageAnchor, InsertionPoint } from './image-import'
 import type { Extension } from '@codemirror/state'
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
@@ -38,6 +40,40 @@ export class CodeMirrorDocumentPort implements DocumentPort {
 
   private readonly listeners = new Set<() => void>()
   private readonly compositionEndListeners = new Set<() => void>()
+
+  captureImageAnchor(point?: InsertionPoint): ImageAnchor | null {
+    const view = this.view
+    if (!view || this.destroyed || view.state.readOnly || view.composing) return null
+    const { doc, selection } = view.state
+    let from = selection.main.from
+    let to = selection.main.to
+    if (point) {
+      const box = view.dom.getBoundingClientRect()
+      if (point.x < box.left || point.x >= box.right || point.y < box.top || point.y >= box.bottom) return null
+      const position = view.posAtCoords({ x: point.x, y: point.y })
+      if (position === null) return null
+      from = to = position
+    }
+    const current = () => !this.destroyed && !view.state.readOnly && !view.composing &&
+      view.state.doc === doc && view.state.selection === selection
+
+    return {
+      current,
+      insert(sources) {
+        if (!current()) return false
+        const insert = sources.map((source) => `![](${source})`).join(' ')
+        view.dispatch({
+          changes: { from, to, insert },
+          selection: { anchor: from + insert.length },
+          annotations: isolateHistory.of('full'),
+          userEvent: 'input.paste',
+          scrollIntoView: true,
+        })
+        view.focus()
+        return true
+      },
+    }
+  }
 
   /** True only while a programmatic `replaceMarkdown()` dispatch is in flight. */
   private suppressing = false

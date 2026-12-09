@@ -34,7 +34,12 @@ pub struct ReadMarkdown {
 /// Alizarin never silently coerces non-UTF-8 bytes.
 pub fn read_markdown(path: &Path) -> Result<ReadMarkdown, FileError> {
     let (metadata, raw) = read_with_metadata(path)?;
+    decode_markdown(path, metadata, raw)
+}
 
+pub(crate) fn decode_markdown(
+    path: &Path, metadata: std::fs::Metadata, raw: Vec<u8>,
+) -> Result<ReadMarkdown, FileError> {
     let envelope = TextEnvelope::detect(&raw);
     let decoded = envelope.decode(&raw).ok_or_else(|| FileError::NotUtf8 {
         path: path.to_path_buf(),

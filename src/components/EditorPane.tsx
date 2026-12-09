@@ -1,6 +1,7 @@
 import { useText, useUiLanguage } from '@/lib/locale'
 import {
   forwardRef,
+  type ClipboardEvent,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -20,11 +21,15 @@ import {
 } from '@/editor'
 import { FindReplaceBar } from '@/components/FindReplaceBar'
 import { captureSidebarScrollAnchor } from '@/editor/sidebar-scroll-anchor'
+import type { ImageAnchor, InsertionPoint } from '@/editor/image-import'
+import type { LiteralMatchContext } from '@/editor/match-context'
 import type { ReadLocalImage } from '@/editor/image-preview'
 import '@/editor/styles'
 
 export interface EditorPaneHandle {
   toggleMode: () => Promise<ModeHandoffOutcome>
+  captureImageAnchor: (point?: InsertionPoint) => ImageAnchor | null
+  locateSearchMatch: (hint: LiteralMatchContext) => boolean
   openFind: () => void
   openReplace: () => void
   closeFind: () => void
@@ -39,6 +44,7 @@ export interface EditorPaneProps {
   onOutlineReady?: (port: OutlinePort) => void
   onModeChange?: (mode: 'wysiwyg' | 'source') => void
   onUnsafeNotice?: (message: string) => void
+  onPasteImages?: (anchor: ImageAnchor, files: readonly File[]) => void
 }
 
 /**
@@ -63,6 +69,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       onOutlineReady,
       onModeChange,
       onUnsafeNotice,
+      onPasteImages,
     },
     ref,
   ) {
@@ -216,6 +223,33 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       }
     }, [])
 
+    const captureImageAnchor = useCallback((point?: InsertionPoint) => {
+      const engine = activeEngineRef.current
+      if (!engine || handoffActiveRef.current || !hostRef.current?.getExternalEditable()) return null
+      const anchor = hostRef.current.getActiveDelegate()?.captureImageAnchor?.(point)
+      if (!anchor) return null
+      const current = () => activeEngineRef.current === engine && !handoffActiveRef.current && anchor.current()
+      return {
+        current,
+        insert: (links: readonly string[]) => current() && anchor.insert(links),
+      }
+    }, [])
+
+    const handleImagePaste = (event: ClipboardEvent<HTMLDivElement>) => {
+      if (!onPasteImages || !event.nativeEvent.isTrusted || event.defaultPrevented ||
+          event.clipboardData.getData('text/plain')) return
+      const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'))
+      if (!files.length) return
+      const anchor = captureImageAnchor()
+      if (!anchor) return
+      event.preventDefault()
+      onPasteImages(anchor, files)
+    }
+
+    const locateSearchMatch = useCallback((hint: LiteralMatchContext) => {
+      return activeEngineRef.current?.handle.findReplace?.locate?.(hint) ?? false
+    }, [])
+
     const openFind = useCallback(() => {
       setFindOpen(true)
       setFocusSignal((s) => s + 1)
@@ -253,12 +287,14 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       ref,
       () => ({
         toggleMode,
+        captureImageAnchor,
+        locateSearchMatch,
         openFind,
         openReplace,
         closeFind,
         prepareSidebarChange,
       }),
-      [toggleMode, openFind, openReplace, closeFind, prepareSidebarChange],
+      [toggleMode, captureImageAnchor, locateSearchMatch, openFind, openReplace, closeFind, prepareSidebarChange],
     )
 
     return (
@@ -277,6 +313,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         <div ref={scrollRef} className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-width:thin] max-lg:px-6">
           <div
             ref={mountContainerRef}
+            onPasteCapture={handleImagePaste}
             className="page alizarin-editor relative mx-auto flex min-h-full max-w-[calc(var(--content-width)_+_var(--focus-gutter))] flex-col pl-[var(--focus-gutter)] max-lg:pl-[30px]"
             data-testid="editor-root"
           />

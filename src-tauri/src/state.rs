@@ -17,6 +17,7 @@ use std::sync::{LockResult, Mutex, MutexGuard, RwLock};
 
 use crate::bootstrap::BootstrapCoordinator;
 use crate::documents::Documents;
+use crate::directory_search::DirectorySearch;
 use crate::external_open::ExternalOpenCoordinator;
 use crate::files::PathLanes;
 use crate::preferences::{PreferencesState, PreferencesV1};
@@ -30,6 +31,8 @@ pub struct AppState {
     next_editor_index: AtomicU64,
     /// Document/session identity domain (windows, owners, pending ops).
     documents: Mutex<Documents>,
+    directory_search: DirectorySearch,
+    attachments: crate::attachment::Attachments,
     /// Same-canonical-path serialization.
     path_lanes: PathLanes,
     /// Immutable current-process workspace routing state.
@@ -53,6 +56,8 @@ impl AppState {
         Self {
             next_editor_index: AtomicU64::new(1),
             documents: Mutex::new(Documents::new()),
+            directory_search: DirectorySearch::default(),
+            attachments: crate::attachment::Attachments::default(),
             path_lanes: PathLanes::new(),
             workspace_runtime: WorkspaceRuntime::default_for_test(),
             preferences: PreferencesState::new(PreferencesV1::default()),
@@ -71,6 +76,8 @@ impl AppState {
         Self {
             next_editor_index: AtomicU64::new(1),
             documents: Mutex::new(Documents::new()),
+            directory_search: DirectorySearch::default(),
+            attachments: crate::attachment::Attachments::default(),
             path_lanes: PathLanes::new(),
             workspace_runtime,
             preferences,
@@ -90,6 +97,8 @@ impl AppState {
         Self {
             next_editor_index: AtomicU64::new(1),
             documents: Mutex::new(Documents::new()),
+            directory_search: DirectorySearch::default(),
+            attachments: crate::attachment::Attachments::default(),
             path_lanes: PathLanes::new(),
             workspace_runtime,
             preferences,
@@ -164,6 +173,14 @@ impl AppState {
             Ok(()) => Err("poison did not panic; lock not poisoned".to_string()),
             Err(_) => Ok(()),
         }
+    }
+
+    pub(crate) fn attachments(&self) -> &crate::attachment::Attachments {
+        &self.attachments
+    }
+
+    pub(crate) fn directory_search(&self) -> &DirectorySearch {
+        &self.directory_search
     }
 
     /// The per-canonical-path serialization domain.
@@ -277,11 +294,12 @@ mod tests {
     #[test]
     fn app_state_has_exactly_the_binding_field_topology() {
         // Exact destructuring pins the binding shape (R8_ARCHITECTURE.md §9):
-        // exactly next_editor_index / documents / path_lanes / workspace_runtime / preferences / main_coordinator
-        // and nothing else - in particular no `Mutex<AppState>`.
+        // Include the bounded search and import domains without a coarse `Mutex<AppState>`.
         let AppState {
             next_editor_index,
             documents,
+            directory_search: _,
+            attachments: _,
             path_lanes,
             workspace_runtime,
             preferences,

@@ -27,6 +27,9 @@ pub use canonical::{canonicalize_existing, canonicalize_target};
 pub use envelope::{LineEnding, TextEnvelope};
 pub use error::FileError;
 pub use lanes::{PathLaneGuard, PathLanes};
+pub(crate) use read::decode_markdown;
 pub use read::{read_markdown, ReadMarkdown};
 pub use snapshot::DiskSnapshot;
 pub use write::atomic_write;
+
+pub(crate) mod scoped;

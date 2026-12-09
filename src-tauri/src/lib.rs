@@ -59,6 +59,8 @@ pub mod open;
 pub mod preferences;
 pub mod quit;
 pub mod recent;
+mod attachment;
+mod directory_search;
 mod document_image;
 mod recovery;
 pub mod router;
@@ -235,6 +237,9 @@ pub fn run() {
                         (crate::quit::WindowInstanceId::editor(&label), None)
                     };
 
+                    state.directory_search().destroyed(&instance);
+                    state.attachments().destroyed(&instance);
+
                     if label == "main" {
                         let gen = main_gen.unwrap_or_else(|| state.coordinator().generation());
                         let failed_waiters = state.coordinator().on_main_destroyed(gen);
@@ -326,6 +331,14 @@ pub fn run() {
                 abort_save_as,
                 list_folder_children,
                 folder_snapshot,
+                directory_search::search_directory,
+                directory_search::cancel_directory_search,
+                directory_search::open_search_result,
+                directory_search::authorize_search_reveal,
+                directory_search::finish_search_result,
+                attachment::validate_image_import,
+                attachment::discard_image_import,
+                attachment::publish_image_import,
                 prepare_open_folder_entry,
                 create_markdown_file,
                 create_folder,
@@ -521,6 +534,7 @@ mod tests {
                 target_path: editor_path.clone(),
                 kind: DocumentOpKind::Open,
                 phase: DocumentOpPhase::Prepared,
+                search_target: None,
                 candidate: None,
             })
             .expect("editor-1 op inserted");
@@ -531,6 +545,7 @@ mod tests {
                 target_path: main_path.clone(),
                 kind: DocumentOpKind::SaveAs,
                 phase: DocumentOpPhase::Reserved,
+                search_target: None,
                 candidate: None,
             })
             .expect("main op inserted");

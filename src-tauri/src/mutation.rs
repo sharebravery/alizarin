@@ -1762,6 +1762,7 @@ mod tests {
                     target_path: target.to_path_buf(),
                     kind: DocumentOpKind::Open,
                     phase: DocumentOpPhase::Prepared,
+                    search_target: None,
                     candidate: None,
                 })
                 .unwrap();
@@ -2495,6 +2496,7 @@ mod tests {
                 target_path: dst.clone(),
                 kind: DocumentOpKind::SaveAs,
                 phase: DocumentOpPhase::Reserved,
+                search_target: None,
                 candidate: None,
             };
             docs.insert_pending_op(op).unwrap();

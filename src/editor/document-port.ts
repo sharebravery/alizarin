@@ -29,7 +29,10 @@
 import type { Editor } from '@milkdown/kit/core'
 import { EditorStatus, editorViewCtx } from '@milkdown/kit/core'
 import { $prose, getMarkdown, replaceAll } from '@milkdown/kit/utils'
-import { Plugin, PluginKey } from '@milkdown/kit/prose/state'
+import { Fragment, Slice } from '@milkdown/kit/prose/model'
+import { Plugin, PluginKey, Selection } from '@milkdown/kit/prose/state'
+import { closeHistory } from '@milkdown/kit/prose/history'
+import type { ImageAnchor, InsertionPoint } from './image-import'
 import type { MilkdownPlugin } from '@milkdown/kit/ctx'
 import type { DocumentPort, EditorReadResult, EditorResult, Unsubscribe } from './types'
 
@@ -54,6 +57,41 @@ export class MilkdownDocumentPort implements DocumentPort {
   /** Live editability, for editor-layer plugins that must stay quiet when readonly. */
   isEditable(): boolean {
     return this.editable
+  }
+
+  captureImageAnchor(point?: InsertionPoint): ImageAnchor | null {
+    if (!this.editor || this.destroyed || !this.editable || this.editor.status !== EditorStatus.Created) return null
+    return this.editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx)
+      if (view.composing) return null
+      const { doc, selection } = view.state
+      let position: number | undefined
+      if (point) {
+        const box = view.dom.getBoundingClientRect()
+        if (point.x < box.left || point.x >= box.right || point.y < box.top || point.y >= box.bottom) return null
+        position = view.posAtCoords({ left: point.x, top: point.y })?.pos
+        if (position === undefined) return null
+      }
+
+      const current = () => !this.destroyed && this.editable && !view.composing &&
+        view.state.doc === doc && view.state.selection === selection
+      return {
+        current,
+        insert(sources) {
+          if (!current()) return false
+          const image = view.state.schema.nodes.image
+          if (!image) return false
+          const content = Fragment.fromArray(sources.map((src) => image.create({ src, alt: '', title: '' })))
+          const tr = closeHistory(view.state.tr)
+          if (position !== undefined) tr.setSelection(Selection.near(doc.resolve(position)))
+          tr.replaceSelection(new Slice(content, 0, 0))
+          if (!tr.docChanged) return false
+          view.dispatch(tr.scrollIntoView())
+          view.focus()
+          return true
+        },
+      }
+    })
   }
 
   /**

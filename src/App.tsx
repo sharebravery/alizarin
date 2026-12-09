@@ -19,9 +19,13 @@ import { RecoveryCandidatesDialog } from '@/components/RecoveryCandidatesDialog'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { SettingsDialog } from '@/components/SettingsDialog'
+import { DirectorySearchDialog } from '@/components/DirectorySearchDialog'
+import type { SearchDestination, SearchMode, SearchOutcome } from '@/platform/directory-search'
 import { countWords } from '@/editor'
 import { renderMarkdownToHtml, triggerSystemPrint, PRINT_SURFACE_ID } from '@/export'
 import { cn } from '@/lib/utils'
+import { readClipboardImages, type ImageAnchor } from '@/editor/image-import'
+import type { ImageImportOutcome, ImageInput } from '@/platform/image-import'
 import { readDocumentImage } from '@/platform/document-image'
 import {
   platform,
@@ -142,8 +146,21 @@ function App() {
     readonly: boolean
   } | null>(null)
   const [pendingRevealPlan, setPendingRevealPlan] = useState<import('@/platform/windows').WorkspaceRevealPlan | null>(null)
+  const [searchPanel, setSearchPanel] = useState<{
+    mode: SearchMode
+    returnFocus: HTMLElement | null
+  } | null>(null)
+  const [searchNotice, setSearchNotice] = useState<SearchOutcome | null>(null)
+  const searchSequence = useRef(0)
+  const nextSearchSequence = useCallback(() => ++searchSequence.current, [])
+  const currentSearchIntent = useRef(0)
+  const [searchOwnerListenerReady, setSearchOwnerListenerReady] = useState(false)
+  const handleSearchDestinationRef = useRef<(
+    target: SearchDestination, sessionId: string | null, operation: string | null,
+  ) => Promise<void>>(async () => {})
   const isMain = windowLabel === 'main'
   const hasNewDocumentSeam = typeof platform.windows?.onNewDocumentRequested === 'function'
+  const hasSearchSeam = typeof platform.search?.onOwnerRequested === 'function'
   const hasOpenRoutedSeam = typeof platform.windows?.onOpenRoutedRequested === 'function'
   const hasNativeCommandSeam = typeof platform.windows?.onNativeCommandRequested === 'function'
   const hasWorkspaceRevealSeam = typeof platform.windows?.onWorkspaceRevealRequested === 'function'
@@ -155,6 +172,7 @@ function App() {
     editorReady &&
     preferencesReady &&
     (!hasOpenRoutedSeam || openRoutedListenerReady) &&
+    (!hasSearchSeam || searchOwnerListenerReady) &&
     (!hasNativeCommandSeam || nativeCommandListenerReady) &&
     (!hasRecoveryErrorSeam || recoveryErrorListenerReady) &&
     (!hasQuitPrepareSeam || quitPrepareListenerReady) &&
@@ -310,8 +328,11 @@ function App() {
 
           if (controllerRef.current) {
             let presentationOk = !isMain
+            let committedSessionId: string | null = null
             // Synchronously append to identity lane
             const openPromise = controllerRef.current.openRouted(payload.opId, {
+              onCommitted: (sessionId) => { committedSessionId = sessionId },
+              focusConvergedOwner: !payload.search,
               beforeRecoverableError: async () => {
                 if (isMain && typeof platform.windows?.presentBootstrappingMain === 'function') {
                   await platform.windows.presentBootstrappingMain()
@@ -326,7 +347,7 @@ function App() {
             }
 
             try {
-              await openPromise
+              const openOutcome = await openPromise
 
               if (isMain && !presentationOk && typeof platform.windows?.presentBootstrappingMain === 'function') {
                 try {
@@ -334,6 +355,17 @@ function App() {
                   presentationOk = true
                 } catch {
                   presentationOk = false
+                }
+              }
+              if (payload.search) {
+                if (openOutcome.kind === 'read-failed') {
+                  await platform.search.finish(payload.search.token, payload.opId, 'unavailable')
+                } else {
+                  await handleSearchDestinationRef.current(
+                    payload.search,
+                    openOutcome.kind === 'completed' && presentationOk ? committedSessionId : null,
+                    payload.opId,
+                  )
                 }
               }
             } catch {
@@ -376,6 +408,27 @@ function App() {
       unlisten?.()
     }
   }, [windowLabel])
+
+  useEffect(() => {
+    if (!hasSearchSeam) return
+    let active = true
+    let unlisten: (() => void) | undefined
+    void platform.search.onOwnerRequested((target) => {
+      if (active) void handleSearchDestinationRef.current(target, target.sessionId, null)
+    }).then((cleanup) => {
+      if (!active) cleanup()
+      else {
+        unlisten = cleanup
+        setSearchOwnerListenerReady(true)
+      }
+    }).catch((error: unknown) => {
+      if (active) void platform.windows.reportBootstrapFailure?.(String(error))
+    })
+    return () => {
+      active = false
+      unlisten?.()
+    }
+  }, [hasSearchSeam])
 
   // 2c. Install workspace-reveal-requested listener on main before reporting ready
   useEffect(() => {
@@ -898,11 +951,119 @@ function App() {
   }, [])
 
   const blockingDialogOpen =
-    lifecycleError !== null || recoveryDialogOpen || settingsOpen
+    lifecycleError !== null || recoveryDialogOpen || settingsOpen || searchPanel !== null
   // Read live at keydown time so the single registered listener always sees
   // the current blocking-dialog state without re-subscribing on every toggle.
   const blockingDialogOpenRef = useRef(blockingDialogOpen)
   blockingDialogOpenRef.current = blockingDialogOpen
+
+  handleSearchDestinationRef.current = async (target, sessionId, operation) => {
+    const identity = identityRef.current
+    if (!identity || target.instance.label !== identity.label ||
+        (identity.label === 'main' && target.instance.generation !== identity.bootstrapTicket)) return
+    const controller = controllerRef.current
+    const host = editorHostRef.current
+    const before = controller?.getState()
+    const delegate = host?.getActiveDelegate()
+    const canReveal = () => {
+      const now = controller?.getState()
+      return Boolean(sessionId && before && now?.sessionId === sessionId &&
+        now.displayPath === before.displayPath && now.editRevision === before.editRevision &&
+        now.transitionState === 'idle' && host?.getActiveDelegate() === delegate &&
+        host?.getExternalEditable() && !blockingDialogOpenRef.current && !quitAttemptRef.current)
+    }
+
+    let outcome: SearchOutcome = 'superseded'
+    try {
+      if (sessionId && before?.sessionId === sessionId && canReveal()) {
+        const reveal = await platform.search.authorize(target.token, sessionId, operation)
+        if (canReveal()) {
+          if (reveal.kind === 'opened') {
+            outcome = 'opened'
+          } else if (reveal.kind === 'locate') {
+            outcome = editorPaneRef.current?.locateSearchMatch(reveal.hint) ? 'located' : 'match-changed'
+          }
+          if (outcome !== 'superseded' && document.hasFocus()) host?.focus()
+        }
+      }
+    } catch {
+      outcome = 'superseded'
+    } finally {
+      await platform.search.finish(target.token, operation, outcome).catch(() => {})
+    }
+  }
+
+  const handleOpenSearch = useCallback((mode: SearchMode, fallbackFocus?: HTMLElement | null) => {
+    if (!isReadyRef.current || quitAttemptRef.current || blockingDialogOpenRef.current || !platform.search) return
+    const active = document.activeElement
+    currentSearchIntent.current += 1
+    void platform.search.cancel(nextSearchSequence()).catch(() => {})
+    setSearchNotice(null)
+    setSearchPanel({
+      mode,
+      returnFocus: fallbackFocus ?? (active instanceof HTMLElement ? active : null),
+    })
+  }, [nextSearchSequence])
+
+  const dismissSearch = useCallback(() => {
+    currentSearchIntent.current += 1
+    void platform.search.cancel(nextSearchSequence()).catch(() => {})
+    setSearchPanel(null)
+  }, [nextSearchSequence])
+
+  const selectSearchResult = useCallback((generation: string, id: string) => {
+    const intent = ++currentSearchIntent.current
+    const returnFocus = searchPanel?.returnFocus
+    setSearchPanel(null)
+    const finish = (outcome: SearchOutcome) => {
+      if (currentSearchIntent.current !== intent || outcome === 'opened' || outcome === 'located') return
+      setSearchNotice(outcome)
+      if (document.hasFocus() && !blockingDialogOpenRef.current && returnFocus?.isConnected &&
+          document.activeElement === document.body) returnFocus.focus()
+    }
+    void platform.search.open(generation, id).then(finish, () => finish('unavailable'))
+  }, [searchPanel])
+
+  const [imageNotice, setImageNotice] = useState<ImageImportOutcome | null>(null)
+  const runImageImport = useCallback((anchor: ImageAnchor, load: () => Promise<ImageInput>) => {
+    const canInteract = () => isReadyRef.current && !quitAttemptRef.current && !blockingDialogOpenRef.current
+    const controller = controllerRef.current
+    if (!controller || !canInteract()) return
+    const initial = controller.getState()
+    setImageNotice(null)
+    void controller.importImages(anchor, load, canInteract).then((outcome) => {
+      const current = controller.getState()
+      if (outcome !== 'inserted' && canInteract() && current.transitionState === 'idle' &&
+          current.editRevision === initial.editRevision &&
+          (initial.sessionId === null || current.sessionId === initial.sessionId)) {
+        setImageNotice(outcome)
+      }
+    })
+  }, [])
+
+  const handlePasteImages = useCallback((anchor: ImageAnchor, files: readonly File[]) => {
+    runImageImport(anchor, () => readClipboardImages(files))
+  }, [runImageImport])
+
+  useEffect(() => {
+    if (!platform.images) return
+    let active = true
+    let unlisten: (() => void) | undefined
+    void platform.images.onRasterDrop(({ token, x, y }) => {
+      if (!active || blockingDialogOpenRef.current) return
+      const anchor = editorPaneRef.current?.captureImageAnchor?.({ x, y })
+      if (anchor) runImageImport(anchor, async () => ({ kind: 'native-drop', token }))
+    }).then((cleanup) => {
+      if (active) unlisten = cleanup
+      else cleanup()
+    }).catch((error: unknown) => {
+      if (active) console.error('Could not listen for native editor drops', error)
+    })
+    return () => {
+      active = false
+      unlisten?.()
+    }
+  }, [runImageImport])
 
   const handleToggleSourceMode = useCallback(async () => {
     if (blockingDialogOpenRef.current) {
@@ -1396,6 +1557,12 @@ function App() {
         case 'new-document':
           handleNewDocument()
           break
+        case 'quick-open':
+          handleOpenSearch('files')
+          break
+        case 'search-folder':
+          handleOpenSearch('contents')
+          break
         case 'open-file':
           void handleOpenFile()
           break
@@ -1464,6 +1631,7 @@ function App() {
     },
     [
       handleNewDocument,
+      handleOpenSearch,
       handleOpenFile,
       handleOpenRecent,
       handleClearRecent,
@@ -1521,6 +1689,12 @@ function App() {
       if (key === 'n' && !e.shiftKey && !e.altKey) {
         e.preventDefault()
         handleNativeCommandRef.current?.({ kind: 'new-document' })
+        return
+      }
+
+      if (e.shiftKey && !e.altKey && (key === 'o' || key === 'f')) {
+        e.preventDefault()
+        handleNativeCommandRef.current?.({ kind: key === 'o' ? 'quick-open' : 'search-folder' })
         return
       }
 
@@ -1634,6 +1808,15 @@ function App() {
 
   const shell = (
     <TooltipProvider>
+      {searchPanel && (
+        <DirectorySearchDialog
+          mode={searchPanel.mode}
+          returnFocus={searchPanel.returnFocus}
+          nextSequence={nextSearchSequence}
+          onDismiss={dismissSearch}
+          onSelect={selectSearchResult}
+        />
+      )}
       <SidebarProvider
         open={sidebarOpen}
         onOpenChange={handleSidebarOpenChange}
@@ -1669,6 +1852,7 @@ function App() {
             isMain={isMain}
             onNewDocument={handleNewDocument}
             onOpenFile={handleOpenFile}
+            onOpenSearch={hasSearchSeam ? handleOpenSearch : undefined}
             onSave={handleSave}
             onSaveAs={handleSaveAs}
             hasRecoveryCandidates={recoveryCandidates.length > 0}
@@ -1707,6 +1891,20 @@ function App() {
               onDismiss={() => setSourceModeNotice(false)}
             />
             <EditorNoticeBanner
+              testId="image-import-notice"
+              message={imageNotice === 'invalid-image' ? text('Choose a supported local image under 8 MB.')
+                : imageNotice === 'write-failed' ? text('Could not save the image beside this document.')
+                : imageNotice === 'superseded' ? text('Image insertion was canceled.') : null}
+              onDismiss={() => setImageNotice(null)}
+            />
+            <EditorNoticeBanner
+              testId="search-notice"
+              message={searchNotice === 'unavailable' ? text('The selected document is no longer available.')
+                : searchNotice === 'match-changed' ? text('The document opened, but the selected match changed.')
+                : searchNotice === 'superseded' ? text('The search selection was canceled or superseded.') : null}
+              onDismiss={() => setSearchNotice(null)}
+            />
+            <EditorNoticeBanner
               testId="output-error-notice"
               message={outputError === 'export'
                 ? text('Couldn’t export HTML. Check the destination and try again.')
@@ -1720,6 +1918,7 @@ function App() {
               host={editorHostRef.current}
               sidebarOpen={sidebarOpen}
               readLocalImage={readLocalImage}
+              onPasteImages={platform.images ? handlePasteImages : undefined}
               onDocumentPort={bindDocumentPort}
               onOutlineReady={bindOutlinePort}
               onModeChange={(newMode) => {

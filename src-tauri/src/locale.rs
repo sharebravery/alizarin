@@ -116,6 +116,8 @@ impl UiLanguage {
             "Print…" => "打印…",
             "Close Window" => "关闭窗口",
             "Find" => "查找",
+            "Quick Open" => "快速打开",
+            "Search in Folder" => "搜索目录正文",
             "Replace" => "替换",
             "Toggle Sidebar" => "显示或隐藏侧栏",
             "Files" => "文件",

@@ -28,6 +28,14 @@ vi.mock('../src/platform', async () => {
     ...actual,
     platform: {
       ...actual.platform,
+      search: {
+        ...actual.platform.search,
+        onOwnerRequested: vi.fn().mockResolvedValue(() => {}),
+      },
+      images: {
+        ...actual.platform.images,
+        onRasterDrop: vi.fn().mockResolvedValue(() => {}),
+      },
       windows: {
         ...actual.platform.windows,
         identity: vi.fn(),

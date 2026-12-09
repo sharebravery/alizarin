@@ -34,6 +34,8 @@ import * as recoveryModule from './recovery'
 import * as folderModule from './folder'
 import * as preferencesModule from './preferences'
 import * as recentModule from './recent'
+import * as directorySearch from './directory-search'
+import * as imageImport from './image-import'
 
 export type { SmokeResult } from './smoke'
 export { smoke }
@@ -229,6 +231,8 @@ export const platform = {
     openRecent: recentModule.openRecent,
     clearRecent: recentModule.clearRecent,
   },
+  search: directorySearch,
+  images: imageImport,
   documents: {
     saveDocument: saveDocumentModule.saveDocument,
     openDocument: openDocumentModule.openDocument,

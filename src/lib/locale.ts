@@ -8,6 +8,23 @@ export function useUiLanguage(): UiLanguage {
 }
 
 const simplifiedChinese: Partial<Record<string, string>> = {
+  'Quick Open': '快速打开',
+  'Search in Folder': '搜索目录正文',
+  'Search by name or path': '搜索文件名或路径',
+  'Search Markdown text': '搜索 Markdown 正文',
+  'Searching…': '正在搜索…',
+  'The folder changed or could not be searched.': '目录已更改或无法搜索。',
+  'No results': '没有找到结果',
+  'No recent files in this folder': '此目录没有最近文档',
+  'Enter text to search this folder': '输入文字以搜索此目录',
+  'Search limit reached. Refine your query.': '搜索已达上限，请缩小查询范围。',
+  'Current folder': '当前目录',
+  'The selected document is no longer available.': '所选文档已不可用。',
+  'The document opened, but the selected match changed.': '文档已打开，所选匹配已更改。',
+  'The search selection was canceled or superseded.': '此次搜索选择已取消或被取代。',
+  'Choose a supported local image under 8 MB.': '请选择小于 8 MB 的受支持本地图片。',
+  'Could not save the image beside this document.': '无法将图片保存到本文档目录。',
+  'Image insertion was canceled.': '图片插入已取消。',
   'Toggle sidebar': '显示或隐藏侧栏',
   Sidebar: '侧栏',
   'Sidebar views': '侧栏视图',

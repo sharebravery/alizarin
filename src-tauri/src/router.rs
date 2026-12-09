@@ -38,6 +38,8 @@ pub struct RoutedOpenPayload {
     pub route_admission_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_window_instance: Option<crate::quit::WindowInstanceId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<crate::directory_search::SearchDestination>,
 }
 
 /// Intent of the open routing request.
@@ -142,27 +144,18 @@ pub fn focus_existing_window<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
 ) -> Result<(), GlobalOpenError> {
-    if let Some(window) = app.get_webview_window(label) {
-        if window
-            .is_minimized()
-            .map_err(|err| GlobalOpenError::window_create(err.to_string()))?
-        {
-            window
-                .unminimize()
-                .map_err(|err| GlobalOpenError::window_create(err.to_string()))?;
-        }
-        window
-            .show()
-            .map_err(|err| GlobalOpenError::window_create(err.to_string()))?;
-        window
-            .set_focus()
-            .map_err(|err| GlobalOpenError::window_create(err.to_string()))?;
-        Ok(())
-    } else {
-        Err(GlobalOpenError::window_create(format!(
-            "existing window {label} not found in app"
-        )))
+    let window = app.get_webview_window(label).ok_or_else(|| {
+        GlobalOpenError::window_create(format!("existing window {label} not found in app"))
+    })?;
+    focus_window(&window)
+}
+
+pub(crate) fn focus_window<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), GlobalOpenError> {
+    if window.is_minimized().map_err(|error| GlobalOpenError::window_create(error.to_string()))? {
+        window.unminimize().map_err(|error| GlobalOpenError::window_create(error.to_string()))?;
     }
+    window.show().map_err(|error| GlobalOpenError::window_create(error.to_string()))?;
+    window.set_focus().map_err(|error| GlobalOpenError::window_create(error.to_string()))
 }
 
 /// Core global target routing logic.
@@ -211,9 +204,47 @@ pub async fn route_target_with_request_and_emitter<
     external_request_id: Option<u64>,
     emit_fn: F,
 ) -> Result<GlobalOpenResult, GlobalOpenError> {
+    route_target_core(app, state, target, intent, external_request_id, None, emit_fn).await
+}
+
+pub(crate) async fn route_search(
+    app: &AppHandle, state: &AppState, target: &Path, token: Uuid,
+) -> Result<GlobalOpenResult, GlobalOpenError> {
+    route_target_core(
+        app, state, target, OpenRoutingIntent::Global, None, Some(token),
+        |app, label, event, mut payload| {
+            let instance = payload.expected_window_instance.clone().ok_or("missing destination instance")?;
+            let window = app.get_webview_window(label).ok_or("search destination closed")?;
+            if crate::directory_search::window_instance(&window).map_err(|error| error.to_string())? != instance {
+                return Err("search destination instance changed".to_owned());
+            }
+            payload.search = Some(crate::directory_search::bind_destination(
+                state, token, instance, None, Some(payload.op_id),
+            ).map_err(|error| error.to_string())?);
+            window.emit(event, payload).map_err(|error| error.to_string())
+        },
+    ).await
+}
+
+async fn route_target_core<
+    R: Runtime,
+    F: Fn(&AppHandle<R>, &str, &str, RoutedOpenPayload) -> Result<(), String>,
+>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    target: &Path,
+    intent: OpenRoutingIntent,
+    external_request_id: Option<u64>,
+    search_token: Option<Uuid>,
+    emit_fn: F,
+) -> Result<GlobalOpenResult, GlobalOpenError> {
     // 1. Canonicalize target
     let canonical_target = canonicalize_existing(target)
         .map_err(|err| GlobalOpenError::unavailable(err.to_string()))?;
+
+    if search_token.is_some() && canonical_target != target {
+        return Err(GlobalOpenError::unavailable("search target changed"));
+    }
 
     if !canonical_target.is_file() {
         return Err(GlobalOpenError::unavailable(format!(
@@ -230,6 +261,14 @@ pub async fn route_target_with_request_and_emitter<
 
     let route_to_main = intent == OpenRoutingIntent::Global && is_workspace_member;
 
+    let focus_owner = |owner: &str, session_id: Uuid| {
+        if let Some(token) = search_token {
+            crate::directory_search::focus_owner(app, state, owner, session_id, &canonical_target, token)
+        } else {
+            focus_existing_window(app, owner)
+        }
+    };
+
     // 3. Initial owner/busy pre-check
     let initial_check = {
         let documents = state
@@ -244,7 +283,9 @@ pub async fn route_target_with_request_and_emitter<
                     display_path: disp_path.clone(),
                 }))
             } else {
-                Some(Ok(owner.clone()))
+                let session = documents.window(owner).and_then(|window| window.active.as_ref())
+                    .ok_or_else(|| GlobalOpenError::recovery_error("path owner has no active session"))?;
+                Some(Ok((owner.clone(), session.id)))
             }
         } else if documents.pending_op_targeting(&canonical_target).is_some() {
             // Do NOT focus busy/pending window, as it might be a hidden secondary!
@@ -266,8 +307,8 @@ pub async fn route_target_with_request_and_emitter<
     };
 
     match initial_check {
-        Some(Ok(owner_label)) => {
-            focus_existing_window(app, &owner_label)?;
+        Some(Ok((owner_label, session_id))) => {
+            focus_owner(&owner_label, session_id)?;
             return Ok(GlobalOpenResult::FocusedOwner {
                 window: owner_label,
                 display_path: disp_path,
@@ -319,6 +360,7 @@ pub async fn route_target_with_request_and_emitter<
         Ok(RoutedReservation::FocusedOwner {
             window: owner_label,
             display_path,
+            session_id,
         }) => {
             if let Some(gen) = created_hidden_main_gen {
                 crate::commands::abandon_held_bootstrapping_main_flow(app, state, gen)
@@ -330,7 +372,7 @@ pub async fn route_target_with_request_and_emitter<
                     })?;
             }
             lease.release_direct();
-            focus_existing_window(app, &owner_label)?;
+            focus_owner(&owner_label, session_id)?;
             return Ok(GlobalOpenResult::FocusedOwner {
                 window: owner_label,
                 display_path,
@@ -726,6 +768,7 @@ pub async fn dispatch_routed_open_to_main<
         external_request_id,
         route_admission_id,
         expected_window_instance: Some(dest_instance),
+        search: None,
     };
 
     if let Err(err) = emit_fn(dest_window, "open-routed-requested", payload) {
@@ -863,6 +906,7 @@ pub fn dispatch_routed_open_to_secondary<
         external_request_id,
         route_admission_id,
         expected_window_instance: Some(dest_instance),
+        search: None,
     };
 
     if let Err(err) = emit_fn(dest_window, "open-routed-requested", payload) {
@@ -890,7 +934,7 @@ pub fn dispatch_routed_open_to_secondary<
 
 #[derive(Debug)]
 pub(crate) enum RoutedReservation {
-    FocusedOwner { window: String, display_path: String },
+    FocusedOwner { window: String, display_path: String, session_id: Uuid },
     Reserved { dest_window: String, op_id: Uuid },
 }
 
@@ -911,7 +955,10 @@ pub(crate) fn reserve_routed_open(
                 display_path: disp_path.to_string(),
             });
         }
+        let session = documents.window(owner).and_then(|window| window.active.as_ref())
+            .ok_or_else(|| GlobalOpenError::recovery_error("path owner has no active session"))?;
         return Ok(RoutedReservation::FocusedOwner {
+            session_id: session.id,
             window: owner.clone(),
             display_path: disp_path.to_string(),
         });
@@ -957,6 +1004,7 @@ pub(crate) fn reserve_routed_open(
             target_path: canonical_target.to_path_buf(),
             kind: crate::documents::DocumentOpKind::Open,
             phase: crate::documents::DocumentOpPhase::Routed,
+            search_target: None,
             candidate: None,
         })
         .map_err(|_| GlobalOpenError::recovery_error("failed to insert routed op"))?;
@@ -1835,6 +1883,7 @@ mod tests {
                     target_path: canonical_target.clone(),
                     kind: crate::documents::DocumentOpKind::Open,
                     phase: crate::documents::DocumentOpPhase::Routed,
+                    search_target: None,
                     candidate: None,
                 }).unwrap();
             }
@@ -1915,6 +1964,7 @@ mod tests {
                     target_path: canonical_target.clone(),
                     kind: crate::documents::DocumentOpKind::Open,
                     phase: crate::documents::DocumentOpPhase::Routed,
+                    search_target: None,
                     candidate: None,
                 }).unwrap();
             }
@@ -1974,6 +2024,7 @@ mod tests {
                     target_path: canonical_target.clone(),
                     kind: crate::documents::DocumentOpKind::Open,
                     phase: crate::documents::DocumentOpPhase::Routed,
+                    search_target: None,
                     candidate: None,
                 }).unwrap();
             }

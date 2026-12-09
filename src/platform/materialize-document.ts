@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
  * Typed wrapper for the R6.5B1 materialize_untitled command (`src-tauri/src/commands.rs`,
  * core in `src-tauri/src/materialize.rs`).
  *
- * The renderer sends ONLY logical Markdown text.
+ * The renderer sends logical Markdown and, for a validated image import, its one-shot token.
  * Caller identity is derived from the invoking WebviewWindow; the default workspace
  * directory, filename allocation (Untitled.md, Untitled 2.md, ...), TextEnvelope,
  * baseline, and epoch increment are derived entirely in Rust.
@@ -29,6 +29,8 @@ export type MaterializeUntitledError =
  */
 export function materializeUntitled(
   markdown: string,
+  imageImportToken: string | undefined = undefined,
 ): Promise<MaterializeUntitledResult> {
-  return invoke<MaterializeUntitledResult>('materialize_untitled', { markdown })
+  const args = imageImportToken ? { markdown, imageImportToken } : { markdown }
+  return invoke<MaterializeUntitledResult>('materialize_untitled', args)
 }

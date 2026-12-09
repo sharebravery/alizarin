@@ -1,3 +1,6 @@
+import { createRasterImage } from '@/editor/image-preview'
+import type { ImageAnchor } from '@/editor/image-import'
+import type { ImageImportOutcome, ImageInput } from '@/platform/image-import'
 import type { DocumentPort, EditorResult, Unsubscribe } from '@/editor'
 import { platform } from '@/platform'
 import type {
@@ -358,6 +361,9 @@ export class DocumentLifecycleController {
 
   /** In-flight materialization promise on Untitled first-edit (R6.5B1). */
   private materializationPromise: Promise<void> | null = null
+  private documentGeneration = 0
+  private imageImportSequence = 0
+  private activeImageImport: number | null = null
 
   /* ---- R6.5C Autosave + Recovery ---- */
   /** Opaque recovery lineage id, controller-private (R6_5C_AUTOSAVE.md §6). */
@@ -456,12 +462,73 @@ export class DocumentLifecycleController {
     sessionId: string | null,
     displayPath: string | null,
   ): void {
+    this.documentGeneration += 1
     this.patchState({
       sessionId,
       displayPath,
       dirty: false,
       editRevision: 0,
       saveState: 'idle',
+    })
+  }
+
+  importImages(
+    anchor: ImageAnchor,
+    loadInput: () => Promise<ImageInput>,
+    canInteract: () => boolean,
+  ): Promise<ImageImportOutcome> {
+    if (!this.port || this.activeImageImport !== null || this.identityActive ||
+        this.state.transitionState !== 'idle' || !canInteract()) return Promise.resolve('superseded')
+
+    const operation = ++this.imageImportSequence
+    this.activeImageImport = operation
+    const generation = this.documentGeneration
+    const { sessionId, displayPath, editRevision } = this.state
+    const current = () => this.activeImageImport === operation && this.documentGeneration === generation &&
+      this.state.editRevision === editRevision && this.state.transitionState === 'idle' &&
+      (sessionId === null || (this.state.sessionId === sessionId && this.state.displayPath === displayPath)) &&
+      canInteract() && anchor.current()
+
+    return this.enqueueIdentity(async () => {
+      try {
+        if (!current()) return 'superseded'
+        const input = await loadInput()
+        if (!current()) return 'superseded'
+        const prepared = await this.enqueueWrite(async () => {
+          let token: string | undefined
+          try {
+            if (!current()) return { kind: 'superseded' } as const
+            const result = await platform.images.validate(input, this.state.sessionId)
+            token = result.token
+            const decoded = await Promise.all(result.previews.map((url) => createRasterImage(url, '', '')))
+            if (decoded.length === 0 || decoded.some((image) => !image || !image.naturalWidth || !image.naturalHeight)) {
+              return { kind: 'invalid-image' } as const
+            }
+            if (!current()) return { kind: 'superseded' } as const
+            if (this.state.sessionId === null) await this.runMaterializeUntitled(token)
+            const attached = this.state.sessionId
+            const path = this.state.displayPath
+            if (!attached) return { kind: 'write-failed' } as const
+            if (!current()) return { kind: 'superseded' } as const
+            const sources = await platform.images.publish(token, attached)
+            token = undefined
+            return { kind: 'ready', attached, path, sources } as const
+          } finally {
+            if (token) await platform.images.discard(token).catch(() => {})
+          }
+        })
+
+        if (prepared.kind !== 'ready') return prepared.kind
+        if (!current() || this.state.sessionId !== prepared.attached || this.state.displayPath !== prepared.path) {
+          return 'superseded'
+        }
+        return anchor.insert(prepared.sources) ? 'inserted' : 'superseded'
+      } catch (error) {
+        if (!current() || error === 'superseded') return 'superseded'
+        return error === 'invalid-image' ? 'invalid-image' : 'write-failed'
+      } finally {
+        if (this.activeImageImport === operation) this.activeImageImport = null
+      }
     })
   }
 
@@ -520,6 +587,8 @@ export class DocumentLifecycleController {
     opId: string,
     options?: {
       beforeRecoverableError?: () => Promise<void> | void
+      onCommitted?: (sessionId: string) => void
+      focusConvergedOwner?: boolean
     },
   ): Promise<OpenDocumentOutcome> {
     return this.enqueueIdentity(async () => {
@@ -560,6 +629,8 @@ export class DocumentLifecycleController {
     opId: string,
     options?: {
       beforeRecoverableError?: () => Promise<void> | void
+      onCommitted?: (sessionId: string) => void
+      focusConvergedOwner?: boolean
     },
   ): Promise<OpenDocumentOutcome> {
     let preparedRes: OpenDocumentResult
@@ -593,7 +664,7 @@ export class DocumentLifecycleController {
       case 'canceled':
         return { kind: 'canceled' }
       case 'already-open':
-        this.requestOwnerFocus(preparedRes.window)
+        if (options?.focusConvergedOwner !== false) this.requestOwnerFocus(preparedRes.window)
         return {
           kind: 'already-open',
           window: preparedRes.window,
@@ -602,7 +673,7 @@ export class DocumentLifecycleController {
       case 'busy':
         return { kind: 'busy', displayPath: preparedRes.displayPath }
       case 'prepared':
-        return this.runPreparedOpen(context.port, context.previousMarkdown, preparedRes)
+        return this.runPreparedOpen(context.port, context.previousMarkdown, preparedRes, options?.onCommitted)
     }
   }
 
@@ -1464,6 +1535,7 @@ export class DocumentLifecycleController {
     port: DocumentPort,
     previousMarkdown: string,
     prepared: Extract<OpenDocumentResult, { kind: 'prepared' }>,
+    onCommitted?: (sessionId: string) => void,
   ): Promise<OpenDocumentOutcome> {
     const replacement = port.replaceMarkdown(prepared.markdown)
     if (!replacement.ok) {
@@ -1478,6 +1550,7 @@ export class DocumentLifecycleController {
       )
       this.recoveryId = null
       this.recoveryOriginId = null
+      onCommitted?.(committed.sessionId)
       return { kind: 'completed' }
     } catch (error) {
       if (isCommitOpenError(error)) {
@@ -2646,7 +2719,7 @@ export class DocumentLifecycleController {
     })
   }
 
-  private async runMaterializeUntitled(): Promise<void> {
+  private async runMaterializeUntitled(imageImportToken?: string): Promise<void> {
     if (this.state.sessionId !== null || this.recoveryError) {
       return
     }
@@ -2665,7 +2738,9 @@ export class DocumentLifecycleController {
     const editRevisionAtStart = this.state.editRevision
 
     try {
-      const result = await platform.documents.materializeUntitled(markdown)
+      const result = await (imageImportToken
+        ? platform.documents.materializeUntitled(markdown, imageImportToken)
+        : platform.documents.materializeUntitled(markdown))
       if (result.kind === 'materialized') {
         if (this.state.sessionId === null && !this.recoveryError) {
           const isLatestRevision =

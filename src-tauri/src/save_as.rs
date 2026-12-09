@@ -352,6 +352,7 @@ fn save_as_existing_target(
                 target_path: final_canonical.clone(),
                 kind: DocumentOpKind::SaveAs,
                 phase: DocumentOpPhase::Reserved,
+                search_target: None,
                 candidate: None,
             })
             .map_err(|err| {
@@ -420,6 +421,7 @@ fn save_as_missing_target(
                 target_path: provisional.to_path_buf(),
                 kind: DocumentOpKind::SaveAs,
                 phase: DocumentOpPhase::Reserved,
+                search_target: None,
                 candidate: None,
             })
             .map_err(|err| {
@@ -1337,6 +1339,7 @@ mod tests {
                     target_path: target.clone(),
                     kind: DocumentOpKind::Open,
                     phase: DocumentOpPhase::Prepared,
+                    search_target: None,
                     candidate: None,
                 })
                 .expect("insert foreign op");
@@ -1447,6 +1450,7 @@ mod tests {
                     target_path: provisional.clone(),
                     kind: DocumentOpKind::SaveAs,
                     phase: DocumentOpPhase::Reserved,
+                    search_target: None,
                     candidate: None,
                 })
                 .expect("insert foreign op");
@@ -1579,6 +1583,7 @@ mod tests {
                         target_path: file.clone(),
                         kind,
                         phase,
+                        search_target: None,
                         candidate: None,
                     })
                     .expect("insert op");
@@ -1626,6 +1631,7 @@ mod tests {
                     target_path: file,
                     kind: DocumentOpKind::SaveAs,
                     phase: DocumentOpPhase::Reserved,
+                    search_target: None,
                     candidate: None,
                 })
                 .expect("insert own Save As op");
@@ -1670,6 +1676,7 @@ mod tests {
                     target_path: file,
                     kind: DocumentOpKind::Open,
                     phase: DocumentOpPhase::Prepared,
+                    search_target: None,
                     candidate: None,
                 })
                 .expect("insert Open op");
@@ -1809,6 +1816,7 @@ mod tests {
                     target_path: file.clone(),
                     kind: DocumentOpKind::Open,
                     phase: DocumentOpPhase::Prepared,
+                    search_target: None,
                     candidate: None,
                 })
                 .expect("insert Open op");

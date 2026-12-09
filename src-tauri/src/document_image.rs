@@ -1,16 +1,16 @@
 // Rust authorizes a read-only preview against the caller's exact active
 // FileSession. The returned value is a raster data URL with no path authority.
-use std::fs::File;
-use std::io::{self, Read as _};
-use std::path::{Component, Path, PathBuf};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use percent_encoding::percent_decode_str;
 use uuid::Uuid;
 
+use crate::files::scoped;
 use crate::state::AppState;
 
-const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(crate) fn read_document_image(
     state: &AppState,
@@ -58,7 +58,7 @@ fn relative_image_path(source: &str) -> Option<PathBuf> {
     raster_mime(&relative).map(|_| relative)
 }
 
-fn raster_mime(path: &Path) -> Option<&'static str> {
+pub(crate) fn raster_mime(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" | "apng" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
@@ -71,7 +71,7 @@ fn raster_mime(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn matches_raster(mime: &str, bytes: &[u8]) -> bool {
+pub(crate) fn matches_raster(mime: &str, bytes: &[u8]) -> bool {
     match mime {
         "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
         "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
@@ -88,7 +88,8 @@ fn matches_raster(mime: &str, bytes: &[u8]) -> bool {
 
 fn read_raster(parent: &Path, relative: &Path) -> Option<String> {
     let mime = raster_mime(relative)?;
-    let file = open_image(parent, relative).ok()?;
+    let directory = scoped::directory(parent).ok()?;
+    let file = scoped::file(&directory, relative).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > MAX_IMAGE_BYTES {
         return None;
@@ -103,89 +104,12 @@ fn read_raster(parent: &Path, relative: &Path) -> Option<String> {
     Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
-#[cfg(unix)]
-fn open_image(parent: &Path, relative: &Path) -> io::Result<File> {
-    use rustix::fs::{open, openat, Mode, OFlags};
-
-    let directory_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut directory = open("/", directory_flags, Mode::empty())?;
-    for component in parent
-        .components()
-        .chain(relative.parent().unwrap_or(Path::new("")).components())
-    {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(name) => {
-                directory = openat(&directory, name, directory_flags, Mode::empty())?;
-            }
-            _ => return Err(io::ErrorKind::InvalidInput.into()),
-        }
-    }
-    let name = relative.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let file = openat(
-        &directory,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    )?;
-    Ok(file.into())
-}
-
-#[cfg(windows)]
-fn open_image(parent: &Path, relative: &Path) -> io::Result<File> {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::path::Prefix;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    };
-
-    fn checked(file: File) -> io::Result<File> {
-        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Ok(file)
-    }
-
-    let mut ancestors = parent.components();
-    let Some(Component::Prefix(prefix)) = ancestors.next() else {
-        return Err(io::ErrorKind::InvalidInput.into());
-    };
-    if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-        || ancestors.next() != Some(Component::RootDir)
-    {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let mut volume = prefix.as_os_str().to_os_string();
-    volume.push("\\");
-    let mut directory = checked(
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(volume)?,
-    )?;
-    let mut options = fs_at::OpenOptions::default();
-    options.read(true).follow(false);
-    for component in ancestors.chain(relative.parent().unwrap_or(Path::new("")).components()) {
-        let Component::Normal(name) = component else {
-            return Err(io::ErrorKind::InvalidInput.into());
-        };
-        directory = checked(options.open_dir_at(&directory, name)?)?;
-    }
-    let name = relative.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    checked(options.open_at(&directory, name)?)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn open_image(_parent: &Path, _relative: &Path) -> io::Result<File> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::documents::FileSession;
     use crate::files::{DiskSnapshot, TextEnvelope};
-    use std::fs;
+    use std::fs::{self, File};
 
     const PNG: &[u8] = include_bytes!("../../build/icon.png");
 

@@ -11,6 +11,7 @@
  * - Fails explicitly when editor is unavailable or destroyed.
  */
 
+import { matchesContext, type LiteralMatchContext } from './match-context'
 import { SearchQuery, setSearchQuery } from '@codemirror/search'
 import { EditorView } from '@codemirror/view'
 import type { EditorResult, FindReplacePort, FindReplaceResult } from './types'
@@ -58,6 +59,28 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
         message: error instanceof Error ? error.message : String(error),
       }
     }
+  }
+
+  locate(hint: LiteralMatchContext): boolean {
+    const view = this.view
+    if (!view || this.destroyed) return false
+    const state = view.state
+    const query = new SearchQuery({ search: hint.query, literal: true })
+    const cursor = query.getCursor(state)
+    let unique: { from: number; to: number } | null = null
+    for (let step = cursor.next(); !step.done; step = cursor.next()) {
+      const { from, to } = step.value
+      const line = state.doc.lineAt(from)
+      if (!matchesContext(line.text.slice(0, from - line.from), line.text.slice(to - line.from), hint)) continue
+      if (unique) return false
+      unique = step.value
+    }
+    if (!unique || view.state !== state) return false
+    view.dispatch({
+      selection: { anchor: unique.from, head: unique.to },
+      effects: EditorView.scrollIntoView(unique.from),
+    })
+    return true
   }
 
   /**

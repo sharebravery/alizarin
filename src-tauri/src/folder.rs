@@ -332,6 +332,7 @@ pub fn open_folder_core(
             .window_mut(&caller.to_owned())
             .ok_or_else(|| OpenFolderError::recovery_error("caller window is not registered"))?;
         window.folder = Some(context);
+        window.folder_revision += 1;
     }
 
     Ok(OpenFolderResult::Opened {
@@ -1372,6 +1373,7 @@ mod tests {
                     target_path: a.clone(),
                     kind: crate::documents::DocumentOpKind::Open,
                     phase: crate::documents::DocumentOpPhase::Reserved,
+                    search_target: None,
                     candidate: None,
                 })
                 .expect("insert reservation");

@@ -1,5 +1,6 @@
 import { useText, useUiLanguage } from '@/lib/locale'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import type { SearchMode } from '@/platform/directory-search'
 import { Ellipsis, PanelLeftClose, PanelLeftOpen, Plus, TriangleAlert } from 'lucide-react'
 import { useUiStore } from '@/stores/ui-store'
 import { useLifecycleCopy } from '@/lifecycle/copy'
@@ -72,6 +73,7 @@ export type TitlebarProps = {
   isMain?: boolean
   onNewDocument: () => void
   onOpenFile: () => void
+  onOpenSearch?: (mode: SearchMode, returnFocus: HTMLElement | null) => void
   onSave: () => void
   onSaveAs: () => void
   hasRecoveryCandidates?: boolean
@@ -94,6 +96,7 @@ export function Titlebar({
   isMain = true,
   onNewDocument,
   onOpenFile,
+  onOpenSearch,
   onSave,
   onSaveAs,
   hasRecoveryCandidates = false,
@@ -115,6 +118,7 @@ export function Titlebar({
   const toggleSidebar = useUiStore((s) => s.toggleSidebar)
   const SidebarToggleIcon = sidebarOpen ? PanelLeftClose : PanelLeftOpen
   const [menuOpen, setMenuOpen] = useState(false)
+  const menuTriggerRef = useRef<HTMLButtonElement>(null)
   const displayPath = state?.displayPath ?? null
   const fileName = displayPath?.trim()
     ? (displayPath.split(/[\\/]/).pop() ?? lifecycleCopy.untitled)
@@ -277,6 +281,7 @@ export function Titlebar({
                       type="button"
                       variant="ghost"
                       size="icon"
+                      ref={menuTriggerRef}
                       aria-label={lifecycleCopy.documentMenu.openMenu}
                       aria-haspopup="menu"
                       aria-expanded={menuOpen}
@@ -315,6 +320,24 @@ export function Titlebar({
             <span>{lifecycleCopy.documentMenu.openFile}</span>
             <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground">{shortcut.openFile}</span>
           </DropdownMenuItem>
+          {onOpenSearch && (
+            <>
+              <DropdownMenuItem
+                className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
+                onClick={() => run(() => onOpenSearch('files', menuTriggerRef.current))}
+              >
+                <span>{text('Quick Open')}</span>
+                <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground">{isMac ? '⇧⌘O' : 'Ctrl+Shift+O'}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
+                onClick={() => run(() => onOpenSearch('contents', menuTriggerRef.current))}
+              >
+                <span>{text('Search in Folder')}</span>
+                <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground">{isMac ? '⇧⌘F' : 'Ctrl+Shift+F'}</span>
+              </DropdownMenuItem>
+            </>
+          )}
           <DropdownMenuItem
             className="h-7 w-full justify-between gap-2 rounded-[6px] px-2 text-[11px] text-foreground"
             data-testid="document-menu-save"

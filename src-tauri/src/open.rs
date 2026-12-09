@@ -233,6 +233,7 @@ pub fn open_prepare_core(
                 target_path: canonical.clone(),
                 kind: DocumentOpKind::Open,
                 phase: DocumentOpPhase::Reserved,
+                search_target: None,
                 candidate: None,
             })
             .map_err(|err| {
@@ -377,7 +378,28 @@ pub fn commit_open_core(
     caller: &str,
     op_id: Uuid,
 ) -> Result<OpenCommitResult, OpenDocumentError> {
-    let mut documents = lock_documents(state)?;
+    let documents = lock_documents(state)?;
+    let scoped = documents.pending_op(&op_id)
+        .filter(|op| op.window == caller && op.phase == DocumentOpPhase::Prepared)
+        .and_then(|op| op.search_target.as_ref().map(|proof| (op.target_path.clone(), proof.clone())));
+    if let Some((path, proof)) = scoped {
+        drop(documents);
+        let lane = state.path_lanes().acquire(&path);
+        let _path_lane = lane.lock();
+        if proof.open().is_err() {
+            cleanup_own_open_op(state, caller, op_id)?;
+            return Err(OpenDocumentError::superseded(op_id));
+        }
+        return commit_open_locked(lock_documents(state)?, caller, op_id);
+    }
+    commit_open_locked(documents, caller, op_id)
+}
+
+fn commit_open_locked(
+    mut documents: MutexGuard<'_, Documents>,
+    caller: &str,
+    op_id: Uuid,
+) -> Result<OpenCommitResult, OpenDocumentError> {
     if !documents.contains_window(&caller.to_owned()) {
         return Err(OpenDocumentError::recovery_error(
             "caller window is not registered",
@@ -545,7 +567,7 @@ pub fn prepare_routed_open_core(
     caller: &str,
     op_id: Uuid,
 ) -> Result<OpenDocumentResult, OpenDocumentError> {
-    let canonical_target = {
+    let (canonical_target, search_target) = {
         let mut documents = lock_documents(state)?;
         match documents.validate_and_rebind_routed_op(op_id, &caller.to_owned()) {
             Ok(()) => {}
@@ -567,6 +589,7 @@ pub fn prepare_routed_open_core(
             .pending_op(&op_id)
             .expect("validated op exists");
         let canonical_target = op.target_path.clone();
+        let search_target = op.search_target.clone();
 
         let is_owned_by_other = documents
             .owner_of(&canonical_target)
@@ -591,7 +614,7 @@ pub fn prepare_routed_open_core(
             });
         }
 
-        canonical_target
+        (canonical_target, search_target)
     };
 
     let lane_guard = state.path_lanes().acquire(&canonical_target);
@@ -623,11 +646,15 @@ pub fn prepare_routed_open_core(
         }
     }
 
-    let read = match read_markdown(&canonical_target) {
+    let read = match search_target {
+        Some(target) => target.read(&canonical_target).map_err(|error| error.to_string()),
+        None => read_markdown(&canonical_target).map_err(|error| error.to_string()),
+    };
+    let read = match read {
         Ok(read) => read,
         Err(err) => {
             cleanup_own_open_op(state, caller, op_id)?;
-            return Err(OpenDocumentError::read_failed(err));
+            return Err(OpenDocumentError::read_failed_message(err));
         }
     };
 
@@ -1133,6 +1160,7 @@ mod tests {
                     target_path: file.clone(),
                     kind: DocumentOpKind::SaveAs,
                     phase: DocumentOpPhase::Reserved,
+                    search_target: None,
                     candidate: None,
                 })
                 .expect("insert SaveAs op");
@@ -1193,6 +1221,7 @@ mod tests {
                 target_path: target.clone(),
                 kind: DocumentOpKind::Open,
                 phase: DocumentOpPhase::Reserved,
+                search_target: None,
                 candidate: None,
             })
             .expect("insert Reserved op");
@@ -1411,6 +1440,7 @@ mod tests {
                         target_path: target,
                         kind,
                         phase: DocumentOpPhase::Reserved,
+                        search_target: None,
                         candidate: None,
                     })
                     .expect("insert op");
@@ -1456,6 +1486,7 @@ mod tests {
                     target_path: file,
                     kind: DocumentOpKind::Open,
                     phase: DocumentOpPhase::Reserved,
+                    search_target: None,
                     candidate: None,
                 })
                 .expect("insert Open op");
@@ -1510,6 +1541,7 @@ mod tests {
             kind,
             phase,
             candidate,
+            ..
         } = op_of(&state, op_id).expect("op exists");
         assert_eq!(id, op_id);
         assert_eq!(window, "editor-1");
@@ -1693,6 +1725,7 @@ mod tests {
                 target_path: target.clone(),
                 kind: DocumentOpKind::Open,
                 phase: DocumentOpPhase::Routed,
+                search_target: None,
                 candidate: None,
             })
             .unwrap();
@@ -1736,6 +1769,7 @@ mod tests {
                 target_path: target.clone(),
                 kind: DocumentOpKind::Open,
                 phase: DocumentOpPhase::Routed,
+                search_target: None,
                 candidate: None,
             })
             .unwrap();
@@ -1796,6 +1830,7 @@ mod tests {
                 target_path: target.clone(),
                 kind: DocumentOpKind::Open,
                 phase: DocumentOpPhase::Routed,
+                search_target: None,
                 candidate: None,
             })
             .unwrap();
@@ -1829,6 +1864,7 @@ mod tests {
                 target_path: target.clone(),
                 kind: DocumentOpKind::Open,
                 phase: DocumentOpPhase::Routed,
+                search_target: None,
                 candidate: None,
             })
             .unwrap();
@@ -1866,6 +1902,7 @@ mod tests {
                 target_path: target.clone(),
                 kind: DocumentOpKind::Open,
                 phase: DocumentOpPhase::Reserved,
+                search_target: None,
                 candidate: None,
             })
             .unwrap();
@@ -1876,6 +1913,7 @@ mod tests {
                 target_path: target.clone(),
                 kind: DocumentOpKind::Open,
                 phase: DocumentOpPhase::Routed,
+                search_target: None,
                 candidate: None,
             })
             .unwrap();

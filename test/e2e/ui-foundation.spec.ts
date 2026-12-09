@@ -225,13 +225,15 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
     await browser.saveScreenshot('/tmp/alizarin-ui-titlebar.png')
   })
 
-  it('opens the overflow menu with six commands, Alizarin styling, and closes on Escape', async () => {
+  it('opens the overflow menu with the writing commands, Alizarin styling, and closes on Escape', async () => {
     await openOverflowMenu()
 
     const menu = await $('[data-testid="document-menu"]')
     assert.equal(await menu.getAttribute('role'), 'menu')
     const items = await menu.$$('[role="menuitem"]')
-    assert.equal(items.length, 6, 'menu must render exactly six commands')
+    assert.equal(items.length, 8, 'menu must include Quick Open and Search in Folder')
+    assert.ok((await menu.getText()).includes('Quick Open'))
+    assert.ok((await menu.getText()).includes('Search in Folder'))
     const menuStyle = await computedStyles('[data-testid="document-menu"]', [
       'border-radius',
       'background-color',

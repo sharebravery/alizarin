@@ -30,6 +30,7 @@ export type Unsubscribe = () => void
 export type GenerationToken = number
 
 export interface DocumentPort {
+  captureImageAnchor?(point?: import('./image-import').InsertionPoint): import('./image-import').ImageAnchor | null
   /**
    * Read the live editor document as Markdown. Pulls on demand; never mirrored.
    * Explicit failure when the editor is unavailable - never synthetic empty text.
@@ -130,6 +131,8 @@ export type FindReplaceResult =
  * Replace and Replace All perform real document changes that fire `onUserEdit`.
  */
 export interface FindReplacePort {
+  /** Highlight one uniquely identifiable match in the current editor document. */
+  locate?(hint: import('./match-context').LiteralMatchContext): boolean
   /**
    * Set search query and replacement text.
    * Empty query clears highlights and search state.

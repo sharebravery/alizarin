@@ -63,6 +63,7 @@ export interface RoutedOpenPayload {
   externalRequestId?: number
   routeAdmissionId?: number
   expectedWindowInstance?: WindowInstanceId
+  search?: import('./directory-search').SearchDestination
 }
 
 export interface WorkspaceRevealPlan {
@@ -77,6 +78,8 @@ export interface WorkspaceRevealPlan {
 export type NativeCommand =
   | { kind: 'new-document' }
   | { kind: 'open-file' }
+  | { kind: 'quick-open' }
+  | { kind: 'search-folder' }
   | { kind: 'open-recent'; recentId: string }
   | { kind: 'clear-recent' }
   | { kind: 'save' }

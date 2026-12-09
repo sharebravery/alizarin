@@ -77,6 +77,7 @@ impl Documents {
                 epoch: 0,
                 active: None,
                 folder,
+                folder_revision: 0,
             },
         );
         Ok(())
@@ -359,6 +360,7 @@ pub struct WindowState {
     pub epoch: u64,
     pub active: Option<FileSession>,
     pub folder: Option<FolderContext>,
+    pub folder_revision: u64,
 }
 
 impl WindowState {
@@ -367,6 +369,7 @@ impl WindowState {
             epoch: 0,
             active: None,
             folder: None,
+            folder_revision: 0,
         }
     }
 }
@@ -448,6 +451,7 @@ pub struct PendingDocumentOp {
     pub target_path: PathBuf,
     pub kind: DocumentOpKind,
     pub phase: DocumentOpPhase,
+    pub(crate) search_target: Option<crate::directory_search::SearchOpenTarget>,
     pub candidate: Option<PendingFileCandidate>,
 }
 
@@ -531,6 +535,7 @@ mod tests {
             target_path: target.to_path_buf(),
             kind,
             phase,
+            search_target: None,
             candidate: None,
         }
     }
@@ -944,10 +949,12 @@ mod tests {
             epoch,
             active,
             folder,
+            folder_revision,
         } = WindowState::new();
         assert_eq!(epoch, 0);
         assert!(active.is_none());
         assert!(folder.is_none());
+        assert_eq!(folder_revision, 0);
 
         let a = path("a.md");
         let FileSession {
@@ -1001,6 +1008,7 @@ mod tests {
             kind,
             phase,
             candidate,
+            ..
         } = op(
             op_id,
             &w1,

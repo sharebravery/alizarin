@@ -138,6 +138,7 @@ pub fn materialize_untitled_flow(
     _app: &AppHandle,
     caller: &str,
     markdown: &str,
+    expected_epoch: Option<u64>,
 ) -> Result<MaterializeUntitledResult, MaterializeUntitledError> {
     // Step 1: short Documents lock - validate caller exists and require no active FileSession
     // BEFORE creating or resolving directories on disk.
@@ -146,7 +147,7 @@ pub fn materialize_untitled_flow(
         let window = docs.window(&caller.to_owned()).ok_or_else(|| {
             MaterializeUntitledError::recovery_error("caller window is not registered")
         })?;
-        if window.active.is_some() {
+        if window.active.is_some() || expected_epoch.is_some_and(|epoch| epoch != window.epoch) {
             return Ok(MaterializeUntitledResult::Superseded);
         }
         window.epoch

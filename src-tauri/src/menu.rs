@@ -17,6 +17,8 @@ pub const MENU_CLOSE_WINDOW: &str = "close-window";
 pub const MENU_SETTINGS: &str = "settings";
 pub const MENU_QUIT: &str = "quit";
 pub const MENU_FIND: &str = "find";
+pub const MENU_QUICK_OPEN: &str = "quick-open";
+pub const MENU_SEARCH_FOLDER: &str = "search-folder";
 pub const MENU_REPLACE: &str = "replace";
 pub const MENU_TOGGLE_SIDEBAR: &str = "toggle-sidebar";
 pub const MENU_VIEW_FILES: &str = "view-files";
@@ -49,6 +51,8 @@ pub enum NativeCommand {
     CloseWindow,
     Settings,
     Find,
+    QuickOpen,
+    SearchFolder,
     Replace,
     ToggleSidebar,
     ViewFiles,
@@ -86,6 +90,8 @@ pub fn parse_menu_id_to_command(menu_id: &str) -> Option<NativeCommand> {
         MENU_CLOSE_WINDOW => Some(NativeCommand::CloseWindow),
         MENU_SETTINGS => Some(NativeCommand::Settings),
         MENU_FIND => Some(NativeCommand::Find),
+        MENU_QUICK_OPEN => Some(NativeCommand::QuickOpen),
+        MENU_SEARCH_FOLDER => Some(NativeCommand::SearchFolder),
         MENU_REPLACE => Some(NativeCommand::Replace),
         MENU_TOGGLE_SIDEBAR => Some(NativeCommand::ToggleSidebar),
         MENU_VIEW_FILES => Some(NativeCommand::ViewFiles),
@@ -264,6 +270,12 @@ pub fn build_macos_menu_spec(
                 accelerator: Some("Cmd+O".to_string()),
                 enabled: true,
             },
+            MenuItemSpec::Item {
+                id: MENU_QUICK_OPEN.to_string(),
+                text: "Quick Open".to_string(),
+                accelerator: Some("Cmd+Shift+O".to_string()),
+                enabled: true,
+            },
             MenuItemSpec::Submenu {
                 title: "Open Recent".to_string(),
                 items: build_recent_submenu_spec(recent_items),
@@ -325,6 +337,12 @@ pub fn build_macos_menu_spec(
                 id: MENU_FIND.to_string(),
                 text: "Find".to_string(),
                 accelerator: Some("Cmd+F".to_string()),
+                enabled: true,
+            },
+            MenuItemSpec::Item {
+                id: MENU_SEARCH_FOLDER.to_string(),
+                text: "Search in Folder".to_string(),
+                accelerator: Some("Cmd+Shift+F".to_string()),
                 enabled: true,
             },
             MenuItemSpec::Item {
@@ -428,6 +446,12 @@ pub fn build_windows_menu_spec(
                 accelerator: Some("Ctrl+O".to_string()),
                 enabled: true,
             },
+            MenuItemSpec::Item {
+                id: MENU_QUICK_OPEN.to_string(),
+                text: "Quick Open".to_string(),
+                accelerator: Some("Ctrl+Shift+O".to_string()),
+                enabled: true,
+            },
             MenuItemSpec::Submenu {
                 title: "Open Recent".to_string(),
                 items: build_recent_submenu_spec(recent_items),
@@ -501,6 +525,12 @@ pub fn build_windows_menu_spec(
                 id: MENU_FIND.to_string(),
                 text: "Find".to_string(),
                 accelerator: Some("Ctrl+F".to_string()),
+                enabled: true,
+            },
+            MenuItemSpec::Item {
+                id: MENU_SEARCH_FOLDER.to_string(),
+                text: "Search in Folder".to_string(),
+                accelerator: Some("Ctrl+Shift+F".to_string()),
                 enabled: true,
             },
             MenuItemSpec::Item {
@@ -1252,7 +1282,16 @@ mod tests {
                 }
             );
             assert_eq!(
-                items[4],
+                items[2],
+                MenuItemSpec::Item {
+                    id: MENU_QUICK_OPEN.to_string(),
+                    text: "Quick Open".to_string(),
+                    accelerator: Some("Cmd+Shift+O".to_string()),
+                    enabled: true,
+                }
+            );
+            assert_eq!(
+                items[5],
                 MenuItemSpec::Item {
                     id: MENU_SAVE.to_string(),
                     text: "Save".to_string(),
@@ -1261,7 +1300,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                items[5],
+                items[6],
                 MenuItemSpec::Item {
                     id: MENU_SAVE_AS.to_string(),
                     text: "Save As…".to_string(),
@@ -1270,7 +1309,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                items[7],
+                items[8],
                 MenuItemSpec::Item {
                     id: MENU_EXPORT_HTML.to_string(),
                     text: "Export as HTML…".to_string(),
@@ -1279,7 +1318,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                items[8],
+                items[9],
                 MenuItemSpec::Item {
                     id: MENU_EXPORT_PDF.to_string(),
                     text: "Export as PDF…".to_string(),
@@ -1288,7 +1327,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                items[9],
+                items[10],
                 MenuItemSpec::Item {
                     id: MENU_PRINT.to_string(),
                     text: "Print…".to_string(),
@@ -1297,7 +1336,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                items[11],
+                items[12],
                 MenuItemSpec::Item {
                     id: MENU_CLOSE_WINDOW.to_string(),
                     text: "Close Window".to_string(),
@@ -1320,6 +1359,15 @@ mod tests {
             );
             assert_eq!(
                 items[9],
+                MenuItemSpec::Item {
+                    id: MENU_SEARCH_FOLDER.to_string(),
+                    text: "Search in Folder".to_string(),
+                    accelerator: Some("Cmd+Shift+F".to_string()),
+                    enabled: true,
+                }
+            );
+            assert_eq!(
+                items[10],
                 MenuItemSpec::Item {
                     id: MENU_REPLACE.to_string(),
                     text: "Replace".to_string(),
@@ -1416,7 +1464,16 @@ mod tests {
                 }
             );
             assert_eq!(
-                items[7],
+                items[2],
+                MenuItemSpec::Item {
+                    id: MENU_QUICK_OPEN.to_string(),
+                    text: "Quick Open".to_string(),
+                    accelerator: Some("Ctrl+Shift+O".to_string()),
+                    enabled: true,
+                }
+            );
+            assert_eq!(
+                items[8],
                 MenuItemSpec::Item {
                     id: MENU_EXPORT_HTML.to_string(),
                     text: "Export as HTML…".to_string(),
@@ -1425,7 +1482,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                items[8],
+                items[9],
                 MenuItemSpec::Item {
                     id: MENU_EXPORT_PDF.to_string(),
                     text: "Export as PDF…".to_string(),
@@ -1434,7 +1491,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                items[9],
+                items[10],
                 MenuItemSpec::Item {
                     id: MENU_PRINT.to_string(),
                     text: "Print…".to_string(),
@@ -1443,7 +1500,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                items[11],
+                items[12],
                 MenuItemSpec::Item {
                     id: MENU_SETTINGS.to_string(),
                     text: "Settings…".to_string(),
@@ -1453,7 +1510,7 @@ mod tests {
             );
 
             assert_eq!(
-                items[12],
+                items[13],
                 MenuItemSpec::Item {
                     id: MENU_CLOSE_WINDOW.to_string(),
                     text: "Close Window".to_string(),
@@ -1462,7 +1519,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                items[14],
+                items[15],
                 MenuItemSpec::Item {
                     id: MENU_QUIT.to_string(),
                     text: "Exit".to_string(),

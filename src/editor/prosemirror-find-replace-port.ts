@@ -16,6 +16,8 @@
  * changes through ProseMirror transactions, triggering existing `onUserEdit`.
  */
 
+import { TextSelection } from '@milkdown/kit/prose/state'
+import { matchesContext, type LiteralMatchContext } from './match-context'
 import type { Editor } from '@milkdown/kit/core'
 import { EditorStatus, editorViewCtx } from '@milkdown/kit/core'
 import {
@@ -68,6 +70,34 @@ export class ProseMirrorFindReplacePort implements FindReplacePort {
         message: error instanceof Error ? error.message : String(error),
       }
     }
+  }
+
+  locate(hint: LiteralMatchContext): boolean {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) return false
+    return this.editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx)
+      const state = view.state
+      const query = new SearchQuery({ search: hint.query, literal: true })
+      let unique: { from: number; to: number } | null = null
+      let start = 0
+      while (start < state.doc.content.size) {
+        const match = query.findNext(state, start)
+        if (!match) break
+        start = match.to
+        const from = state.doc.resolve(match.from)
+        const to = state.doc.resolve(match.to)
+        if (!from.sameParent(to)) continue
+        const parent = from.parent
+        const before = parent.textBetween(Math.max(0, from.parentOffset - 96), from.parentOffset)
+        const after = parent.textBetween(to.parentOffset, Math.min(parent.content.size, to.parentOffset + 96))
+        if (!matchesContext(before, after, hint)) continue
+        if (unique) return false
+        unique = match
+      }
+      if (!unique || view.state !== state) return false
+      view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, unique.from, unique.to)).scrollIntoView())
+      return true
+    })
   }
 
   findNext(): FindReplaceResult {
