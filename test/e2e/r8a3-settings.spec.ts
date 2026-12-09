@@ -18,6 +18,7 @@ interface PreferencesV1 {
   showWordCount: boolean
   rememberSidebarState: boolean
   workspaceFolder: string | null
+  language: 'system' | 'en' | 'zh-CN'
   effectiveLanguage: 'en' | 'zh-CN'
 }
 
@@ -60,10 +61,13 @@ async function getWindowEpoch(callerLabel: string, targetLabel: string): Promise
 }
 
 describe('R8A3 Settings + Live Appearance Acceptance', () => {
+  let initialLanguage: PreferencesV1['language']
+
   before(async () => {
     await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
     const shell = await $('[data-testid="alizarin-shell"]')
     await shell.waitForExist({ timeout: 15000 })
+    initialLanguage = (await invokeGetPreferences('main')).language
   })
 
   it('1. focuses Settings, isolates background controls, and restores the menu trigger on Escape', async () => {
@@ -303,18 +307,27 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     }
 
     await chooseLanguage('system')
+    await browser.waitUntil(async () => (await invokeGetPreferences('main')).language === 'system')
+    const { effectiveLanguage } = await invokeGetPreferences('main')
+    await browser.waitUntil(async () =>
+      (await browser.execute(() => document.documentElement.lang)) === effectiveLanguage
+      && (await browser.tauri.execute(() => document.documentElement.lang, editorInSecond)) === effectiveLanguage,
+    )
+    assert.equal(await $('[data-testid="editor-pane"]').getAttribute('aria-label'), effectiveLanguage === 'zh-CN' ? '编辑器' : 'Editor')
+    assert.deepEqual(await readEditor(), before)
+    assert.equal(await query.getValue(), 'language')
     await browser.keys([Key.Escape])
     await dialog.waitForDisplayed({ reverse: true })
     await destroyEditorWindow(secondLabel)
   })
 
   after(async () => {
-    // Restore canonical default preferences
+    // Restore the shared run's initial language for subsequent specs.
     await browser.tauri.execute(
-      (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }) =>
+      (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, language: PreferencesV1['language']) =>
         tauri.core.invoke('update_preferences', {
           update: {
-            language: 'system',
+            language,
             theme: 'pure',
             editorTextSize: 16,
             showWordCount: false,
@@ -322,13 +335,17 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
           },
         }),
       withExecuteOptions({ windowLabel: 'main' }),
+      initialLanguage,
     )
+    const { effectiveLanguage } = await invokeGetPreferences('main')
     await browser.waitUntil(
       async () => {
-        const theme = await browser.execute(() => document.documentElement.dataset.theme)
-        return theme === 'pure'
+        return browser.execute((language) => (
+          document.documentElement.dataset.theme === 'pure'
+          && document.documentElement.lang === language
+        ), effectiveLanguage)
       },
-      { timeout: 5000, timeoutMsg: 'theme must restore to pure' },
+      { timeout: 5000, timeoutMsg: 'theme and initial language must restore' },
     )
   })
 })

@@ -12,8 +12,10 @@
 // step does not need to resolve WebdriverIO's global types; wdio validates it
 // at load time.
 import fs from 'node:fs'
+import net, { type AddressInfo } from 'node:net'
 import path from 'node:path'
 import os from 'node:os'
+import { SevereServiceError } from 'webdriverio'
 
 const isWindows = process.platform === 'win32'
 const appBinaryPath = `./src-tauri/target/debug/${isWindows ? 'alizarin.exe' : 'alizarin'}`
@@ -29,20 +31,37 @@ function getE2EDataDir(): string {
   } else if (process.platform === 'win32') {
     return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'com.alizarin.editor.e2e')
   } else {
-    return path.join(os.homedir(), '.config', 'com.alizarin.editor.e2e')
+    return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'com.alizarin.editor.e2e')
   }
+}
+
+// Check the port before the service starts the binary. Otherwise the service
+// can mistake an older app listening on its default port for this run's app.
+function selectEmbeddedPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const listener = net.createServer()
+    listener.once('error', reject)
+    listener.listen(Number(process.env.TAURI_WEBDRIVER_PORT ?? 0), '127.0.0.1', () => {
+      const { port } = listener.address() as AddressInfo
+      listener.close((error) => error ? reject(error) : resolve(port))
+    })
+  })
 }
 
 export const config = {
   runner: 'local',
-  onPrepare: function () {
-    const dir = getE2EDataDir()
-    if (fs.existsSync(dir)) {
-      try {
-        fs.rmSync(dir, { recursive: true, force: true })
-      } catch (err) {
-        console.warn('Failed to clean E2E data dir:', err)
-      }
+  async onPrepare() {
+    try {
+      process.env.TAURI_WEBDRIVER_PORT = String(await selectEmbeddedPort())
+      const dir = getE2EDataDir()
+      fs.rmSync(dir, { recursive: true, force: true })
+      fs.mkdirSync(dir, { recursive: true })
+      // English copy assertions share this test-only initial preference.
+      fs.writeFileSync(path.join(dir, 'preferences.json'), JSON.stringify({
+        preferences: { schemaVersion: 1, preferences: { language: 'en' } },
+      }))
+    } catch (error) {
+      throw new SevereServiceError(`Could not initialize the isolated desktop run: ${error}`)
     }
   },
   // Explicit order: the whole suite shares ONE app instance, so windows.spec
