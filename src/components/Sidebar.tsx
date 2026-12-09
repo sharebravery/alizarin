@@ -1,9 +1,10 @@
 import { useText } from '@/lib/locale'
-import { Folder, ListTree, Settings } from 'lucide-react'
+import { Folder, ListTree, Plus, Settings } from 'lucide-react'
 import { useRef } from 'react'
 import { useUiStore, type SidebarView } from '@/stores/ui-store'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { FilesSidebar, type FilesSidebarProps } from '@/components/FilesSidebar'
 import { OutlineSidebar } from '@/components/OutlineSidebar'
 import { useLifecycleCopy } from '@/lifecycle/copy'
@@ -51,6 +52,7 @@ function BrandMark() {
 
 export interface SidebarProps extends FilesSidebarProps {
   outlinePort?: OutlinePort | null
+  onNewDocument: () => void
   onOpenSettings?: () => void
   onViewChange?: (view: SidebarView) => void
   onResizeEnd?: (width: number) => void
@@ -67,6 +69,7 @@ export function Sidebar({
   onOpenInNewWindow,
   onRecoveryError,
   outlinePort,
+  onNewDocument,
   onOpenSettings,
   onViewChange,
   onResizeEnd,
@@ -90,21 +93,45 @@ export function Sidebar({
       data-testid="sidebar"
     >
       <SidebarResizeHandle onResizeEnd={onResizeEnd} />
+      <div
+        className={`flex h-[var(--titlebar-height)] shrink-0 items-center justify-between px-3 text-foreground ${isMac ? 'pl-20' : ''}`}
+        data-tauri-drag-region
+      >
+        <span className="pointer-events-none flex items-center gap-1.5">
+          <BrandMark />
+          <span className="text-[11px] font-semibold">Alizarin</span>
+        </span>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={lifecycleCopy.documentMenu.newDocument}
+                aria-keyshortcuts={isMac ? 'Meta+N' : 'Control+N'}
+                data-testid="sidebar-new-document"
+                className="shrink-0 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                onClick={onNewDocument}
+              >
+                <Plus aria-hidden="true" className="size-3.5" />
+              </Button>
+            }
+          />
+          <TooltipContent side="bottom">
+            <span className="grid">
+              <span>{lifecycleCopy.documentMenu.newDocument} · {isMac ? '⌘N' : 'Ctrl+N'}</span>
+              <span>{lifecycleCopy.documentMenu.newDocumentDestination}</span>
+            </span>
+          </TooltipContent>
+        </Tooltip>
+      </div>
       <Tabs
         value={sidebarView}
         onValueChange={handleTabChange}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <SidebarHeader className="shrink-0 gap-1 p-0 pb-2">
-          <div
-            className={`flex h-[var(--titlebar-height)] items-center px-3 text-foreground ${isMac ? 'pl-20' : ''}`}
-            data-tauri-drag-region
-          >
-            <span className="pointer-events-none flex items-center gap-1.5">
-              <BrandMark />
-              <span className="text-[11px] font-semibold">Alizarin</span>
-            </span>
-          </div>
+        <SidebarHeader className="shrink-0 p-0 pt-1 pb-2">
           <TabsList className="mx-2" aria-label={text('Sidebar views')}>
             {TABS.map(({ id, label, Icon }) => (
               <TabsTrigger

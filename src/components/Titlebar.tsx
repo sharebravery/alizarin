@@ -1,7 +1,7 @@
 import { useText, useUiLanguage } from '@/lib/locale'
 import { useRef, useState } from 'react'
 import type { SearchMode } from '@/platform/directory-search'
-import { Ellipsis, PanelLeftClose, PanelLeftOpen, Plus, TriangleAlert } from 'lucide-react'
+import { Ellipsis, PanelLeftClose, PanelLeftOpen, TriangleAlert } from 'lucide-react'
 import { useUiStore } from '@/stores/ui-store'
 import { useLifecycleCopy } from '@/lifecycle/copy'
 import type { DocumentLifecycleState } from '@/lifecycle/document-lifecycle-controller'
@@ -185,25 +185,6 @@ export function Titlebar({
             }
           />
           <TooltipContent>{text('Toggle sidebar')} · {isMac ? '⇧⌘L' : 'Ctrl+Shift+L'}</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={lifecycleCopy.documentMenu.newDocument}
-                aria-keyshortcuts={isMac ? 'Meta+N' : 'Control+N'}
-                data-testid="titlebar-new-document"
-                className="size-8 shrink-0 text-muted-foreground"
-                onClick={onNewDocument}
-              >
-                <Plus aria-hidden="true" className="size-4" />
-              </Button>
-            }
-          />
-          <TooltipContent side="bottom">{lifecycleCopy.documentMenu.newDocument} · {shortcut.newDocument}</TooltipContent>
         </Tooltip>
       </div>
 

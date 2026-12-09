@@ -1841,6 +1841,7 @@ function App() {
           onOpenInNewWindow={handleOpenInNewWindow}
           onRecoveryError={handleReportRecoveryError}
           outlinePort={outlinePort}
+          onNewDocument={handleNewDocument}
           onOpenSettings={handleOpenSettings}
           onViewChange={handleSidebarViewChange}
           onResizeEnd={handleSidebarResizeEnd}

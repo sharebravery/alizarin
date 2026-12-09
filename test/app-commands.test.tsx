@@ -329,12 +329,22 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
     expect(mockedReportWindowReady).toHaveBeenCalledWith()
   })
 
-  it.each(['main', 'editor-1'])('the titlebar New button uses the shared command in %s', async (label) => {
+  it.each(['main', 'editor-1'])('the sidebar New button uses the shared command in %s', async (label) => {
     mockedIdentity.mockResolvedValue({ label, bootstrapTicket: label === 'main' ? 1 : undefined })
     await renderApp()
+    await act(async () => useUiStore.getState().setSidebarOpen(false))
 
-    const button = container.querySelector<HTMLButtonElement>('[data-testid="titlebar-new-document"]')
+    const quickNew = '[data-testid="sidebar-new-document"]'
+    expect(container.querySelector(quickNew)?.closest('[inert]')).toBeTruthy()
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sidebar-toggle"]')?.click()
+      await flushTicks()
+    })
+
+    const button = container.querySelector<HTMLButtonElement>(quickNew)
     expect(button?.getAttribute('aria-label')).toBe('New Document')
+    expect(button?.closest('[inert], [role="tablist"], [role="tabpanel"], header')).toBeNull()
+    expect(container.querySelectorAll('button[aria-label="New Document"]')).toHaveLength(1)
     await act(async () => {
       button?.click()
       await flushTicks()

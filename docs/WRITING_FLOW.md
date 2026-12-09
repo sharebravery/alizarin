@@ -1,6 +1,6 @@
 # 快速新建、目录搜索和本地插图
 
-- 标题栏的「＋」、File → New 和 Cmd/Ctrl+N 共用现有新建命令。主窗口先保护正在编辑的稿件。文件窗口把新建请求交给 Workspace，首个实际编辑按原有 Untitled 流程自动落盘。Files 树的新建仍以选中的目录为准。
+- 侧栏顶部的「＋」、File → New 和 Cmd/Ctrl+N 共用现有新建命令。侧栏收起时可用菜单和快捷键。主窗口先保护正在编辑的稿件。文件窗口把新建请求交给 Workspace，首次实际编辑时保存到默认工作区。Files 树的新建仍以选中的目录为准。
 - 快速打开（Cmd/Ctrl+Shift+O）按文件名和相对路径查找。空查询按最近打开顺序显示当前目录内仍可用的文档。搜索目录正文（Cmd/Ctrl+Shift+F）按原文搜索，显示相对父目录、摘要和行列。↑、↓、Enter 和 Esc 由共享弹层处理。Cmd/Ctrl+F 继续查找当前文档。
 - 每个查询绑定来源窗口实例和目录版本。扫描启动时使用当前 FolderContext 或有效 Workspace，跳过符号链接和重解析点，并限制并发、目录深度、条目、读取字节和结果数。打开结果走已有窗口路由。正文定位等待目标会话提交，再由目标编辑器查找可唯一识别的匹配。链接地址、标记语法等在可视模式中无法定位的匹配会保留打开的文档并显示匹配已更改。应用自身保存造成的原子替换可通过同一活跃 FileSession 的已保存基线确认。
 - 粘贴或拖入本地栅格后，Alizarin 验证实际图像，在文档目录的 `assets/` 下以独占名称发布已完整写入的文件，再通过一次可撤销的编辑事务插入相对引用。一次手势支持最多四张图片，共 8 MiB。有效图片可触发 Untitled 首写。手势捕获当时的文档、编辑器和插入点，迟到的结果只会作用于仍然匹配的目标。
@@ -25,7 +25,7 @@
 
 - [16px 改前](../test-results/writing-flow/evidence/before-16px.png)和 [16px 改后](../test-results/writing-flow/evidence/after-16px.png)
 - [24px 窄窗改前](../test-results/writing-flow/evidence/before-24px.png)和 [24px 窄窗改后](../test-results/writing-flow/evidence/after-24px.png)
-- [24px 窄窗表格与代码](../test-results/writing-flow/evidence/after-24px-table-code.png) · [窄窗新建提示](../test-results/writing-flow/evidence/new-tooltip-zh-720.png) · [窄窗中文全文搜索](../test-results/writing-flow/evidence/folder-search-zh-720.png)
+- [24px 窄窗表格与代码](../test-results/writing-flow/evidence/after-24px-table-code.png) · [窄窗侧栏新建按钮](../test-results/writing-flow/sidebar-new/evidence/after-minimum-en.png) · [外部目录中的中文新建提示](../test-results/writing-flow/sidebar-new/evidence/after-minimum-zh-external.png) · [窄窗中文全文搜索](../test-results/writing-flow/evidence/folder-search-zh-720.png)
 - [改前测量](../test-results/writing-flow/evidence/before-measurements.json)和 [改后测量](../test-results/writing-flow/evidence/after-measurements.json)
 
 ## 参考与以后可评估的细节
@@ -49,7 +49,8 @@ WKWebView 的真实拖放在 Retina 下复现了落点缩小一半。Wry 0.55.1 
 | 定向 WKWebView 回归 | 两种搜索模式、中英文件名、同名相对路径、目录切换和失效结果、目标窗口定位、从外部窗口新建与 Workspace 实际落盘均通过。各自定向运行的编辑器、菜单及 Files 规格也通过。 |
 | 共享 macOS WKWebView 回归 | 最终 13 个规格、46 项通过。首轮菜单用例仍断言六个命令，已补上两个搜索入口。首轮窗口关闭切换和 Files Esc 检查随后通过定向复测与第二轮共享回归。 |
 | 原生输入 | 使用系统剪贴板粘贴 PNG，复核自动落盘、字节一致、撤销保留附件和普通文本粘贴。真实 AppKit 拖放覆盖可视、源码、单独文件窗口和标题栏外部落点。替换为符号链接的 `assets/` 拒绝写入，稿件和外部目录得到保留。真实右键打开 Files 根菜单，Esc 回到编辑器后可直接粘贴。 |
-| 生产包 | arm64 应用与 ZIP 在本地构建，压缩包、应用标识、图标及文件关联均已核对。应用使用 linker ad hoc 签名，严格签名和 Gatekeeper 校验未通过。 |
+| 侧栏新建 | macOS 实机在 720×480 窗口、200 px 侧栏上复核了原生窗控、拖窗、侧栏调整、键盘焦点和触发、收起后新建、外部目录提示及首次编辑保存位置。目录右键新建仍写入所选目录。 [实机日志](../test-results/writing-flow/sidebar-new/logs/native-wdio.log) |
+| 生产包 | macOS arm64 App 本机 ad hoc 签名，原包与 ZIP 解压副本均通过 `codesign --verify --deep --strict`，并分别启动、显示窗口和正常退出。新版 App 为 16,123,214 字节，ZIP 为 4,500,573 字节。 [签名和启动日志](../test-results/writing-flow/sidebar-new/logs/package-verification.log) · [体积对比](../test-results/writing-flow/sidebar-new/logs/package-comparison.txt) |
 | Windows | Windows 文件句柄、无重解析点遍历及独占重命名实现通过单独的 Windows 目标编译。WebView2 窗口和实际拖放待 Windows 实机验证。 |
 
 [共享桌面回归](../test-results/writing-flow/logs/wdio-shared-final.log) · [本地生产应用](<../src-tauri/target/release/bundle/macos/Alizarin.app>) · [本地生产 ZIP](../test-results/writing-flow/Alizarin-macOS-arm64.zip) · [包隔离检查](../test-results/writing-flow/logs/package-isolation.log) · [原生输入日志](../test-results/writing-flow/logs/wdio-native-handoff-2.log) · [剪贴板截图](../test-results/writing-flow/evidence/native-screenshot-pasted.png) · [源码落图](../test-results/writing-flow/evidence/native-source-drop.png) · [独立窗口落图](../test-results/writing-flow/evidence/native-secondary-drop.png)

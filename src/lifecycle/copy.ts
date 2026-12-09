@@ -15,6 +15,7 @@ export const lifecycleCopy = {
   documentMenu: {
     openMenu: 'Document menu',
     newDocument: 'New Document',
+    newDocumentDestination: 'Saves to the default Workspace on first edit.',
     openFile: 'Open File…',
     save: 'Save',
     saveAs: 'Save As…',
@@ -132,6 +133,7 @@ const simplifiedChinese: typeof lifecycleCopy = {
   documentMenu: {
     openMenu: '文档菜单',
     newDocument: '新建文档',
+    newDocumentDestination: '首次编辑时保存到默认工作区。',
     openFile: '打开文件…',
     save: '保存',
     saveAs: '另存为…',

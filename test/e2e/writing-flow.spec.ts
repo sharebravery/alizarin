@@ -132,7 +132,9 @@ describe('Writing flow in the desktop app', () => {
     await browser.tauri.switchWindow(secondary)
     await browser.waitUntil(() => browser.execute(() => window.getSelection()?.toString() === 'Keep this external draft.'))
     assert.equal((await browser.tauri.listWindows()).length, 2)
-    const newButton = $('[data-testid="titlebar-new-document"]')
+    const sidebarToggle = $('[data-testid="sidebar-toggle"]')
+    if (await sidebarToggle.getAttribute('aria-pressed') !== 'true') await sidebarToggle.click()
+    const newButton = $('[data-testid="sidebar-new-document"]')
     await newButton.click()
 
     await browser.tauri.switchWindow('main')
