@@ -1,0 +1,18 @@
+# macOS arm64 native dependency notices
+
+The following licenses cover the native dependencies distributed with Alizarin.
+The crate links provide the exact upstream source, including for dependencies
+distributed under the Mozilla Public License 2.0.
+
+{{#each licenses}}
+## {{name}} ({{id}})
+
+{{#each used_by}}
+- [{{crate.name}} {{crate.version}}](https://crates.io/api/v1/crates/{{crate.name}}/{{crate.version}}/download)
+{{/each}}
+
+```text
+{{{text}}}
+```
+
+{{/each}}

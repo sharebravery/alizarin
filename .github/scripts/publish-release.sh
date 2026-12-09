@@ -33,7 +33,16 @@ matches="$(gh api --paginate --slurp "$releases?per_page=100" |
   jq --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)]')"
 case "$(jq 'length' <<< "$matches")" in
   0)
-    notes="macOS Apple Silicon build. The app is ad hoc signed and has no Apple notarization.
+    notes="## Alizarin desktop preview
+
+This build is for Apple Silicon. Download the macOS arm64 ZIP and SHA256SUMS
+into the same folder, then run shasum -a 256 -c SHA256SUMS. Extract the ZIP
+to get Alizarin.app and its license notices.
+
+The app targets macOS 14 or later. Desktop testing has been on macOS 26.6.
+The app is ad hoc signed without Apple notarization, so Gatekeeper may block
+it. [Apple's downloaded-app guidance](https://support.apple.com/en-us/102445)
+and the repository README cover the macOS prompt and source build option.
 
 $marker"
     release="$(gh api --method POST "$releases" \

@@ -73,6 +73,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
+          components: rust-docs
+
+      - name: Install native license reporter
+        run: |
+          directory="$RUNNER_TEMP/cargo-about"
+          mkdir -p "$directory"
+          cd "$directory"
+          archive=cargo-about-0.9.3-aarch64-apple-darwin.tar.gz
+          curl --fail --silent --show-error --location --output "$archive" \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$archive"
+          printf '%s  %s\n' 45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349 "$archive" |
+            shasum -a 256 -c -
+          tar -xzf "$archive"
+          echo "$directory/${archive%.tar.gz}" >> "$GITHUB_PATH"
 
       - run: pnpm install --frozen-lockfile
 

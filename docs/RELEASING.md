@@ -47,8 +47,9 @@ active publisher to stop before editing an unfinished draft.
 ## Assets and platform coverage
 
 The release assets list contains `Alizarin-vX.Y.Z-macos-arm64-adhoc.zip`
-and `SHA256SUMS`. The ZIP contains `Alizarin.app` at its root. Download both
-files into the same directory and run `shasum -a 256 -c SHA256SUMS`.
+and `SHA256SUMS`. The ZIP contains `Alizarin.app`, the project license and
+third-party notices at its root. Download both files into the same directory
+and run `shasum -a 256 -c SHA256SUMS`.
 The workflow strictly verifies the app's ad hoc signature before archiving
 and after extraction. The signature has no Apple Developer ID or notarization
 ticket. If Gatekeeper warns or blocks the downloaded app, see
@@ -69,6 +70,8 @@ same packaging script as CI after `pnpm install --frozen-lockfile`:
 
 ```sh
 rustup target add aarch64-apple-darwin
+rustup component add rust-docs
+cargo install cargo-about --version 0.9.3 --locked
 output="$(mktemp -d)"
 CARGO_TARGET_DIR="$output/target.noindex" bash .github/scripts/package-macos.sh \
   v0.1.0 "$output/files"
@@ -77,5 +80,7 @@ CARGO_TARGET_DIR="$output/target.noindex" bash .github/scripts/package-macos.sh 
 
 Use the version checked into your branch. The temporary directory contains the
 build and download files.
+For the source and license notices included in the ZIP, see
+[Third-party notices](../THIRD_PARTY_NOTICES.md).
 
 [Tauri CLI build reference](https://v2.tauri.app/reference/cli/#build)

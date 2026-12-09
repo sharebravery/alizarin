@@ -25,14 +25,16 @@ local `.md` or `.markdown` file.
 
 ## Download
 
-The first release target is **Apple Silicon on macOS 14 or later**. When a
-version is published, download the `Alizarin-vX.Y.Z-macos-arm64-adhoc.zip`
-asset from [GitHub Releases](https://github.com/sharebravery/alizarin/releases)
-and extract `Alizarin.app`. The ZIP and `SHA256SUMS` appear together.
+The desktop preview is available for **Apple Silicon**. It targets macOS 14
+or later. Desktop testing has been on macOS 26.6.
+Download the macOS arm64 ZIP and `SHA256SUMS` from the same release, run
+`shasum -a 256 -c SHA256SUMS`, then extract `Alizarin.app` from the ZIP.
+[GitHub Releases](https://github.com/sharebravery/alizarin/releases)
+
 The app is ad hoc signed and has no Developer ID or Apple notarization.
 macOS may warn that it cannot verify the developer or prevent the download
-from opening. See [Apple's guidance on downloaded apps](https://support.apple.com/en-us/102445)
-or build from source below.
+from opening. You can also build from source with the steps below.
+[Apple's guidance on downloaded apps](https://support.apple.com/en-us/102445)
 
 ## Preview or run locally
 
@@ -59,13 +61,13 @@ version for the commands above. For a local production build, run
 
 | Platform | Status |
 | --- | --- |
-| macOS 14 or later on Apple Silicon | Local arm64 production builds and WKWebView checks have run on macOS 26.6. Intel and macOS 14 runtime acceptance are pending. |
+| Apple Silicon | macOS 14 deployment target. Production builds and WKWebView checks have run on macOS 26.6. |
 | Windows 11 with Evergreen WebView2 | Manual native CI runs Rust tests. Real Windows 11 / WebView2 acceptance and installer signing are pending. |
 | Linux | Release support is deferred. |
 
-See [CI and release instructions](docs/RELEASING.md) for workflow triggers and
-release checks. See the [local release evidence](docs/RELEASE_READINESS.md) and the
-[historical R8 report](docs/R8_ACCEPTANCE_GATE_REPORT.md) for verification
-details. The [implementation plan](docs/R8_IMPLEMENTATION_PLAN.md) and
-[architecture reconciliation](docs/R8_ARCHITECTURE_RECONCILIATION.md) govern
-development.
+For workflow triggers and verification, see the [release instructions](docs/RELEASING.md).
+
+## License
+
+Alizarin is distributed under the MIT license. Third-party components retain
+their respective licenses. [Project license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

@@ -12,6 +12,7 @@ if [[ "$(uname -sm)" != "Darwin arm64" ]]; then
   exit 1
 fi
 
+command -v cargo-about > /dev/null || { echo "Install cargo-about 0.9.3 to generate native notices." >&2; exit 1; }
 node .github/scripts/check-release.mjs "$tag"
 target=aarch64-apple-darwin
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/src-tauri/target}"
@@ -36,9 +37,24 @@ verify_app "$app_bundle"
 archive="Alizarin-$tag-macos-arm64-adhoc.zip"
 stage="$(mktemp -d "$output/.package.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-ditto -c -k --sequesterRsrc --keepParent "$app_bundle" "$stage/$archive"
+distribution="$stage/distribution.noindex"
+notices="$distribution/Third-Party-Notices"
+mkdir -p "$notices"
+ditto "$app_bundle" "$distribution/Alizarin.app"
+cp LICENSE "$distribution/LICENSE"
+cp licenses/SHADCN.txt licenses/FORMAT.txt licenses/NATIVE-UPSTREAM.md dist/renderer-licenses.md "$notices/"
+cp node_modules/tailwindcss/LICENSE "$notices/TAILWIND-CSS.txt"
+cp node_modules/tw-animate-css/LICENSE "$notices/TW-ANIMATE-CSS.txt"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$notices/RUST-STANDARD-LIBRARY.html"
+cargo about generate --manifest-path src-tauri/Cargo.toml --config licenses/about.toml \
+  --locked --fail --features tauri/custom-protocol \
+  --output-file "$notices/native-licenses.md" licenses/native-licenses.hbs
+
+ditto -c -k --sequesterRsrc "$distribution" "$stage/$archive"
 ditto -x -k "$stage/$archive" "$stage/unpacked.noindex"
 verify_app "$stage/unpacked.noindex/Alizarin.app"
+cmp LICENSE "$stage/unpacked.noindex/LICENSE"
+diff -qr "$notices" "$stage/unpacked.noindex/Third-Party-Notices"
 
 (
   cd "$stage"

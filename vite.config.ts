@@ -20,6 +20,9 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [react(), tailwindcss()],
   clearScreen: false,
+  build: {
+    license: { fileName: 'renderer-licenses.md' },
+  },
   define: {
     __E2E__: JSON.stringify(mode === 'e2e'),
   },
