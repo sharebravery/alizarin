@@ -9,7 +9,8 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react'
-import { ChevronRight, FileText, Folder, FolderOpen } from 'lucide-react'
+import { ChevronRight, FileText, Folder, FolderOpen, Plus } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import {
   Collapsible,
   CollapsibleContent,
@@ -30,6 +31,7 @@ import {
   SidebarMenuSub,
   SidebarMenuSubItem,
 } from '@/components/ui/sidebar'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import {
   platform,
@@ -41,6 +43,7 @@ import type {
   FolderEntryOpenOutcome,
   TrashActiveDocumentOutcome,
 } from '@/lifecycle/document-lifecycle-controller'
+import { useLifecycleCopy } from '@/lifecycle/copy'
 
 /**
  * Alizarin Files tab (R8B2).
@@ -66,6 +69,8 @@ export type OpenInNewWindowSeam = (entryId: string) => void | Promise<void>
 
 export type FilesSidebarProps = {
   sessionId: string | null
+  isWorkspace?: boolean
+  onNewDocument?: () => void
   revealPlan?: import('@/platform/windows').WorkspaceRevealPlan | null
   onRevealHandled?: (plan: import('@/platform/windows').WorkspaceRevealPlan) => void
   onOpenFolderEntry: (entryId: string) => Promise<FolderEntryOpenOutcome>
@@ -242,6 +247,8 @@ function normalizeMarkdownName(
 export function FilesSidebar({
   rootMenuFocusRef,
   sessionId,
+  isWorkspace = false,
+  onNewDocument,
   revealPlan,
   onRevealHandled,
   onOpenFolderEntry,
@@ -1051,22 +1058,6 @@ export function FilesSidebar({
     }
   }, [])
 
-  if (folder === null) {
-    return (
-      <div className="px-2 py-1.5" data-testid="files-tab">
-        <p
-          className="m-0 text-[10.5px] leading-[1.5] text-faint"
-          data-testid="files-empty"
-        >
-          {text('No folder')}
-        </p>
-        {folderError !== null ? (
-          <InlineError testId="files-error">{folderError}</InlineError>
-        ) : null}
-      </div>
-    )
-  }
-
   const actions: TreeActions = {
     expanded,
     childrenByParent,
@@ -1098,79 +1089,138 @@ export function FilesSidebar({
         ? 'valid'
         : 'invalid'
       : undefined
+  const folderTitle = isWorkspace ? text('Workspace') : folder?.displayName
+  const heading = folderTitle && (
+    <h2
+      data-testid="files-folder-name"
+      className="truncate px-1 text-[10px] font-semibold text-muted-foreground"
+      title={folder?.displayName ?? folderTitle}
+    >
+      {folderTitle}
+    </h2>
+  )
+
+  function keepFocusOnContextClick(event: ReactMouseEvent) {
+    // A secondary press can focus the tab panel before contextmenu fires.
+    if (event.currentTarget.contains(event.target as Node) &&
+      (event.button === 2 || isMacContextClick(event))) {
+      event.preventDefault()
+    }
+  }
 
   return (
     <ContextMenu onOpenChange={rootMenuFocus.onOpenChange}>
-      <ContextMenuTrigger
-        className={cn(
-          'grow px-2 pb-2 outline-none',
-          rootDropState === 'valid' &&
-            'rounded-sm bg-accent ring-1 ring-inset ring-signal',
-          rootDropState === 'invalid' &&
-            'cursor-no-drop rounded-sm bg-muted ring-1 ring-inset ring-muted-foreground/60',
-        )}
-        data-testid="files-tab"
-        data-drop-state={rootDropState}
-        data-files-drop-kind="root"
-        onMouseDown={(event) => {
-          // A secondary press can focus the tab panel before contextmenu fires.
-          if (event.currentTarget.contains(event.target as Node) &&
-            (event.button === 2 || isMacContextClick(event))) {
-            event.preventDefault()
-          }
-        }}
-      >
-        <div className="flex flex-col gap-0.5">
-          <SidebarMenu>
-            <FolderHeader displayName={folder.displayName} />
-          </SidebarMenu>
-          {folderError !== null ? (
-            <InlineError testId="files-error">{folderError}</InlineError>
-          ) : null}
-          <SidebarMenu data-testid="files-tree">
-            {folder.children.map((child) => (
-              <SidebarMenuItem key={child.id}>
-                <FileTreeNode
-                  child={child}
-                  parentEntryId={null}
-                  actions={actions}
-                />
-              </SidebarMenuItem>
-            ))}
-            {inlineEdit !== null &&
-            inlineEdit.kind !== 'rename' &&
-            inlineEdit.parentEntryId === null ? (
-              <SidebarMenuItem>
-                <InlineEditorRow edit={inlineEdit} actions={actions} />
-              </SidebarMenuItem>
-            ) : null}
-          </SidebarMenu>
-          {entryError !== null ? (
-            <InlineError testId="files-error">{entryError}</InlineError>
-          ) : null}
+      {(heading || onNewDocument) && (
+        <div className="mx-2 mb-0.5 flex h-7 shrink-0 items-stretch gap-2" data-testid="files-toolbar">
+          {folder ? (
+            <ContextMenuTrigger
+              className="flex min-w-0 flex-1 items-center"
+              data-files-drop-kind="root"
+              onMouseDown={keepFocusOnContextClick}
+            >
+              {heading}
+            </ContextMenuTrigger>
+          ) : (
+            <div className="flex min-w-0 flex-1 items-center">{heading}</div>
+          )}
+          {onNewDocument && <WorkspaceNewButton isWorkspace={isWorkspace} onClick={onNewDocument} />}
         </div>
-      </ContextMenuTrigger>
-      <FilesContextMenuContent
-        kind="root"
-        focus={rootMenuFocus}
-        onCreateFile={() => beginCreate('create-file', null)}
-        onCreateFolder={() => beginCreate('create-folder', null)}
-      />
+      )}
+      {folder === null ? (
+        <div className="px-2 py-1.5" data-testid="files-tab">
+          <p className="m-0 text-[10.5px] leading-[1.5] text-faint" data-testid="files-empty">
+            {text('No folder')}
+          </p>
+          {folderError !== null && <InlineError testId="files-error">{folderError}</InlineError>}
+        </div>
+      ) : (
+        <ContextMenuTrigger
+          className={cn(
+            'grow px-2 pb-2 outline-none',
+            rootDropState === 'valid' &&
+              'rounded-sm bg-accent ring-1 ring-inset ring-signal',
+            rootDropState === 'invalid' &&
+              'cursor-no-drop rounded-sm bg-muted ring-1 ring-inset ring-muted-foreground/60',
+          )}
+          data-testid="files-tab"
+          data-drop-state={rootDropState}
+          data-files-drop-kind="root"
+          onMouseDown={keepFocusOnContextClick}
+        >
+          <div className="flex flex-col gap-0.5">
+            {folderError !== null ? (
+              <InlineError testId="files-error">{folderError}</InlineError>
+            ) : null}
+            <SidebarMenu data-testid="files-tree">
+              {folder.children.map((child) => (
+                <SidebarMenuItem key={child.id}>
+                  <FileTreeNode
+                    child={child}
+                    parentEntryId={null}
+                    actions={actions}
+                  />
+                </SidebarMenuItem>
+              ))}
+              {inlineEdit !== null &&
+              inlineEdit.kind !== 'rename' &&
+              inlineEdit.parentEntryId === null ? (
+                <SidebarMenuItem>
+                  <InlineEditorRow edit={inlineEdit} actions={actions} />
+                </SidebarMenuItem>
+              ) : null}
+            </SidebarMenu>
+            {entryError !== null ? (
+              <InlineError testId="files-error">{entryError}</InlineError>
+            ) : null}
+          </div>
+        </ContextMenuTrigger>
+      )}
+      {folder !== null && (
+        <FilesContextMenuContent
+          kind="root"
+          focus={rootMenuFocus}
+          onCreateFile={() => beginCreate('create-file', null)}
+          onCreateFolder={() => beginCreate('create-folder', null)}
+        />
+      )}
     </ContextMenu>
   )
 }
 
-function FolderHeader({ displayName }: { displayName: string }) {
+function WorkspaceNewButton({ isWorkspace, onClick }: { isWorkspace: boolean; onClick: () => void }) {
+  const text = useText()
+  const { documentMenu } = useLifecycleCopy()
+  const isMac = document.documentElement.dataset.platform === 'darwin'
+  const label = isWorkspace ? documentMenu.newDocument : text('New Document in Workspace')
   return (
-    <SidebarMenuItem>
-      <div
-        data-testid="files-folder-name"
-        className="truncate px-1 pt-1 pb-0.5 text-[10px] font-semibold text-muted-foreground"
-        title={displayName}
-      >
-        {displayName}
-      </div>
-    </SidebarMenuItem>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size={isWorkspace ? 'icon' : 'default'}
+            aria-label={label}
+            aria-keyshortcuts={isMac ? 'Meta+N' : 'Control+N'}
+            data-testid="sidebar-new-document"
+            className={cn(
+              'shrink-0 gap-1 px-1.5 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground',
+              !isWorkspace && 'w-22 justify-end',
+            )}
+            onClick={onClick}
+          >
+            {!isWorkspace && <span aria-hidden="true">{text('Workspace')}</span>}
+            <Plus aria-hidden="true" className="size-3.5" />
+          </Button>
+        }
+      />
+      <TooltipContent side="bottom">
+        <span className="grid">
+          <span>{label} · {isMac ? '⌘N' : 'Ctrl+N'}</span>
+          <span>{documentMenu.newDocumentDestination}</span>
+        </span>
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -1384,6 +1434,7 @@ function FileTreeNode({
             ? undefined
             : () => void actions.onOpenInNewWindow?.(child.id)
         }
+        onCreateFile={() => actions.onBeginCreate('create-file', parentEntryId)}
         onRename={() => actions.onBeginRename(child, parentEntryId)}
         onReveal={() => actions.onReveal(child.id)}
         onTrash={() => actions.onTrash(child, parentEntryId)}
@@ -1541,6 +1592,9 @@ function FilesContextMenuContent({
               {text('Open in New Window')}
             </ContextMenuItem>
           ) : null}
+          <ContextMenuItem onClick={onCreateFile}>
+            {text('New Markdown File')}
+          </ContextMenuItem>
           <ContextMenuItem onClick={onRename}>{text('Rename')}</ContextMenuItem>
           <ContextMenuItem onClick={onReveal}>{revealLabel}</ContextMenuItem>
           <ContextMenuSeparator />

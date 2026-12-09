@@ -34,6 +34,7 @@ import { PanelLeftIcon } from "lucide-react"
 const SIDEBAR_WIDTH_MOBILE = "18rem"
 const SIDEBAR_WIDTH_ICON = "3rem"
 const MIN_EDITOR_PANE_WIDTH = 480
+const SIDEBAR_KEY_STEP = 10
 
 type SidebarContextProps = {
   state: "expanded" | "collapsed"
@@ -43,6 +44,7 @@ type SidebarContextProps = {
   setOpenMobile: (open: boolean) => void
   isMobile: boolean
   toggleSidebar: () => void
+  shellRef: React.RefObject<HTMLDivElement | null>
 }
 
 const SidebarContext = React.createContext<SidebarContextProps | null>(null)
@@ -70,6 +72,7 @@ function SidebarProvider({
   onOpenChange?: (open: boolean) => void
 }) {
   const isMobile = useIsMobile()
+  const shellRef = React.useRef<HTMLDivElement>(null)
   const [openMobile, setOpenMobile] = React.useState(false)
 
   // This is the internal state of the sidebar.
@@ -107,6 +110,7 @@ function SidebarProvider({
       openMobile,
       setOpenMobile,
       toggleSidebar,
+      shellRef,
     }),
     [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar]
   )
@@ -114,11 +118,12 @@ function SidebarProvider({
   return (
     <SidebarContext.Provider value={contextValue}>
       <div
+        ref={shellRef}
         data-slot="sidebar-wrapper"
         style={
           {
             "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
-            "--sidebar-width-effective": `min(var(--sidebar-width), max(${MIN_SIDEBAR_WIDTH}px, calc(100vw - ${MIN_EDITOR_PANE_WIDTH}px)))`,
+            "--sidebar-width-effective": `min(var(--sidebar-width-preview, var(--sidebar-width)), max(${MIN_SIDEBAR_WIDTH}px, calc(100vw - ${MIN_EDITOR_PANE_WIDTH}px)))`,
             ...style,
           } as React.CSSProperties
         }
@@ -300,145 +305,183 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"button">) {
   )
 }
 
+function subscribeToViewport(onResize: () => void) {
+  window.addEventListener("resize", onResize)
+  return () => window.removeEventListener("resize", onResize)
+}
+
+function getSidebarWidthLimit() {
+  return clampSidebarWidth(window.innerWidth - MIN_EDITOR_PANE_WIDTH)
+}
+
 function SidebarResizeHandle({
   className,
-  onResize,
   onResizeEnd,
   ...props
 }: React.ComponentProps<"div"> & {
-  onResize?: (width: number) => void
   onResizeEnd?: (width: number) => void
 }) {
   const text = useText()
-  const { state } = useSidebar()
-  const isResizing = useUiStore((s) => s.isResizing)
-  const setIsResizing = useUiStore((s) => s.setIsResizing)
-  const setSidebarPreferredWidth = useUiStore((s) => s.setSidebarPreferredWidth)
-  const setSidebarResizeStartWidth = useUiStore((s) => s.setSidebarResizeStartWidth)
-
-  const isDraggingRef = React.useRef(false)
-  const cleanupRef = React.useRef<(() => void) | null>(null)
-
-  const onResizeRef = React.useRef(onResize)
-  onResizeRef.current = onResize
+  const { state, shellRef } = useSidebar()
+  const preferredWidth = useUiStore((s) => s.sidebarPreferredWidth)
+  const widthLimit = React.useSyncExternalStore(subscribeToViewport, getSidebarWidthLimit)
+  const cancelDrag = React.useRef<(() => void) | null>(null)
   const onResizeEndRef = React.useRef(onResizeEnd)
-  onResizeEndRef.current = onResizeEnd
 
-  const abortDrag = React.useCallback(() => {
-    if (!isDraggingRef.current) return
-    isDraggingRef.current = false
-    cleanupRef.current?.()
-    setIsResizing(false)
+  React.useLayoutEffect(() => {
+    onResizeEndRef.current = onResizeEnd
+  }, [onResizeEnd])
 
-    const startWidth = useUiStore.getState().sidebarResizeStartWidth
-    setSidebarResizeStartWidth(null)
+  React.useLayoutEffect(() => () => cancelDrag.current?.(), [state])
 
-    if (startWidth !== null) {
-      setSidebarPreferredWidth(startWidth)
-      onResizeRef.current?.(startWidth)
-    }
-  }, [setIsResizing, setSidebarPreferredWidth, setSidebarResizeStartWidth])
-
-  const handlePointerDown = React.useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0 || isDraggingRef.current) return
-      e.preventDefault()
-      e.stopPropagation()
-
-      if (e.pointerId != null && e.currentTarget) {
-        try {
-          e.currentTarget.setPointerCapture(e.pointerId)
-        } catch {}
-      }
-
-      const initialWidth = useUiStore.getState().sidebarPreferredWidth
-      const widthLimit = clampSidebarWidth(window.innerWidth - MIN_EDITOR_PANE_WIDTH)
-      const renderedStartWidth = Math.min(initialWidth, widthLimit)
-      const startClientX = e.clientX
-      isDraggingRef.current = true
-      setSidebarResizeStartWidth(initialWidth)
-      setIsResizing(true)
-
-      const widthAt = (clientX: number) => {
-        const visibleWidth = Math.min(
-          widthLimit,
-          clampSidebarWidth(renderedStartWidth + clientX - startClientX),
-        )
-        // A gesture that leaves the divider in place keeps the wider saved width.
-        return visibleWidth === renderedStartWidth ? initialWidth : visibleWidth
-      }
-
-      const handlePointerMove = (moveEvt: PointerEvent) => {
-        if (!isDraggingRef.current) return
-        const width = widthAt(moveEvt.clientX)
-        setSidebarPreferredWidth(width)
-        onResizeRef.current?.(width)
-      }
-
-      const handlePointerUp = (upEvt: PointerEvent) => {
-        if (!isDraggingRef.current) return
-        isDraggingRef.current = false
-        cleanup()
-        setIsResizing(false)
-
-        setSidebarResizeStartWidth(null)
-
-        const finalWidth = widthAt(upEvt.clientX)
-        setSidebarPreferredWidth(finalWidth)
-        if (finalWidth !== initialWidth) {
-          onResizeEndRef.current?.(finalWidth)
-        }
-      }
-
-      const handlePointerCancel = () => {
-        abortDrag()
-      }
-
-      const cleanup = () => {
-        window.removeEventListener("pointermove", handlePointerMove)
-        window.removeEventListener("pointerup", handlePointerUp)
-        window.removeEventListener("pointercancel", handlePointerCancel)
-        cleanupRef.current = null
-      }
-
-      cleanupRef.current = cleanup
-      window.addEventListener("pointermove", handlePointerMove)
-      window.addEventListener("pointerup", handlePointerUp)
-      window.addEventListener("pointercancel", handlePointerCancel)
-    },
-    [abortDrag, setIsResizing, setSidebarPreferredWidth, setSidebarResizeStartWidth],
-  )
-
-  React.useEffect(() => {
-    if (state !== "expanded" && isDraggingRef.current) {
-      abortDrag()
-    }
-  }, [state, abortDrag])
-
-  React.useEffect(() => {
-    return () => {
-      abortDrag()
-    }
-  }, [abortDrag])
-
-  if (state !== "expanded") {
-    return null
+  function commitWidth(width: number) {
+    const ui = useUiStore.getState()
+    if (width === ui.sidebarPreferredWidth) return
+    ui.setSidebarPreferredWidth(width)
+    onResizeEndRef.current?.(width)
   }
+
+  function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    if (!shellRef.current || event.button !== 0 || event.ctrlKey || cancelDrag.current) return
+    const shell = shellRef.current
+    event.preventDefault()
+    event.stopPropagation()
+
+    const handle = event.currentTarget
+    const { pointerId, clientX: startX } = event
+    const initialWidth = useUiStore.getState().sidebarPreferredWidth
+    const limit = getSidebarWidthLimit()
+    const startWidth = Math.min(initialWidth, limit)
+    let pendingWidth = startWidth
+    let paintedWidth = startWidth
+    let frame: number | null = null
+
+    function widthAt(clientX: number) {
+      return Math.min(limit, clampSidebarWidth(startWidth + clientX - startX))
+    }
+
+    function paintWidth() {
+      frame = null
+      if (cancelDrag.current !== cleanup || pendingWidth === paintedWidth) return
+      paintedWidth = pendingWidth
+      shell.style.setProperty("--sidebar-width-preview", `${paintedWidth}px`)
+      handle.setAttribute("aria-valuenow", String(paintedWidth))
+    }
+
+    function move(event: PointerEvent) {
+      if (event.pointerId !== pointerId) return
+      // WKWebView can deliver a final move with buttons=0 ahead of pointerup.
+      // Wait for the release or a cancellation event to settle the gesture.
+      if (event.pointerType === "mouse" && !(event.buttons & 1)) return
+      pendingWidth = widthAt(event.clientX)
+      if (frame === null) frame = requestAnimationFrame(paintWidth)
+    }
+
+    function finish(event: PointerEvent) {
+      if (event.pointerId !== pointerId) return
+      if (event.button !== 0) {
+        // With chorded buttons, the final pointerup can be the secondary button.
+        if (!(event.buttons & 1)) cleanup()
+        return
+      }
+      const width = widthAt(event.clientX)
+      cleanup()
+      // Use the release position even when the last scheduled frame never ran.
+      // Leaving the divider in place preserves a wider preferred width.
+      if (width !== startWidth) commitWidth(width)
+    }
+
+    function cancelPointer(event: PointerEvent) {
+      if (event.pointerId === pointerId) cleanup()
+    }
+
+    function cancelWithEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape") return
+      event.preventDefault()
+      event.stopPropagation()
+      cleanup()
+    }
+
+    function cleanup() {
+      if (cancelDrag.current !== cleanup) return
+      cancelDrag.current = null
+      if (frame !== null) cancelAnimationFrame(frame)
+      window.removeEventListener("pointermove", move)
+      window.removeEventListener("pointerup", finish)
+      window.removeEventListener("pointercancel", cancelPointer)
+      window.removeEventListener("blur", cleanup)
+      window.removeEventListener("resize", cleanup)
+      window.removeEventListener("keydown", cancelWithEscape, true)
+      handle.removeEventListener("lostpointercapture", cancelPointer)
+      if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId)
+      shell.style.removeProperty("--sidebar-width-preview")
+      shell.removeAttribute("data-resizing")
+      handle.setAttribute("aria-valuenow", String(Math.min(getSidebarWidthLimit(), initialWidth)))
+    }
+
+    cancelDrag.current = cleanup
+    shell.dataset.resizing = "true"
+    window.addEventListener("pointermove", move)
+    window.addEventListener("pointerup", finish)
+    window.addEventListener("pointercancel", cancelPointer)
+    window.addEventListener("blur", cleanup)
+    window.addEventListener("resize", cleanup)
+    window.addEventListener("keydown", cancelWithEscape, true)
+    handle.addEventListener("lostpointercapture", cancelPointer)
+    // Window listeners also cover a pointer that the engine could not capture.
+    try {
+      handle.setPointerCapture(pointerId)
+    } catch {}
+  }
+
+  function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return
+    const visibleWidth = Math.min(useUiStore.getState().sidebarPreferredWidth, widthLimit)
+    let target: number
+    switch (event.key) {
+      case "ArrowLeft":
+        target = visibleWidth - SIDEBAR_KEY_STEP
+        break
+      case "ArrowRight":
+        target = visibleWidth + SIDEBAR_KEY_STEP
+        break
+      case "Home":
+        target = MIN_SIDEBAR_WIDTH
+        break
+      case "End":
+        target = widthLimit
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    const width = Math.min(widthLimit, clampSidebarWidth(target))
+    if (!cancelDrag.current && width !== visibleWidth) commitWidth(width)
+  }
+
+  if (state !== "expanded") return null
 
   return (
     <div
       role="separator"
       aria-orientation="vertical"
       aria-label={text('Resize sidebar')}
-      tabIndex={-1}
+      aria-controls="alizarin-sidebar"
+      aria-valuemin={MIN_SIDEBAR_WIDTH}
+      aria-valuemax={widthLimit}
+      aria-valuenow={Math.min(preferredWidth, widthLimit)}
+      tabIndex={0}
       data-slot="sidebar-resize-handle"
       data-sidebar="resize-handle"
       data-testid="sidebar-resize-handle"
       onPointerDown={handlePointerDown}
+      onKeyDown={handleKeyDown}
       className={cn(
-        "absolute inset-y-0 -right-1 z-30 w-2 cursor-col-resize select-none touch-none",
-        "hover:bg-sidebar-border/50 active:bg-signal/30",
-        isResizing && "bg-signal/30",
+        "absolute top-[var(--titlebar-height)] -right-[9px] bottom-0 z-30 w-4 cursor-col-resize select-none touch-none",
+        "after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-px",
+        "hover:after:bg-signal focus-visible:after:bg-signal in-data-[resizing]:after:bg-signal",
+        "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         className
       )}
       {...props}

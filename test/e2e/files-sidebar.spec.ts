@@ -86,11 +86,11 @@ describe('R6B Files sidebar + lifecycle routing (real folder)', () => {
       const toggle = await $('[data-testid="sidebar-toggle"]')
       await toggle.click()
       await browser.waitUntil(
-        async () => await $('[data-testid="files-folder-name"]').isExisting(),
+        async () => await $('[data-testid="files-folder-name"]').getAttribute('title') === opened.displayName,
         { timeout: 10000, timeoutMsg: 'Files tab must show the opened folder name' },
       )
       assert.equal(
-        await $('[data-testid="files-folder-name"]').getText(),
+        await $('[data-testid="files-folder-name"]').getAttribute('title'),
         opened.displayName,
       )
       const rowA = await $('[data-testid="file-row"][data-entry-id="a.md"]')

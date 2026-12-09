@@ -342,9 +342,15 @@ describe('R4F/R8 document command keyboard shortcuts and routing', () => {
     })
 
     const button = container.querySelector<HTMLButtonElement>(quickNew)
-    expect(button?.getAttribute('aria-label')).toBe('New Document')
-    expect(button?.closest('[inert], [role="tablist"], [role="tabpanel"], header')).toBeNull()
-    expect(container.querySelectorAll('button[aria-label="New Document"]')).toHaveLength(1)
+    expect(button?.getAttribute('aria-label')).toBe(label === 'main' ? 'New Document' : 'New Document in Workspace')
+    expect(button?.closest('[data-testid="files-toolbar"]')).toBeTruthy()
+    expect(button?.closest('[inert], [role="tablist"], [data-tauri-drag-region], [data-files-drop-kind]')).toBeNull()
+    expect(container.querySelectorAll(quickNew)).toHaveLength(1)
+    const outline = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-tab-outline"]')
+    const files = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-tab-files"]')
+    await act(async () => outline?.click())
+    expect(button?.closest('[hidden]')).toBeTruthy()
+    await act(async () => files?.click())
     await act(async () => {
       button?.click()
       await flushTicks()

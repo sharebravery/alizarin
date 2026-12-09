@@ -172,7 +172,6 @@ describe('R8A4: Sidebar Seed and Resize', () => {
       sidebarView: 'files',
       sidebarPreferredWidth: DEFAULT_SIDEBAR_WIDTH,
       sidebarInitialized: false,
-      isResizing: false,
     })
 
     Object.assign(mockPreferences, {
@@ -235,7 +234,6 @@ describe('R8A4: Sidebar Seed and Resize', () => {
       expect(state.sidebarView).toBe('files')
       expect(state.sidebarPreferredWidth).toBe(232)
       expect(state.sidebarInitialized).toBe(false)
-      expect(state.isResizing).toBe(false)
 
       // Test setSidebarPreferredWidth clamp
       useUiStore.getState().setSidebarPreferredWidth(100)
@@ -616,19 +614,23 @@ describe('R8A4: Sidebar Seed and Resize', () => {
           new PointerEvent('pointerdown', { clientX: 232, button: 0, bubbles: true }),
         )
       })
-      expect(useUiStore.getState().isResizing).toBe(true)
 
       const shell = document.querySelector('[data-testid="alizarin-shell"]') as HTMLElement
       expect(shell.getAttribute('data-resizing')).toBe('true')
 
-      // 2. Pointer move - drag to 280
+      const nextPreviewFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      // 2. Several events before a frame publish only the latest preview.
+      const widths: number[] = []
+      const unsubscribe = useUiStore.subscribe((state) => widths.push(state.sidebarPreferredWidth))
       act(() => {
-        handle?.dispatchEvent(
-          new PointerEvent('pointermove', { clientX: 280, button: 0, bubbles: true }),
-        )
+        for (const clientX of [265, 270, 280]) {
+          handle?.dispatchEvent(new PointerEvent('pointermove', { clientX, bubbles: true }))
+        }
       })
-      expect(useUiStore.getState().sidebarPreferredWidth).toBe(280)
-      expect(shell.style.getPropertyValue('--sidebar-width')).toBe('280px')
+      expect(shell.style.getPropertyValue('--sidebar-width-preview')).toBe('')
+      await nextPreviewFrame()
+      expect(widths).toEqual([])
+      expect(shell.style.getPropertyValue('--sidebar-width-preview')).toBe('280px')
 
       // 3. Pointer move - drag below min (150px -> clamped to 200px)
       act(() => {
@@ -636,8 +638,8 @@ describe('R8A4: Sidebar Seed and Resize', () => {
           new PointerEvent('pointermove', { clientX: 150, button: 0, bubbles: true }),
         )
       })
-      expect(useUiStore.getState().sidebarPreferredWidth).toBe(200)
-      expect(shell.style.getPropertyValue('--sidebar-width')).toBe('200px')
+      await nextPreviewFrame()
+      expect(shell.style.getPropertyValue('--sidebar-width-preview')).toBe('200px')
 
       // 4. Pointer move - drag above max (420px -> clamped to 360px)
       act(() => {
@@ -645,22 +647,29 @@ describe('R8A4: Sidebar Seed and Resize', () => {
           new PointerEvent('pointermove', { clientX: 420, button: 0, bubbles: true }),
         )
       })
-      expect(useUiStore.getState().sidebarPreferredWidth).toBe(360)
-      expect(shell.style.getPropertyValue('--sidebar-width')).toBe('360px')
+      await nextPreviewFrame()
+      expect(shell.style.getPropertyValue('--sidebar-width-preview')).toBe('360px')
 
       // Proves pointermove does ZERO persistence calls!
       expect(updatePreferencesCalls).toHaveLength(0)
 
       // 5. Pointer up - finishes resize and commits exactly ONCE
       act(() => {
+        handle?.dispatchEvent(new PointerEvent('pointermove', {
+          clientX: 320, pointerType: 'mouse', buttons: 0, bubbles: true,
+        }))
+        expect(shell.dataset.resizing).toBe('true')
         handle?.dispatchEvent(
           new PointerEvent('pointerup', { clientX: 320, button: 0, bubbles: true }),
         )
       })
       await flush()
 
-      expect(useUiStore.getState().isResizing).toBe(false)
+      await nextPreviewFrame()
+      unsubscribe()
+      expect(widths).toEqual([320])
       expect(useUiStore.getState().sidebarPreferredWidth).toBe(320)
+      expect(shell.style.getPropertyValue('--sidebar-width-preview')).toBe('')
       expect(shell.getAttribute('data-resizing')).toBeNull()
 
       expect(updatePreferencesCalls).toHaveLength(1)
@@ -711,6 +720,54 @@ describe('R8A4: Sidebar Seed and Resize', () => {
       expect(updatePreferencesCalls).toHaveLength(0)
     })
 
+    it('ignores a second pointer, discards a queued frame on Escape, and resizes with the keyboard', async () => {
+      vi.stubGlobal('innerWidth', 720)
+      mockPreferences.sidebarSeed = { open: true, preferredWidth: 232, view: 'files' }
+      act(() => root.render(<App />))
+      await flush()
+
+      const shell = container.querySelector<HTMLElement>('[data-testid="alizarin-shell"]')!
+      const handle = container.querySelector<HTMLElement>('[role="separator"][aria-orientation="vertical"]')!
+      const key = (value: string) => handle.dispatchEvent(new KeyboardEvent('keydown', {
+        key: value, bubbles: true, cancelable: true,
+      }))
+      const pointer = (type: string, pointerId: number, clientX: number, button = 0) =>
+        handle.dispatchEvent(new PointerEvent(type, { pointerId, clientX, button, bubbles: true }))
+      updatePreferencesCalls = []
+
+      expect(handle.tabIndex).toBe(0)
+      expect(handle.getAttribute('aria-valuemax')).toBe('240')
+      act(() => {
+        pointer('pointerdown', 1, 232)
+        pointer('pointermove', 1, 210)
+        pointer('pointerup', 2, 210)
+      })
+      expect(shell.dataset.resizing).toBe('true')
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(232)
+      act(() => {
+        key('ArrowRight')
+        key('Escape')
+        pointer('pointerup', 1, 210)
+      })
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      expect(shell.dataset.resizing).toBeUndefined()
+      expect(shell.style.getPropertyValue('--sidebar-width-preview')).toBe('')
+      expect(updatePreferencesCalls).toHaveLength(0)
+
+      act(() => {
+        pointer('pointerdown', 1, 232)
+        pointer('pointerup', 1, 220, 2)
+      })
+      expect(shell.dataset.resizing).toBeUndefined()
+      expect(updatePreferencesCalls).toHaveLength(0)
+
+      act(() => { key('End') })
+      expect(handle.getAttribute('aria-valuenow')).toBe('240')
+      act(() => { key('Home') })
+      expect(handle.getAttribute('aria-valuenow')).toBe('200')
+      expect(updatePreferencesCalls.map((call) => call.sidebarSeed?.preferredWidth)).toEqual([240, 200])
+    })
+
     it('pointercancel cleanly terminates drag, restores original width, and subsequent actions do not leak canceled width', async () => {
       Object.assign(mockPreferences, {
         rememberSidebarState: true,
@@ -735,7 +792,6 @@ describe('R8A4: Sidebar Seed and Resize', () => {
           new PointerEvent('pointerdown', { clientX: 250, button: 0, bubbles: true }),
         )
       })
-      expect(useUiStore.getState().isResizing).toBe(true)
 
       // 2. Drag to 330
       act(() => {
@@ -743,7 +799,10 @@ describe('R8A4: Sidebar Seed and Resize', () => {
           new PointerEvent('pointermove', { clientX: 330, button: 0, bubbles: true }),
         )
       })
-      expect(useUiStore.getState().sidebarPreferredWidth).toBe(330)
+      const shell = document.querySelector<HTMLElement>('[data-testid="alizarin-shell"]')!
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      expect(shell.style.getPropertyValue('--sidebar-width-preview')).toBe('330px')
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(250)
 
       // 3. Pointer cancel fires (e.g. system gesture / blur)
       act(() => {
@@ -754,7 +813,6 @@ describe('R8A4: Sidebar Seed and Resize', () => {
       await flush()
 
       // Width is cleanly restored to 250, no persistence
-      expect(useUiStore.getState().isResizing).toBe(false)
       expect(useUiStore.getState().sidebarPreferredWidth).toBe(250)
       expect(updatePreferencesCalls).toHaveLength(0)
 
@@ -804,8 +862,6 @@ describe('R8A4: Sidebar Seed and Resize', () => {
           new PointerEvent('pointerdown', { clientX: 260, button: 0, bubbles: true }),
         )
       })
-      expect(useUiStore.getState().isResizing).toBe(true)
-      expect(useUiStore.getState().sidebarResizeStartWidth).toBe(260)
 
       // 2. Pointermove to 340 (temporary uncommitted width)
       act(() => {
@@ -813,7 +869,7 @@ describe('R8A4: Sidebar Seed and Resize', () => {
           new PointerEvent('pointermove', { clientX: 340, button: 0, bubbles: true }),
         )
       })
-      expect(useUiStore.getState().sidebarPreferredWidth).toBe(340)
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(260)
 
       // 3. Real titlebar toggle button click collapses sidebar mid-drag
       act(() => {
@@ -831,9 +887,6 @@ describe('R8A4: Sidebar Seed and Resize', () => {
         },
       })
 
-      // Store must have restored 260 and cleared isResizing and sidebarResizeStartWidth
-      expect(useUiStore.getState().isResizing).toBe(false)
-      expect(useUiStore.getState().sidebarResizeStartWidth).toBeNull()
       expect(useUiStore.getState().sidebarPreferredWidth).toBe(260)
       expect(useUiStore.getState().sidebarOpen).toBe(false)
 
@@ -923,7 +976,6 @@ describe('R8A4: Sidebar Seed and Resize', () => {
         sidebarView: 'files',
         sidebarPreferredWidth: DEFAULT_SIDEBAR_WIDTH,
         sidebarInitialized: false,
-        isResizing: false,
       })
 
       container = document.createElement('div')
@@ -968,7 +1020,7 @@ describe('R8A4: Sidebar Seed and Resize', () => {
 
       pointer('pointerdown', 240)
       pointer('pointermove', 220)
-      expect(useUiStore.getState().sidebarPreferredWidth).toBe(220)
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(350)
       expect(updatePreferencesCalls).toHaveLength(0)
       pointer('pointerup', 220)
       await flush()
@@ -1021,7 +1073,6 @@ describe('R8A4: Sidebar Seed and Resize', () => {
         sidebarView: 'files',
         sidebarPreferredWidth: DEFAULT_SIDEBAR_WIDTH,
         sidebarInitialized: false,
-        isResizing: false,
       })
 
       container = document.createElement('div')

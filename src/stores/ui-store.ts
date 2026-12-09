@@ -20,14 +20,13 @@ export function clampSidebarWidth(width: number): number {
 export function getSidebarSeedSnapshot(
   state: Pick<
     UiState,
-    'sidebarOpen' | 'sidebarPreferredWidth' | 'sidebarView' | 'sidebarResizeStartWidth'
+    'sidebarOpen' | 'sidebarPreferredWidth' | 'sidebarView'
   >,
   overrides?: Partial<SidebarStateSnapshot>,
 ): SidebarStateSnapshot {
-  const stableWidth = state.sidebarResizeStartWidth ?? state.sidebarPreferredWidth
   return {
     open: overrides?.open ?? state.sidebarOpen,
-    preferredWidth: overrides?.preferredWidth ?? stableWidth,
+    preferredWidth: overrides?.preferredWidth ?? state.sidebarPreferredWidth,
     view: overrides?.view ?? state.sidebarView,
   }
 }
@@ -38,16 +37,11 @@ export interface UiState {
   sidebarView: SidebarView
   sidebarPreferredWidth: number
   sidebarInitialized: boolean
-  isResizing: boolean
-  /** Transient pre-drag width during an active resize gesture; null outside gestures. */
-  sidebarResizeStartWidth: number | null
 
   toggleSidebar: () => void
   setSidebarOpen: (open: boolean) => void
   setSidebarView: (view: SidebarView) => void
   setSidebarPreferredWidth: (width: number) => void
-  setIsResizing: (isResizing: boolean) => void
-  setSidebarResizeStartWidth: (startWidth: number | null) => void
   applySidebarSeed: (seed: SidebarStateSnapshot) => void
   resetToBaseline: () => void
 }
@@ -57,27 +51,18 @@ export const useUiStore = create<UiState>((set) => ({
   sidebarView: 'files',
   sidebarPreferredWidth: DEFAULT_SIDEBAR_WIDTH,
   sidebarInitialized: false,
-  isResizing: false,
-  sidebarResizeStartWidth: null,
 
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   setSidebarView: (view) => set({ sidebarView: view }),
   setSidebarPreferredWidth: (width) =>
     set({ sidebarPreferredWidth: clampSidebarWidth(width) }),
-  setIsResizing: (isResizing) => set({ isResizing }),
-  setSidebarResizeStartWidth: (startWidth) =>
-    set({
-      sidebarResizeStartWidth:
-        startWidth !== null ? clampSidebarWidth(startWidth) : null,
-    }),
   applySidebarSeed: (seed) =>
     set({
       sidebarOpen: seed.open,
       sidebarPreferredWidth: clampSidebarWidth(seed.preferredWidth),
       sidebarView: seed.view,
       sidebarInitialized: true,
-      sidebarResizeStartWidth: null,
     }),
   resetToBaseline: () =>
     set({
@@ -85,6 +70,5 @@ export const useUiStore = create<UiState>((set) => ({
       sidebarView: 'files',
       sidebarPreferredWidth: DEFAULT_SIDEBAR_WIDTH,
       sidebarInitialized: true,
-      sidebarResizeStartWidth: null,
     }),
 }))

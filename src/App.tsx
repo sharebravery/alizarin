@@ -23,7 +23,6 @@ import { DirectorySearchDialog } from '@/components/DirectorySearchDialog'
 import type { SearchDestination, SearchMode, SearchOutcome } from '@/platform/directory-search'
 import { countWords } from '@/editor'
 import { renderMarkdownToHtml, triggerSystemPrint, PRINT_SURFACE_ID } from '@/export'
-import { cn } from '@/lib/utils'
 import { readClipboardImages, type ImageAnchor } from '@/editor/image-import'
 import type { ImageImportOutcome, ImageInput } from '@/platform/image-import'
 import { readDocumentImage } from '@/platform/document-image'
@@ -118,7 +117,6 @@ function App() {
   }, [updateSidebarOpen])
   const setSidebarView = useUiStore((s) => s.setSidebarView)
   const sidebarPreferredWidth = useUiStore((s) => s.sidebarPreferredWidth)
-  const isResizing = useUiStore((s) => s.isResizing)
   const editorHostRef = useRef<EditorDocumentHost | null>(null)
   if (editorHostRef.current === null) {
     editorHostRef.current = new EditorDocumentHost()
@@ -1820,17 +1818,14 @@ function App() {
       <SidebarProvider
         open={sidebarOpen}
         onOpenChange={handleSidebarOpenChange}
-        data-resizing={isResizing ? 'true' : undefined}
         style={{
           '--sidebar-width': `${sidebarPreferredWidth}px`,
         } as React.CSSProperties}
-        className={cn(
-          'flex h-screen overflow-hidden bg-background font-ui text-foreground',
-          isResizing && 'select-none cursor-col-resize',
-        )}
+        className="flex h-screen overflow-hidden bg-background font-ui text-foreground data-[resizing]:cursor-col-resize data-[resizing]:select-none"
         data-testid="alizarin-shell"
       >
         <Sidebar
+          isWorkspace={isMain}
           sessionId={lifecycleState?.sessionId ?? null}
           revealPlan={pendingRevealPlan}
           onRevealHandled={handleRevealHandled}

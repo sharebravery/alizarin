@@ -31,6 +31,8 @@ const simplifiedChinese: Partial<Record<string, string>> = {
   'Resize sidebar': '调整侧栏宽度',
   'Displays the sidebar.': '显示侧栏。',
   Files: '文件',
+  Workspace: '工作区',
+  'New Document in Workspace': '在工作区新建文档',
   Outline: '大纲',
   Editor: '编辑器',
   'Source editor': '源码编辑器',
