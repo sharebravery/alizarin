@@ -243,9 +243,10 @@ describe('FilesSidebar', () => {
 
     expect(document.querySelector('[data-testid="files-change-folder"]')).toBeNull()
     expect(document.querySelector('[data-testid="file-row"]')).toBeNull()
-    expect(
-      document.querySelector('[data-testid="files-empty"]')?.textContent,
-    ).toContain('No folder')
+    const empty = document.querySelector('[data-testid="files-empty"]')!
+    expect(empty.textContent).toContain('No folder')
+    act(() => contextMenu(empty))
+    expect(document.querySelector('[data-testid="files-context-root"]')).toBeNull()
   })
 
   it('renders the folder name and tree after hydrating from snapshot', async () => {
@@ -469,12 +470,47 @@ describe('FilesSidebar', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
     await flush()
-    act(() => contextMenu(document.querySelector('[data-testid="files-tree"]')!))
+    act(() => folderRow('sub')!.click())
+    await flush()
+    const subtree = fileRow('sub/nested.md')!.closest('[data-slot="collapsible-content"]')!
+    act(() => contextMenu(subtree))
     await flush()
     expect(document.querySelector('[data-testid="files-context-root"]')).not.toBeNull()
     expect(menuItem('New Markdown File')).not.toBeNull()
     expect(menuItem('New Folder')).not.toBeNull()
     expect(menuItem('Rename')).toBeNull()
+  })
+
+  it('keeps macOS Control-click on file and folder rows from activating the row', async () => {
+    applyPlatformHint(document.documentElement, 'Mozilla/5.0 (Macintosh)')
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      return Promise.resolve(args?.parentEntryId === 'sub'
+        ? SUB_CHILDREN
+        : { kind: 'children', children: ROOT_A_CHILDREN })
+    })
+    const onOpen = vi.fn().mockResolvedValue({ kind: 'canceled' })
+    renderSidebar(onOpen)
+    await flush()
+
+    // WKWebView emits a primary click after the Control-click contextmenu.
+    for (const [row, kind] of [[fileRow('a.md')!, 'file'], [folderRow('sub')!, 'folder']] as const) {
+      act(() => {
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, ctrlKey: true }))
+        row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true, detail: 1 }))
+      })
+      await flush()
+      expect(document.querySelector(`[data-testid="files-context-${kind}"][data-open]`)).not.toBeNull()
+      act(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      await flush()
+    }
+
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(folderRow('sub')?.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('hides Open in New Window when the C1 callback seam is not live', async () => {

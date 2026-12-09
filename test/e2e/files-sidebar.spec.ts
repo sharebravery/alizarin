@@ -114,6 +114,39 @@ describe('R6B Files sidebar + lifecycle routing (real folder)', () => {
         'b.md must not be active before its switch',
       )
 
+      // Dispatch from the actual hit because the embedded driver does not
+      // provide a native secondary click here. Measure the scroll viewport,
+      // independently of the context trigger whose coverage is under test.
+      const blankHit = await browser.execute(() => {
+        const content = document.querySelector('[data-slot="sidebar-content"]')!.getBoundingClientRect()
+        const tree = document.querySelector('[data-testid="files-tree"]')!.getBoundingClientRect()
+        const x = Math.floor(content.left + content.width / 2)
+        const y = Math.floor(content.bottom - 3)
+        if (y <= tree.bottom) throw new Error('Expected blank Files space below the fixture rows')
+        const hit = document.elementFromPoint(x, y)
+        hit?.dispatchEvent(new MouseEvent('contextmenu', {
+          button: 2, bubbles: true, cancelable: true, clientX: x, clientY: y,
+        }))
+        return hit?.closest('[data-files-drop-kind]')?.getAttribute('data-files-drop-kind') ?? null
+      })
+      assert.equal(blankHit, 'root', 'blank Files space near the footer must hit the root trigger')
+      const rootMenu = await $('[data-testid="files-context-root"][data-open]')
+      await rootMenu.waitForDisplayed()
+      assert.deepEqual(
+        await browser.execute(() => Array.from(
+          document.querySelectorAll('[data-testid="files-context-root"] [role="menuitem"]'),
+          (item) => item.textContent?.trim(),
+        )),
+        ['New Markdown File', 'New Folder'],
+      )
+      assert.equal(await $('[data-testid="titlebar-doc-name"]').getText(), 'a.md')
+      await browser.execute(() => {
+        document.querySelector('[data-testid="files-context-root"]')?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        )
+      })
+      await rootMenu.waitForExist({ reverse: true })
+
       // 4) Dirty edit → click b.md → quiet transition (no Dirty Guard, autosaves in place).
       const editor = await $(EDITOR_SEL)
       await editor.waitForExist({ timeout: 15000 })

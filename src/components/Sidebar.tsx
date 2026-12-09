@@ -117,11 +117,11 @@ export function Sidebar({
           </TabsList>
         </SidebarHeader>
 
-        <SidebarContent className="overflow-y-auto pb-2">
-          <SidebarGroup className="p-0">
-            <SidebarGroupContent>
+        <SidebarContent className="overflow-y-auto">
+          <SidebarGroup className="grow p-0">
+            <SidebarGroupContent className="flex grow flex-col">
               {/* Keep Files mounted so switching to Outline preserves expanded folders. */}
-              <TabsContent value="files" keepMounted tabIndex={-1} data-testid="sidebar-files-panel">
+              <TabsContent value="files" keepMounted tabIndex={-1} className="flex grow flex-col" data-testid="sidebar-files-panel">
                 <FilesSidebar
                   sessionId={sessionId}
                   revealPlan={revealPlan}
@@ -134,7 +134,7 @@ export function Sidebar({
                   onRecoveryError={onRecoveryError}
                 />
               </TabsContent>
-              <TabsContent value="outline" keepMounted tabIndex={-1} className="px-2" data-testid="sidebar-outline-panel">
+              <TabsContent value="outline" keepMounted tabIndex={-1} className="px-2 pb-2" data-testid="sidebar-outline-panel">
                 <OutlineSidebar outlinePort={outlinePort ?? null} />
               </TabsContent>
             </SidebarGroupContent>

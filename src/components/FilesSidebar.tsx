@@ -182,6 +182,10 @@ function isRecoveryError(error: unknown): boolean {
   return errorKind(error, '') === 'recovery-error'
 }
 
+function isMacContextClick(event: { button: number; ctrlKey: boolean }): boolean {
+  return event.button === 0 && event.ctrlKey && document.documentElement.dataset.platform === 'darwin'
+}
+
 function isCachedFolderDescendant(
   childrenByParent: ReadonlyMap<string, FolderChild[]>,
   sourceEntryId: string,
@@ -872,7 +876,7 @@ export function FilesSidebar({
       entry: FolderChild,
       sourceParent: string | null,
     ) => {
-      if (event.button !== 0 || !event.isPrimary) return
+      if (event.button !== 0 || !event.isPrimary || isMacContextClick(event)) return
       const source: DragSource = {
         entryId: entry.id,
         kind: entry.kind,
@@ -1003,8 +1007,14 @@ export function FilesSidebar({
     }
   }, [cancelPointerDrag, finishPointerDrag, updatePointerDrag])
 
-  const suppressCompletedDragClick = useCallback(
+  const suppressRowClick = useCallback(
     (event: ReactMouseEvent<HTMLElement>, entryId: string) => {
+      // WKWebView can emit a primary click after opening the Control-click menu.
+      if (event.detail > 0 && isMacContextClick(event)) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       const suppressed = suppressedClickRef.current
       if (
         suppressed === null ||
@@ -1075,7 +1085,7 @@ export function FilesSidebar({
     onCommitInlineEdit: () => void commitInlineEdit(),
     onCancelInlineEdit: cancelInlineEdit,
     onPointerDown: beginPointerDrag,
-    onClickCapture: suppressCompletedDragClick,
+    onClickCapture: suppressRowClick,
   }
 
   const rootDropState =
@@ -1089,7 +1099,7 @@ export function FilesSidebar({
     <ContextMenu>
       <ContextMenuTrigger
         className={cn(
-          'block min-h-full px-2 outline-none',
+          'grow px-2 pb-2 outline-none',
           rootDropState === 'valid' &&
             'rounded-sm bg-accent ring-1 ring-inset ring-signal',
           rootDropState === 'invalid' &&
@@ -1227,11 +1237,11 @@ function FileTreeNode({
     const children = actions.childrenByParent.get(child.id)
     return (
       <ContextMenu>
-        <ContextMenuTrigger className="block w-full">
-          <Collapsible
-            open={isExpanded}
-            onOpenChange={(open) => actions.onToggleFolder(child, open)}
-          >
+        <Collapsible
+          open={isExpanded}
+          onOpenChange={(open) => actions.onToggleFolder(child, open)}
+        >
+          <ContextMenuTrigger className="block w-full">
             <CollapsibleTrigger
               render={
                 <SidebarMenuButton
@@ -1261,45 +1271,45 @@ function FileTreeNode({
                 </SidebarMenuButton>
               }
             />
-            <CollapsibleContent>
-              <SidebarMenuSub className="ml-3 gap-0">
-                {isLoading ? (
-                  <SidebarMenuSubItem>
-                    <span className="block px-2 py-0.5 text-[10px] leading-[1.5] text-faint">
-                      {text('Loading…')}
-                    </span>
-                  </SidebarMenuSubItem>
-                ) : null}
-                {error !== undefined && !isLoading ? (
-                  <SidebarMenuSubItem>
-                    <InlineError testId="folder-load-error">{error}</InlineError>
-                  </SidebarMenuSubItem>
-                ) : null}
-                {children !== undefined && !isLoading
-                  ? children.map((nested) => (
-                      <SidebarMenuSubItem key={nested.id}>
-                        <FileTreeNode
-                          child={nested}
-                          parentEntryId={child.id}
-                          actions={actions}
-                        />
-                      </SidebarMenuSubItem>
-                    ))
-                  : null}
-                {actions.inlineEdit !== null &&
-                actions.inlineEdit.kind !== 'rename' &&
-                actions.inlineEdit.parentEntryId === child.id ? (
-                  <SidebarMenuSubItem>
-                    <InlineEditorRow
-                      edit={actions.inlineEdit}
-                      actions={actions}
-                    />
-                  </SidebarMenuSubItem>
-                ) : null}
-              </SidebarMenuSub>
-            </CollapsibleContent>
-          </Collapsible>
-        </ContextMenuTrigger>
+          </ContextMenuTrigger>
+          <CollapsibleContent>
+            <SidebarMenuSub className="ml-3 gap-0">
+              {isLoading ? (
+                <SidebarMenuSubItem>
+                  <span className="block px-2 py-0.5 text-[10px] leading-[1.5] text-faint">
+                    {text('Loading…')}
+                  </span>
+                </SidebarMenuSubItem>
+              ) : null}
+              {error !== undefined && !isLoading ? (
+                <SidebarMenuSubItem>
+                  <InlineError testId="folder-load-error">{error}</InlineError>
+                </SidebarMenuSubItem>
+              ) : null}
+              {children !== undefined && !isLoading
+                ? children.map((nested) => (
+                    <SidebarMenuSubItem key={nested.id}>
+                      <FileTreeNode
+                        child={nested}
+                        parentEntryId={child.id}
+                        actions={actions}
+                      />
+                    </SidebarMenuSubItem>
+                  ))
+                : null}
+              {actions.inlineEdit !== null &&
+              actions.inlineEdit.kind !== 'rename' &&
+              actions.inlineEdit.parentEntryId === child.id ? (
+                <SidebarMenuSubItem>
+                  <InlineEditorRow
+                    edit={actions.inlineEdit}
+                    actions={actions}
+                  />
+                </SidebarMenuSubItem>
+              ) : null}
+            </SidebarMenuSub>
+          </CollapsibleContent>
+        </Collapsible>
         <FilesContextMenuContent
           kind="folder"
           onCreateFile={() => actions.onBeginCreate('create-file', child.id)}
