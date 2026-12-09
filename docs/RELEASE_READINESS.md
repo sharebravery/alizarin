@@ -91,3 +91,9 @@
 | `pnpm tauri build --ci --bundles app` | Vite 与 arm64 应用构建成功。仍有约 1.69 MB 的入口 chunk 提示。最终包资源哈希已核对。 |
 
 构建参数、截图脚本、应用观察和检验结果见 [本轮日志](../test-results/chrome-bilingual/logs/)。
+
+### 桌面图标微调
+
+桌面图标改用 `#FFFDFB` 暖白圆角底，保留透明外缘和 `#E32636` 八瓣花形。花形绕中心等比放大 7%。从最终包的 ICNS 提取并测量，红花在 32 px 帧中由 22 px 增至 24 px，在 64 px 帧中由 46 px 增至 50 px。同一矢量源再生成 PNG、ICNS 和包含六种尺寸的 ICO。
+
+macOS arm64 生产包已重建。Info.plist 指向 `icon.icns`，包内资源与生成文件逐字节一致。对照图使用最终 ICNS 的原始尺寸帧，在亮底和暗底上与 TextEdit、Notes 及 macOS 图标服务从新包读取的图标并排观察。实时 Dock 取证超时，Windows 实机显示仍待验。[图标对照](../test-results/desktop-icon/before-after.png) · [像素和包资源记录](../test-results/desktop-icon/logs/) · [Apple App Icons](https://developer.apple.com/design/human-interface-guidelines/app-icons/)
