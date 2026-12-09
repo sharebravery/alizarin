@@ -1,5 +1,6 @@
 import { useText } from '@/lib/locale'
 import { Folder, ListTree, Settings } from 'lucide-react'
+import { useRef } from 'react'
 import { useUiStore, type SidebarView } from '@/stores/ui-store'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -75,6 +76,7 @@ export function Sidebar({
   const isMac = document.documentElement.dataset.platform === 'darwin'
   const sidebarView = useUiStore((s) => s.sidebarView)
   const setSidebarView = useUiStore((s) => s.setSidebarView)
+  const filesTabRef = useRef<HTMLButtonElement>(null)
 
   const handleTabChange = (value: string) => {
     const nextView = value as SidebarView
@@ -107,6 +109,7 @@ export function Sidebar({
             {TABS.map(({ id, label, Icon }) => (
               <TabsTrigger
                 key={id}
+                ref={id === 'files' ? filesTabRef : undefined}
                 value={id}
                 data-testid={`sidebar-tab-${id}`}
               >
@@ -123,6 +126,7 @@ export function Sidebar({
               {/* Keep Files mounted so switching to Outline preserves expanded folders. */}
               <TabsContent value="files" keepMounted tabIndex={-1} className="flex grow flex-col" data-testid="sidebar-files-panel">
                 <FilesSidebar
+                  rootMenuFocusRef={filesTabRef}
                   sessionId={sessionId}
                   revealPlan={revealPlan}
                   onRevealHandled={onRevealHandled}

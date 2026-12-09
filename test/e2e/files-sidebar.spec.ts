@@ -118,6 +118,7 @@ describe('R6B Files sidebar + lifecycle routing (real folder)', () => {
       // provide a native secondary click here. Measure the scroll viewport,
       // independently of the context trigger whose coverage is under test.
       const blankHit = await browser.execute(() => {
+        document.querySelector<HTMLElement>('.milkdown [contenteditable]')!.focus()
         const content = document.querySelector('[data-slot="sidebar-content"]')!.getBoundingClientRect()
         const tree = document.querySelector('[data-testid="files-tree"]')!.getBoundingClientRect()
         const x = Math.floor(content.left + content.width / 2)
@@ -146,6 +147,10 @@ describe('R6B Files sidebar + lifecycle routing (real folder)', () => {
         )
       })
       await rootMenu.waitForExist({ reverse: true })
+      await browser.waitUntil(
+        () => browser.execute(() => document.activeElement?.matches('.milkdown [contenteditable]')),
+        { timeoutMsg: 'Escape must return focus from the Files root menu to the editor' },
+      )
 
       // 4) Dirty edit → click b.md → quiet transition (no Dirty Guard, autosaves in place).
       const editor = await $(EDITOR_SEL)

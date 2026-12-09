@@ -4,8 +4,10 @@ import {
   useEffect,
   useRef,
   useState,
+  type ComponentProps,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from 'react'
 import { ChevronRight, FileText, Folder, FolderOpen } from 'lucide-react'
 import {
@@ -238,6 +240,7 @@ function normalizeMarkdownName(
 }
 
 export function FilesSidebar({
+  rootMenuFocusRef,
   sessionId,
   revealPlan,
   onRevealHandled,
@@ -247,8 +250,9 @@ export function FilesSidebar({
   onTrashActiveDocument,
   onOpenInNewWindow,
   onRecoveryError,
-}: FilesSidebarProps) {
+}: FilesSidebarProps & { rootMenuFocusRef?: RefObject<HTMLElement | null> }) {
   const text = useText()
+  const rootMenuFocus = useFilesMenuFocus(rootMenuFocusRef)
   const [folder, setFolder] = useState<OpenedFolder | null>(null)
   const folderRef = useRef<OpenedFolder | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
@@ -1096,7 +1100,7 @@ export function FilesSidebar({
       : undefined
 
   return (
-    <ContextMenu>
+    <ContextMenu onOpenChange={rootMenuFocus.onOpenChange}>
       <ContextMenuTrigger
         className={cn(
           'grow px-2 pb-2 outline-none',
@@ -1108,6 +1112,13 @@ export function FilesSidebar({
         data-testid="files-tab"
         data-drop-state={rootDropState}
         data-files-drop-kind="root"
+        onMouseDown={(event) => {
+          // A secondary press can focus the tab panel before contextmenu fires.
+          if (event.currentTarget.contains(event.target as Node) &&
+            (event.button === 2 || isMacContextClick(event))) {
+            event.preventDefault()
+          }
+        }}
       >
         <div className="flex flex-col gap-0.5">
           <SidebarMenu>
@@ -1141,6 +1152,7 @@ export function FilesSidebar({
       </ContextMenuTrigger>
       <FilesContextMenuContent
         kind="root"
+        focus={rootMenuFocus}
         onCreateFile={() => beginCreate('create-file', null)}
         onCreateFolder={() => beginCreate('create-folder', null)}
       />
@@ -1210,6 +1222,8 @@ function FileTreeNode({
   actions: TreeActions
 }) {
   const text = useText()
+  const rowRef = useRef<HTMLButtonElement>(null)
+  const menuFocus = useFilesMenuFocus(rowRef)
   const isEditing =
     actions.inlineEdit?.kind === 'rename' &&
     actions.inlineEdit.entry.id === child.id
@@ -1236,7 +1250,7 @@ function FileTreeNode({
     const error = actions.parentErrors.get(child.id)
     const children = actions.childrenByParent.get(child.id)
     return (
-      <ContextMenu>
+      <ContextMenu onOpenChange={menuFocus.onOpenChange}>
         <Collapsible
           open={isExpanded}
           onOpenChange={(open) => actions.onToggleFolder(child, open)}
@@ -1245,6 +1259,7 @@ function FileTreeNode({
             <CollapsibleTrigger
               render={
                 <SidebarMenuButton
+                  ref={rowRef}
                   data-testid="folder-row"
                   data-entry-id={child.id}
                   data-drop-state={targetState}
@@ -1312,6 +1327,7 @@ function FileTreeNode({
         </Collapsible>
         <FilesContextMenuContent
           kind="folder"
+          focus={menuFocus}
           onCreateFile={() => actions.onBeginCreate('create-file', child.id)}
           onCreateFolder={() => actions.onBeginCreate('create-folder', child.id)}
           onRename={() => actions.onBeginRename(child, parentEntryId)}
@@ -1354,12 +1370,13 @@ function FileTreeNode({
   )
 
   return (
-    <ContextMenu>
+    <ContextMenu onOpenChange={menuFocus.onOpenChange}>
       <ContextMenuTrigger className="block w-full">
-        <SidebarMenuButton {...sharedProps}>{content}</SidebarMenuButton>
+        <SidebarMenuButton ref={rowRef} {...sharedProps}>{content}</SidebarMenuButton>
       </ContextMenuTrigger>
       <FilesContextMenuContent
         kind="file"
+        focus={menuFocus}
         showOpenInNewWindow={actions.onOpenInNewWindow !== undefined}
         onOpen={() => actions.onOpenFile(child.id)}
         onOpenInNewWindow={
@@ -1433,8 +1450,58 @@ function InlineEditorRow({
   )
 }
 
+function visibleFocusTarget(target: HTMLElement | null | undefined): target is HTMLElement {
+  const view = target?.ownerDocument.defaultView
+  if (
+    !target?.isConnected || !view || target === target.ownerDocument.body ||
+    target.matches(':disabled') || target.closest('[hidden], [inert]') ||
+    view.getComputedStyle(target).visibility !== 'visible'
+  ) return false
+
+  const rect = target.getBoundingClientRect()
+  const scrollArea = target.closest('[data-sidebar="content"]')?.getBoundingClientRect()
+  return rect.width > 0 && rect.height > 0 &&
+    rect.right > Math.max(0, scrollArea?.left ?? 0) &&
+    rect.bottom > Math.max(0, scrollArea?.top ?? 0) &&
+    rect.left < Math.min(view.innerWidth, scrollArea?.right ?? view.innerWidth) &&
+    rect.top < Math.min(view.innerHeight, scrollArea?.bottom ?? view.innerHeight)
+}
+
+function useFilesMenuFocus(fallbackRef?: RefObject<HTMLElement | null>) {
+  const previousFocus = useRef<HTMLElement | null>(null)
+  const popupRef = useRef<HTMLDivElement>(null)
+  const escapedPopup = useRef<HTMLDivElement | null>(null)
+
+  const onOpenChange: NonNullable<ComponentProps<typeof ContextMenu>['onOpenChange']> = (open, details) => {
+    if (open) {
+      const active = document.activeElement
+      if (!popupRef.current?.contains(active)) {
+        previousFocus.current = active instanceof HTMLElement ? active : null
+      }
+    }
+    escapedPopup.current = !open && details.reason === 'escape-key' ? popupRef.current : null
+  }
+
+  const finalFocus = () => {
+    const popup = escapedPopup.current
+    escapedPopup.current = null
+    if (!popup) return false
+
+    // Another surface can take focus while the popup is closing.
+    const doc = popup.ownerDocument
+    const active = doc.activeElement
+    if (!doc.hasFocus() || (active !== doc.body && !popup.contains(active))) return false
+    if (visibleFocusTarget(previousFocus.current)) return previousFocus.current
+    if (visibleFocusTarget(fallbackRef?.current)) return fallbackRef.current
+    return false
+  }
+
+  return { onOpenChange, popupRef, finalFocus }
+}
+
 function FilesContextMenuContent({
   kind,
+  focus,
   showOpenInNewWindow = false,
   onOpen,
   onOpenInNewWindow,
@@ -1445,6 +1512,7 @@ function FilesContextMenuContent({
   onTrash,
 }: {
   kind: 'file' | 'folder' | 'root'
+  focus: ReturnType<typeof useFilesMenuFocus>
   showOpenInNewWindow?: boolean
   onOpen?: () => void
   onOpenInNewWindow?: () => void
@@ -1461,8 +1529,9 @@ function FilesContextMenuContent({
 
   return (
     <ContextMenuContent
+      ref={focus.popupRef}
       data-testid={`files-context-${kind}`}
-      finalFocus={false}
+      finalFocus={focus.finalFocus}
     >
       {kind === 'file' ? (
         <>
