@@ -216,6 +216,7 @@ describe('R8A4: Sidebar Seed and Resize', () => {
       root.unmount()
     })
     container.remove()
+    vi.unstubAllGlobals()
   })
 
   describe('1. Zustand presentation-only store invariants', () => {
@@ -942,6 +943,43 @@ describe('R8A4: Sidebar Seed and Resize', () => {
   })
 
   describe('6. Responsive effective width invariants', () => {
+    it('drags from the visible compact divider and preserves the wider seed when the divider stays put', async () => {
+      vi.stubGlobal('innerWidth', 720)
+      mockPreferences.sidebarSeed = { open: true, preferredWidth: 350, view: 'files' }
+
+      act(() => {
+        root.render(<App />)
+      })
+      await flush()
+
+      const handle = document.querySelector<HTMLDivElement>('[data-testid="sidebar-resize-handle"]')!
+      updatePreferencesCalls = []
+      const pointer = (type: string, clientX: number) => {
+        act(() => {
+          handle.dispatchEvent(new PointerEvent(type, { clientX, button: 0, bubbles: true }))
+        })
+      }
+
+      pointer('pointerdown', 240)
+      pointer('pointermove', 265)
+      pointer('pointerup', 265)
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(350)
+      expect(updatePreferencesCalls).toHaveLength(0)
+
+      pointer('pointerdown', 240)
+      pointer('pointermove', 220)
+      expect(useUiStore.getState().sidebarPreferredWidth).toBe(220)
+      expect(updatePreferencesCalls).toHaveLength(0)
+      pointer('pointerup', 220)
+      await flush()
+      expect(updatePreferencesCalls.map((call) => call.sidebarSeed?.preferredWidth)).toEqual([220])
+
+      pointer('pointerdown', 220)
+      pointer('pointerup', 260)
+      await flush()
+      expect(updatePreferencesCalls.map((call) => call.sidebarSeed?.preferredWidth)).toEqual([220, 240])
+    })
+
     it('preserves preferred=200 without widening and preserves preferred=300 without overwriting seed', async () => {
       // 1. Preferred width 200
       Object.assign(mockPreferences, {

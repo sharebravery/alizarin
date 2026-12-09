@@ -22,17 +22,18 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
-import { useUiStore, clampSidebarWidth, DEFAULT_SIDEBAR_WIDTH } from "@/stores/ui-store"
+import { useUiStore, clampSidebarWidth, MIN_SIDEBAR_WIDTH } from "@/stores/ui-store"
 import { PanelLeftIcon } from "lucide-react"
 
 // Alizarin adaptation (R6B_SHADCN_SIDEBAR.md §4.5): desktop width comes from
 // the Alizarin semantic token `--sidebar-width` in `src/styles/theme.css`
-// (232px reference / 205px compact), so stock shadcn dimensions are never
+// (232px reference), so stock shadcn dimensions are never
 // product authority. `SIDEBAR_WIDTH_MOBILE` stays upstream-dormant below the
 // 720px breakpoint (mobile is out of R6 scope). The icon width is retained
 // for the dormant `icon` collapsible variant.
 const SIDEBAR_WIDTH_MOBILE = "18rem"
 const SIDEBAR_WIDTH_ICON = "3rem"
+const MIN_EDITOR_PANE_WIDTH = 480
 
 type SidebarContextProps = {
   state: "expanded" | "collapsed"
@@ -117,6 +118,7 @@ function SidebarProvider({
         style={
           {
             "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
+            "--sidebar-width-effective": `min(var(--sidebar-width), max(${MIN_SIDEBAR_WIDTH}px, calc(100vw - ${MIN_EDITOR_PANE_WIDTH}px)))`,
             ...style,
           } as React.CSSProperties
         }
@@ -315,7 +317,6 @@ function SidebarResizeHandle({
   const setSidebarResizeStartWidth = useUiStore((s) => s.setSidebarResizeStartWidth)
 
   const isDraggingRef = React.useRef(false)
-  const startClientXRef = React.useRef(0)
   const cleanupRef = React.useRef<(() => void) | null>(null)
 
   const onResizeRef = React.useRef(onResize)
@@ -351,16 +352,25 @@ function SidebarResizeHandle({
       }
 
       const initialWidth = useUiStore.getState().sidebarPreferredWidth
+      const widthLimit = clampSidebarWidth(window.innerWidth - MIN_EDITOR_PANE_WIDTH)
+      const renderedStartWidth = Math.min(initialWidth, widthLimit)
+      const startClientX = e.clientX
       isDraggingRef.current = true
-      startClientXRef.current = e.clientX
       setSidebarResizeStartWidth(initialWidth)
       setIsResizing(true)
 
+      const widthAt = (clientX: number) => {
+        const visibleWidth = Math.min(
+          widthLimit,
+          clampSidebarWidth(renderedStartWidth + clientX - startClientX),
+        )
+        // A gesture that leaves the divider in place keeps the wider saved width.
+        return visibleWidth === renderedStartWidth ? initialWidth : visibleWidth
+      }
+
       const handlePointerMove = (moveEvt: PointerEvent) => {
         if (!isDraggingRef.current) return
-        const startWidth = useUiStore.getState().sidebarResizeStartWidth ?? initialWidth
-        const delta = moveEvt.clientX - startClientXRef.current
-        const width = clampSidebarWidth(startWidth + delta)
+        const width = widthAt(moveEvt.clientX)
         setSidebarPreferredWidth(width)
         onResizeRef.current?.(width)
       }
@@ -371,13 +381,11 @@ function SidebarResizeHandle({
         cleanup()
         setIsResizing(false)
 
-        const startWidth = useUiStore.getState().sidebarResizeStartWidth ?? initialWidth
         setSidebarResizeStartWidth(null)
 
-        const delta = upEvt.clientX - startClientXRef.current
-        const finalWidth = clampSidebarWidth(startWidth + delta)
+        const finalWidth = widthAt(upEvt.clientX)
         setSidebarPreferredWidth(finalWidth)
-        if (finalWidth !== startWidth) {
+        if (finalWidth !== initialWidth) {
           onResizeEndRef.current?.(finalWidth)
         }
       }

@@ -5,8 +5,8 @@
 //   2. Clamping to 200px (min) and 360px (max)
 //   3. Pointer release persists updated seed to Rust preferences
 //   4. Responsive effective width:
-//      - preferred=200 is NOT widened on narrow viewport (<1024px)
-//      - preferred=300 is clamped to 205px on narrow viewport, and restores to 300px on wide viewport
+//      - preferred=200 is NOT widened in a compact viewport
+//      - preferred=300 is clamped to 240px at the minimum window size and restores at a wider size
 //      - persisted seed in Rust preferences is never overwritten by responsive compact clamp
 //   5. Complete sidebarSeed verification:
 //      - Remember OFF fresh window: collapsed / 232px / Files
@@ -243,7 +243,7 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
     assert.equal(prefs.sidebarSeed.preferredWidth, 360, 'Persisted seed preferredWidth should clamp to 360')
 
     // 5. Responsive effective width:
-    // Case A: preferred=200 on narrow viewport is NOT widened to 205
+    // Case A: preferred=200 on narrow viewport is NOT widened
     await dragResizeHandleTo(200)
     await setLogicalViewport(800, 600)
     await browser.pause(300)
@@ -251,16 +251,16 @@ describe('R8A4 Real-Tauri Sidebar Seed + Resize (macOS)', () => {
     renderedWidth = await getSidebarRenderedWidth('main')
     assert.equal(renderedWidth, 200, 'Preferred width 200px must not be widened on narrow viewport')
 
-    // Case B: preferred=300 on narrow viewport clamps to 205, and restores to 300 on wide viewport
+    // Case B: preferred=300 clamps at the minimum window size and restores on wide viewport.
     await setLogicalViewport(1200, 800)
     await browser.pause(300)
     await dragResizeHandleTo(300)
 
-    await setLogicalViewport(800, 600)
+    await setLogicalViewport(720, 480)
     await browser.pause(300)
 
     renderedWidth = await getSidebarRenderedWidth('main')
-    assert.equal(renderedWidth, 205, 'Narrow viewport should clamp rendered width to compact 205px when preferred is 300px')
+    assert.equal(renderedWidth, 240, 'The sidebar should leave room for the editor at the minimum window size')
 
     prefs = await invokeGetPreferences('main')
     assert.equal(prefs.sidebarSeed.preferredWidth, 300, 'Persisted seed must NOT be overwritten by responsive compact clamp')

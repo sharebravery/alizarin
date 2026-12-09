@@ -33,8 +33,6 @@
 
   --titlebar-height: 42px;
   --sidebar-width: 232px;
-  --sidebar-width-compact: 205px;
-  --sidebar-width-effective: var(--sidebar-width);
   --content-width: 760px;
   --focus-gutter: 42px;
 
@@ -155,25 +153,6 @@
   --scrim: color-mix(in srgb, var(--ink) 16%, transparent);
   --menu-shadow: 0 12px 32px rgba(16, 20, 28, 0.11);
   --dialog-shadow: 0 16px 44px rgba(16, 20, 28, 0.16);
-}
-
-/* Sidebar effective width token:
-   Wide viewports use the preferred width (--sidebar-width).
-   In compact/narrow viewports (<1024px), clamp width to min(preferredWidth, compactWidth).
-   This ensures preferred widths <= 205px are not widened, while preferred widths > 205px
-   are clamped to 205px without modifying the underlying stored preference. */
-:root,
-[data-slot='sidebar-wrapper'],
-[data-slot='sidebar'] {
-  --sidebar-width-effective: var(--sidebar-width);
-}
-
-@media (max-width: 1023.98px) {
-  :root,
-  [data-slot='sidebar-wrapper'],
-  [data-slot='sidebar'] {
-    --sidebar-width-effective: min(var(--sidebar-width), var(--sidebar-width-compact));
-  }
 }
 
 /* Print surface contract (R8D2) */
