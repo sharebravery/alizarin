@@ -57,3 +57,37 @@
 本地证据在 [test-results/release-experience](../test-results/release-experience/)。其中包括前后三种视口截图、[窄窗口查找替换](../test-results/release-experience/after-find-replace-720x480.png)、[独立 HTML](../test-results/release-experience/field-note.html)、[系统导出 PDF](../test-results/release-experience/field-note-native.pdf) 和命令日志。新用户可从 [README](../README.md) 打开设计预览或运行本地应用。
 
 生产 `Alizarin.app` 使用 Xcode 工具链的 linker ad hoc 签名。没有 Team ID、Developer ID 或公证票据，严格 `codesign --verify` 与 Gatekeeper 分发评估没有通过。Windows 11 实机、Windows 安装包签名、macOS 签名公证和真实系统级输入仍属发布待办。仓库许可继续由所有者处理。
+
+## 界面、品牌和语言复验
+
+2026-12-09，沿用隔离工作区，从 `03e2ed8` 继续。协调方批准了原生窗口与控件对齐、外部品牌标记、低干扰动效，以及「跟随系统 / 简体中文 / English」设置。标题栏、侧栏和正文延续 Alizarin 主题。界面布局采用 4 px 间距基准，复验普通按钮至少 24×24 CSS px 的点击区域和例外间距。参考 [Apple Layout](https://developer.apple.com/design/human-interface-guidelines/layout)、[Fluent 2 Layout](https://fluent2.microsoft.design/layout)、[Material Spacing](https://m2.material.io/design/layout/spacing-methods.html) 与 [WCAG 2.2 Target Size](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum)。
+
+- Settings 共用 shadcn/Base UI Dialog 和 Switch。原生 Tab、Shift+Tab、Esc 和菜单触发器焦点恢复均经测试。嵌入式 WebDriver 的合成 Tab 不触发 WebKit 默认遍历，因此桌面回归检查初始焦点、背景控件隔离、Esc 和关闭后的焦点，原生遍历另外实测。生命周期对话框继续由控制器处理后续焦点和原生面板。
+- 菜单借助 Base UI 的可用区域限制高度和宽度。文件和文件夹在同一深度使用共同的文字起点、图标区和点击行高。查找替换输入与按钮等高，对话框长错误标题可换行。共享弹层用短透明度过渡，并通过 `prefers-reduced-motion` 响应系统偏好。
+- 侧栏开合一次改变布局。当前 WKWebView 不支持 CSS 滚动锚定，窄窗口长文关闭侧栏时首个可见段落索引曾从 35 跳到 42。修正后开合前后均为 35。补偿只读编辑器公开视图坐标，且只应用于发起调整时的编辑器和文档。原生文件窗口中，点击侧栏按钮后编辑器仍有焦点。
+- Rust 持久化语言选项，按次序发布偏好事件，并在主线程以最新偏好刷新原生菜单。老偏好缺字段时采用跟随系统。macOS 读取首选语言，Windows 使用首选 UI 语言。中文首选项采用简体，其他首选项回退英语。更改系统首选项将在下次启动读取。[Apple NSLocale](https://developer.apple.com/documentation/foundation/nslocale/preferredlanguages?language=objc) · [Microsoft Win32](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getuserpreferreduilanguages)
+- 文案切换沿用同一编辑器实例、文件会话和偏好投影。共享桌面 E2E 在两窗口验证语言立即变化，检查正在编辑的原文、选区、滚动坐标和已输入查找词。中文重启后仍作用于原生菜单和空白页。在文件窗口通过真实语言下拉框选择「跟随系统」后，当前 macOS 环境回到英文。
+- 新图标复用 [Alizarin Brand v1](../designs/alizarin/brand/Alizarin%20Brand%20v1.html) 的八瓣标记。源为 [build/icon.svg](../build/icon.svg)。用 `pnpm tauri icon build/icon.svg -o <临时目录>` 复生成，取 512 px PNG、ICNS 和 ICO 三项作为打包资源。ICO 中每张 PNG 的尺寸和像素头均已核对，包括 16、24、32、48、64、256 px。macOS 的 Info.plist 指向 `icon.icns`，Resources 内文件与源 ICNS 的 SHA-256 一致。
+
+| 检查 | 证据与限制 |
+| --- | --- |
+| 中英文视口 | 720×480、1000×700、1260×824 的真实 WKWebView 截图均保存。前后使用同一份长标题双语样稿。覆盖侧栏展开、菜单组件点击命中、设置窗口、查找替换边界、段落换行和标题截断。额外以四个边角坐标触发文件树菜单，检查位置与点击命中。 |
+| 原生窗口与对话框 | macOS 隔离应用的主窗口实测 Open、Save As、Print 均以 sheet 出现。取消回到原窗口，编辑身份保留。独立文件窗口的 Save As 显示当前文件名，取消后编辑区再次获得焦点。中文应用面板标题与英文系统按钮同时可见。实际缩放采用系统窗口控件。取证工具录屏时以紫色分享标记替代红黄绿，截图无法直接测量三个原生按钮中心。重复缩放后 ScreenCaptureKit 无法继续为隔离进程取证。拖动窗口与完整 IME 选词提交仍待系统级复验。 |
+| 生命周期和编辑器 | 共享 macOS E2E 覆盖恢复、冲突、窗口、Undo/Redo、选区、源码往返和表格。系统级 Workspace 选择器、侧栏宽度拖动和文件拖拽仍作为独立 macOS 用例保留。桌面隔离运行排除全局鼠标和键盘输入，用应用定向操作证实选择器和 sheet 路径。 |
+| Windows | 新的 Windows 原生语言模块可用 `x86_64-pc-windows-msvc` 交叉检查。应用整体检查到 Tauri 编译资源步骤需要宿主 `llvm-rc`。Windows 11 实机、图标在 Explorer 中的显示、WebView2、安装包和签名仍待验。 |
+| 发布 | 本地 arm64 生产包使用 linker ad hoc 签名。没有 Team ID 或公证票据。严格签名校验和 Gatekeeper 分发评估仍未通过。导出只复验本轮涉及的文案及原生入口。 |
+
+对比证据见 [本地截图与日志](../test-results/chrome-bilingual/)。可直接打开 [改前标题栏](../test-results/chrome-bilingual/before-native-titlebar.png)、[改前窄窗口](../test-results/chrome-bilingual/before-en-720x480.png)、[改后窄窗口](../test-results/chrome-bilingual/after-en-720x480.png)、[中文设置](../test-results/chrome-bilingual/after-zh-CN-720x480-settings.png)、[中文查找替换](../test-results/chrome-bilingual/after-zh-CN-720x480-find.png)、[32 px 图标](../test-results/chrome-bilingual/icon-32.png) 和 [macOS 本地生产包](../src-tauri/target/release/bundle/macos/Alizarin.app)。临时取证脚本随日志保留。所有本地证据和包产物均由 Git 忽略。
+
+本轮验证保留原生保护、冲突和恢复测试。Settings 删除自管的 Tab/Shift+Tab 遍历与重复开关渲染，原生遍历和 Base UI 焦点行为已核对。移除只绑定旧菜单宽度、旧标题栏内边距的桌面断言，保留菜单样式、边界、点击区域及标题栏相对对齐检查。未删除历史设计、阶段文档或平台专用用例。
+
+| 本轮命令 | 结果 |
+| --- | --- |
+| `pnpm install --frozen-lockfile`、`pnpm typecheck` | 使用 pnpm 10.34.5 验证锁文件和两个 TypeScript 配置。安装保留原有依赖脚本提示。 |
+| `pnpm test` | 39 文件，697 项通过。 |
+| `cargo test --locked --manifest-path src-tauri/Cargo.toml` | 400 项 Rust 单元测试、7 项文件保真和 4 项窗口几何，共 411 项通过。 |
+| `cargo +1.88.0 check --locked --manifest-path src-tauri/Cargo.toml` | arm64 macOS 通过。 |
+| 隔离包 `pnpm tauri build --debug --bundles app --features e2e`、嵌入式 WDIO | 12 个共享 spec、43 项通过。另有改前和改后两次视口取证，使用实际 WKWebView 和临时稿件。 |
+| `pnpm tauri build --ci --bundles app` | Vite 与 arm64 应用构建成功。仍有约 1.69 MB 的入口 chunk 提示。最终包资源哈希已核对。 |
+
+构建参数、截图脚本、应用观察和检验结果见 [本轮日志](../test-results/chrome-bilingual/logs/)。
