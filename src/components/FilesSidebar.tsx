@@ -1434,7 +1434,6 @@ function FileTreeNode({
             ? undefined
             : () => void actions.onOpenInNewWindow?.(child.id)
         }
-        onCreateFile={() => actions.onBeginCreate('create-file', parentEntryId)}
         onRename={() => actions.onBeginRename(child, parentEntryId)}
         onReveal={() => actions.onReveal(child.id)}
         onTrash={() => actions.onTrash(child, parentEntryId)}
@@ -1592,9 +1591,6 @@ function FilesContextMenuContent({
               {text('Open in New Window')}
             </ContextMenuItem>
           ) : null}
-          <ContextMenuItem onClick={onCreateFile}>
-            {text('New Markdown File')}
-          </ContextMenuItem>
           <ContextMenuItem onClick={onRename}>{text('Rename')}</ContextMenuItem>
           <ContextMenuItem onClick={onReveal}>{revealLabel}</ContextMenuItem>
           <ContextMenuSeparator />

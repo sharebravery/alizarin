@@ -448,7 +448,6 @@ describe('FilesSidebar', () => {
     expect(document.querySelector('[data-testid="files-context-file"]')).not.toBeNull()
     expect(menuItem('Open')).not.toBeNull()
     expect(menuItem('Open in New Window')).not.toBeNull()
-    expect(menuItem('New Markdown File')).not.toBeNull()
     expect(menuItem('Rename')).not.toBeNull()
     expect(menuItem('Show in Finder')).not.toBeNull()
     expect(menuItem('Move to Trash')).not.toBeNull()
@@ -532,10 +531,7 @@ describe('FilesSidebar', () => {
     expect(menuItem('Open in New Window')).toBeNull()
   })
 
-  it.each([
-    { trigger: 'root', parentEntryId: null, entryId: 'Notes.md' },
-    { trigger: 'file', parentEntryId: 'sub', entryId: 'sub/Notes.md' },
-  ])('creates a Markdown file from a $trigger menu, refreshes its parent, then uses the existing Open lifecycle', async ({ parentEntryId, entryId }) => {
+  it('creates a normalized Markdown file on Enter, refreshes its parent, then uses the existing Open lifecycle', async () => {
     const order: string[] = []
     let created = false
     const onOpenFolderEntry = vi.fn().mockImplementation(async () => {
@@ -548,27 +544,18 @@ describe('FilesSidebar', () => {
       }
       if (cmd === 'list_folder_children') {
         if (created) order.push('refresh')
-        return Promise.resolve(args?.parentEntryId === 'sub'
-          ? SUB_CHILDREN
-          : { kind: 'children', children: ROOT_A_CHILDREN })
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
       }
       if (cmd === 'create_markdown_file') {
         created = true
-        return Promise.resolve({ kind: 'created', entryId })
+        return Promise.resolve({ kind: 'created', entryId: 'Notes.md' })
       }
       return Promise.resolve({ kind: 'none' })
     })
     renderSidebar(onOpenFolderEntry)
     await flush()
 
-    if (parentEntryId !== null) {
-      act(() => folderRow(parentEntryId)?.click())
-      await flush()
-    }
-    const trigger = parentEntryId === null
-      ? document.querySelector('[data-testid="files-tree"]')!
-      : fileRow('sub/nested.md')!
-    act(() => contextMenu(trigger))
+    act(() => contextMenu(document.querySelector('[data-testid="files-tree"]')!))
     await flush()
     act(() => menuItem('New Markdown File')?.click())
     await flush()
@@ -578,12 +565,12 @@ describe('FilesSidebar', () => {
     await flush(12)
 
     expect(mockedInvoke).toHaveBeenCalledWith('create_markdown_file', {
-      parentEntryId,
+      parentEntryId: null,
       fileName: 'Notes.md',
     })
     const calls = mockedInvoke.mock.calls.map(([cmd]) => cmd)
     expect(order).toEqual(['refresh', 'open'])
-    expect(onOpenFolderEntry).toHaveBeenCalledWith(entryId)
+    expect(onOpenFolderEntry).toHaveBeenCalledWith('Notes.md')
     // Open cancellation does not issue any compensating trash/delete call.
     expect(calls).not.toContain('trash_entry')
   })
