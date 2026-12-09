@@ -18,6 +18,7 @@
  * as soon as that context ends (selection collapses, focus lost, readonly).
  */
 
+import { currentUiLanguage, textFor } from '@/lib/locale'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ReactNode } from 'react'
 import { commandsCtx, editorCtx, EditorStatus } from '@milkdown/kit/core'
@@ -107,7 +108,6 @@ class SelectionToolbarView {
 
     const content = document.createElement('div')
     content.className = 'milkdown-toolbar'
-    content.setAttribute('aria-label', 'Selection toolbar')
     content.dataset.show = 'false'
     this.content = content
     this.root = createRoot(content)
@@ -145,10 +145,13 @@ class SelectionToolbarView {
   update = (view: EditorView, prevState?: EditorState): void => {
     if (this.destroyed) return
     this.provider.update(view, prevState)
+    const text = textFor(currentUiLanguage())
+    this.content.setAttribute('aria-label', text('Selection toolbar'))
     const state = activeState(this.ctx, view.state)
     this.root.render(
       <SelectionToolbar
         state={state}
+        text={text}
         onAction={(action) => runAction(this.ctx, action)}
       />,
     )
@@ -235,7 +238,7 @@ const BUTTONS: {
   },
 ]
 
-function SelectionToolbar({ state, onAction }: ToolbarProps) {
+function SelectionToolbar({ state, onAction, text }: ToolbarProps & { text: (english: string) => string }) {
   return (
     <>
       {BUTTONS.map((button) => (
@@ -248,9 +251,9 @@ function SelectionToolbar({ state, onAction }: ToolbarProps) {
             (button.className ? ` ${button.className}` : '')
           }
           data-toolbar-item={button.action}
-          aria-label={button.label}
+          aria-label={text(button.label)}
           aria-pressed={state.active[button.action]}
-          title={button.title}
+          title={text(button.title)}
           // mousedown + preventDefault keeps focus and the selection in the
           // editor, so the command below operates on the selected text.
           // (mousedown rather than pointerdown: WKWebView's WebDriver actions

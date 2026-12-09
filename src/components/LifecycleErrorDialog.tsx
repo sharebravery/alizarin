@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { lifecycleCopy } from '@/lifecycle/copy'
+import { useLifecycleCopy } from '@/lifecycle/copy'
 import type { LifecycleErrorSurface } from '@/lifecycle/document-lifecycle-controller'
 import { Button } from '@/components/ui/button'
 import {
@@ -45,6 +45,7 @@ export function LifecycleErrorDialog({
   onKeepEditing,
   onOk,
 }: LifecycleErrorDialogProps) {
+  const lifecycleCopy = useLifecycleCopy()
   const saveAsRef = useRef<HTMLButtonElement>(null)
   const okRef = useRef<HTMLButtonElement>(null)
 
@@ -90,12 +91,12 @@ export function LifecycleErrorDialog({
       }}
     >
       <DialogContent
-        className="lifecycle-dialog w-[320px] max-w-[calc(100vw_-_48px)] rounded-lg border border-border bg-background p-[18px_18px_16px] shadow-dialog"
+        className="lifecycle-dialog w-[320px] max-w-[calc(100vw_-_48px)] rounded-lg border border-border bg-background p-4 shadow-dialog"
         overlayClassName="lifecycle-backdrop fixed inset-0 grid place-items-center bg-scrim"
         initialFocus={isReadError ? okRef : saveAsRef}
         finalFocus={false}
       >
-        <DialogTitle className="lifecycle-title mb-1 text-[12px] font-[620] tracking-[0.002em] text-foreground">
+        <DialogTitle className="lifecycle-title mb-1 wrap-anywhere text-[12px] font-[620] tracking-[0.002em] text-foreground">
           {title}
         </DialogTitle>
         <DialogDescription className="lifecycle-body mb-4 text-[10.5px] leading-[1.55] text-muted-foreground">

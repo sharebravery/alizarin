@@ -13,6 +13,9 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 /** Supported UI visual themes. */
 export type Theme = 'pure' | 'paper' | 'dark' | 'pompon'
 
+export type UiLanguage = 'en' | 'zh-CN'
+export type LanguagePreference = 'system' | UiLanguage
+
 /** Active sidebar tab view. */
 export type SidebarView = 'files' | 'outline'
 
@@ -25,6 +28,8 @@ export interface SidebarSeed {
 
 /** Full application preferences schema (V1). */
 export interface PreferencesV1 {
+  language: LanguagePreference
+  effectiveLanguage: UiLanguage
   theme: Theme
   editorTextSize: number
   showWordCount: boolean
@@ -35,6 +40,7 @@ export interface PreferencesV1 {
 
 /** Partial update payload for modifying preferences. */
 export interface PreferencesUpdate {
+  language?: LanguagePreference
   theme?: Theme
   editorTextSize?: number
   showWordCount?: boolean

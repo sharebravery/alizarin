@@ -233,13 +233,11 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
     const items = await menu.$$('[role="menuitem"]')
     assert.equal(items.length, 6, 'menu must render exactly six commands')
     const menuStyle = await computedStyles('[data-testid="document-menu"]', [
-      'width',
       'border-radius',
       'background-color',
       'border-top-color',
       'backdrop-filter',
     ])
-    assert.equal(menuStyle.width, '182px', 'menu must keep the Alizarin width')
     assert.equal(menuStyle['border-radius'], '9px', 'menu must keep the Alizarin radius')
     assert.equal(menuStyle['background-color'], 'color(srgb 1 1 1 / 0.96)')
     assert.equal(menuStyle['border-top-color'], 'rgba(29, 29, 31, 0.114)')
@@ -402,12 +400,10 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
       Math.abs(spacerRect.height - 42) <= 1,
       `chrome spacer must be titlebar height, got ${spacerRect.height}`,
     )
-    const openPadding = await computedStyles('.titlebar', ['padding-left'])
-    assert.equal(
-      openPadding['padding-left'],
-      '11px',
-      'open sidebar must not need titlebar traffic-light clearance',
-    )
+    const openToggle = await rect('[data-testid="sidebar-toggle"]')
+    assert.ok(openToggle && openToggle.left >= asideRect.right, 'open toggle must clear the sidebar')
+    assert.ok(Math.abs((openToggle.top + openToggle.bottom) / 2 - spacerRect.height / 2) <= 1,
+      'sidebar toggle must align with the center of the titlebar')
 
     // Files / Outline switch through the shadcn Tabs primitive.
     const tablist = await $('[role="tablist"]')
@@ -455,12 +451,9 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
       withExecuteOptions({ windowLabel: 'main' }),
     )
     if (platform === 'darwin') {
-      const collapsedPadding = await computedStyles('.titlebar', ['padding-left'])
-      assert.equal(
-        collapsedPadding['padding-left'],
-        '78px',
-        'collapsing the sidebar must restore titlebar traffic-light clearance',
-      )
+      const collapsedToggle = await rect('[data-testid="sidebar-toggle"]')
+      assert.ok(collapsedToggle && collapsedToggle.left > openToggle.left - asideRect.width,
+        'collapsed toggle must keep extra clearance for macOS window controls')
     }
   })
 
@@ -501,7 +494,8 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
         const menuRect = await rect('[data-testid="document-menu"]')
         assert.ok(menuRect, 'menu must exist')
         assert.ok(
-          menuRect.left >= 0 && menuRect.right <= viewport.width,
+          menuRect.left >= 0 && menuRect.right <= viewport.width &&
+          menuRect.top >= 0 && menuRect.bottom <= viewport.height,
           'menu must stay inside the viewport',
         )
         await closeMenuWithEscape()

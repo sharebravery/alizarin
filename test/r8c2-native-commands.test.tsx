@@ -198,6 +198,7 @@ vi.mock('@/components/EditorPane', () => ({
     if (ref) {
       ref.current = {
         toggleMode: mockToggleMode,
+        prepareSidebarChange: () => {},
         openFind: mockOpenFind,
         openReplace: mockOpenReplace,
       }

@@ -1,7 +1,9 @@
+import { useText } from '@/lib/locale'
 import { useRef } from 'react'
 import { X } from 'lucide-react'
+import type { LanguagePreference } from '@/platform/preferences'
 import type { PreferencesUpdate, PreferencesV1, Theme } from '@/platform'
-import { lifecycleCopy } from '@/lifecycle/copy'
+import { useLifecycleCopy } from '@/lifecycle/copy'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import {
@@ -17,6 +19,7 @@ export interface SettingsDialogProps {
   preferences: PreferencesV1 | null
   effectiveWorkspaceRoot: string | null
   workspaceChangedThisSession?: boolean
+  error?: 'preferences' | 'workspace' | null
   onClose: () => void
   onUpdatePreferences: (update: PreferencesUpdate) => void
   onChooseWorkspaceFolder: () => void
@@ -30,7 +33,7 @@ const THEMES: Theme[] = ['pure', 'paper', 'dark', 'pompon']
  * Controls:
  * 1. Appearance (Themes: Pure / Paper / Dark / Pompon, Editor text size: 13–24 px).
  * 2. Writing (Show word count toggle).
- * 3. Interface (Remember sidebar state toggle).
+ * 3. Interface (Language and Remember sidebar state).
  * 4. Workspace (Workspace Folder path + native Change… action).
  *
  * Invariants:
@@ -50,10 +53,13 @@ export function SettingsDialog({
   preferences,
   effectiveWorkspaceRoot,
   workspaceChangedThisSession = false,
+  error,
   onClose,
   onUpdatePreferences,
   onChooseWorkspaceFolder,
 }: SettingsDialogProps) {
+  const text = useText()
+  const lifecycleCopy = useLifecycleCopy()
   const closeButtonRef = useRef<HTMLButtonElement>(null)
 
   const currentTheme = preferences?.theme ?? 'pure'
@@ -85,7 +91,7 @@ export function SettingsDialog({
         data-testid="settings-dialog"
       >
         {/* Head */}
-        <div className="flex h-[54px] items-center justify-between border-b border-hairline px-5">
+        <div className="sticky top-0 z-10 flex h-12 items-center justify-between border-b border-hairline bg-background px-4">
           <DialogTitle className="text-[13px] font-[650] tracking-[0.005em] text-foreground">
             {lifecycleCopy.settings.title}
           </DialogTitle>
@@ -141,7 +147,7 @@ export function SettingsDialog({
             </div>
 
             {/* Editor Text Size */}
-            <div className="mt-1 flex min-h-[38px] items-center justify-between gap-4">
+            <div className="mt-1 flex min-h-8 items-center justify-between gap-4">
               <div className="min-w-0">
                 <strong className="block text-[11px] font-[580] text-foreground">
                   {lifecycleCopy.settings.editorTextSize.title}
@@ -198,9 +204,9 @@ export function SettingsDialog({
           {/* Section 2: Writing */}
           <div className="flex flex-col gap-3">
             <div className="text-[10px] font-[650] tracking-[0.01em] text-foreground">
-              Writing
+              {text('Writing')}
             </div>
-            <div className="flex min-h-[38px] items-center justify-between gap-4">
+            <div className="flex min-h-8 items-center justify-between gap-4">
               <div className="min-w-0">
                 <strong className="block text-[11px] font-[580] text-foreground">
                   {lifecycleCopy.settings.wordCount.title}
@@ -223,9 +229,25 @@ export function SettingsDialog({
           {/* Section 3: Interface */}
           <div className="flex flex-col gap-3">
             <div className="text-[10px] font-[650] tracking-[0.01em] text-foreground">
-              Interface
+              {text('Interface')}
             </div>
-            <div className="flex min-h-[38px] items-center justify-between gap-4">
+            <label className="flex min-h-8 items-center justify-between gap-4">
+              <span className="text-[11px] font-[580]">{text('Language')}</span>
+              <select
+                className="h-7 rounded-md border border-border bg-background px-2 text-xs focus-visible:outline-2 focus-visible:outline-ring"
+                data-testid="settings-language"
+                value={preferences?.language ?? 'system'}
+                disabled={preferences === null}
+                onChange={(event) => onUpdatePreferences({
+                  language: event.target.value as LanguagePreference,
+                })}
+              >
+                <option value="system">{text('Follow System')}</option>
+                <option value="zh-CN" lang="zh-CN">简体中文</option>
+                <option value="en" lang="en">English</option>
+              </select>
+            </label>
+            <div className="flex min-h-8 items-center justify-between gap-4">
               <div className="min-w-0">
                 <strong className="block text-[11px] font-[580] text-foreground">
                   {lifecycleCopy.settings.rememberSidebar.title}
@@ -253,7 +275,7 @@ export function SettingsDialog({
             <div className="text-[10px] font-[650] tracking-[0.01em] text-foreground">
               {lifecycleCopy.settings.workspace.title}
             </div>
-            <div className="flex min-h-[38px] items-center justify-between gap-4">
+            <div className="flex min-h-8 items-center justify-between gap-4">
               <div className="min-w-0 flex-1">
                 <strong className="block text-[11px] font-[580] text-foreground">
                   {lifecycleCopy.settings.workspace.folderTitle}
@@ -294,6 +316,13 @@ export function SettingsDialog({
             </div>
           </div>
         </div>
+        {error && (
+          <p role="alert" className="mx-4 mb-4 text-xs text-accent-strong">
+            {error === 'preferences'
+              ? text('Couldn’t save settings. Try again.')
+              : text('Couldn’t change the workspace folder.')}
+          </p>
+        )}
       </DialogContent>
     </Dialog>
   )

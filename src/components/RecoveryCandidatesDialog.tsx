@@ -1,6 +1,8 @@
 import { useRef } from 'react'
+import { useUiLanguage } from '@/lib/locale'
+import type { UiLanguage } from '@/platform/preferences'
 import type { RecoveryCandidate } from '@/platform'
-import { lifecycleCopy } from '@/lifecycle/copy'
+import { useLifecycleCopy } from '@/lifecycle/copy'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -16,10 +18,10 @@ export type RecoveryCandidatesDialogProps = {
   onClose: () => void
 }
 
-function formatTimestamp(unixMs: number): string {
+function formatTimestamp(unixMs: number, language: UiLanguage): string {
   try {
     const date = new Date(unixMs)
-    return date.toLocaleString(undefined, {
+    return date.toLocaleString(language, {
       month: 'short',
       day: 'numeric',
       hour: 'numeric',
@@ -44,6 +46,8 @@ export function RecoveryCandidatesDialog({
   onOpenCandidate,
   onClose,
 }: RecoveryCandidatesDialogProps) {
+  const lifecycleCopy = useLifecycleCopy()
+  const language = useUiLanguage()
   const laterRef = useRef<HTMLButtonElement>(null)
 
   if (!open) {
@@ -60,7 +64,7 @@ export function RecoveryCandidatesDialog({
       }}
     >
       <DialogContent
-        className="lifecycle-dialog w-[380px] max-w-[calc(100vw_-_48px)] rounded-lg border border-border bg-background p-[18px_18px_16px] shadow-dialog"
+        className="lifecycle-dialog w-[380px] max-w-[calc(100vw_-_48px)] rounded-lg border border-border bg-background p-4 shadow-dialog"
         overlayClassName="lifecycle-backdrop fixed inset-0 grid place-items-center bg-scrim"
         initialFocus={laterRef}
         finalFocus={false}
@@ -82,7 +86,7 @@ export function RecoveryCandidatesDialog({
             return (
               <div
                 key={c.recoveryId}
-                className="flex items-center justify-between gap-2.5 p-2.5 text-[11px]"
+                className="flex items-center justify-between gap-2 p-2 text-[11px]"
                 data-testid="recovery-candidate-row"
                 data-recovery-id={c.recoveryId}
               >
@@ -91,7 +95,7 @@ export function RecoveryCandidatesDialog({
                     {c.displayName}
                   </span>
                   <span className="text-[9.5px] text-muted-foreground">
-                    {formatTimestamp(c.updatedAtUnixMs)}
+                    {formatTimestamp(c.updatedAtUnixMs, language)}
                   </span>
                 </div>
                 {isReady ? (

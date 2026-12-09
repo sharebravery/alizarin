@@ -1,9 +1,10 @@
+import { useText } from '@/lib/locale'
 import { Settings } from 'lucide-react'
 import { useUiStore, type SidebarView } from '@/stores/ui-store'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { FilesSidebar, type FilesSidebarProps } from '@/components/FilesSidebar'
 import { OutlineSidebar } from '@/components/OutlineSidebar'
-import { lifecycleCopy } from '@/lifecycle/copy'
+import { useLifecycleCopy } from '@/lifecycle/copy'
 import type { OutlinePort } from '@/editor'
 import {
   Sidebar as SidebarPrimitive,
@@ -118,6 +119,8 @@ export function Sidebar({
   onViewChange,
   onResizeEnd,
 }: SidebarProps) {
+  const text = useText()
+  const lifecycleCopy = useLifecycleCopy()
   const sidebarView = useUiStore((s) => s.sidebarView)
   const setSidebarView = useUiStore((s) => s.setSidebarView)
 
@@ -129,7 +132,7 @@ export function Sidebar({
 
   return (
     <SidebarPrimitive
-      aria-label="Sidebar"
+      aria-label={text('Sidebar')}
       data-testid="sidebar"
     >
       <SidebarResizeHandle onResizeEnd={onResizeEnd} />
@@ -148,14 +151,14 @@ export function Sidebar({
           onValueChange={handleTabChange}
           className="relative z-[1] mb-[15px] px-2"
         >
-          <TabsList aria-label="Sidebar views">
+          <TabsList aria-label={text('Sidebar views')}>
             {TABS.map((t) => (
               <TabsTrigger
                 key={t.id}
                 value={t.id}
                 data-testid={`sidebar-tab-${t.id}`}
               >
-                {t.label}
+                {text(t.label)}
               </TabsTrigger>
             ))}
           </TabsList>
@@ -204,7 +207,12 @@ export function Sidebar({
             type="button"
             className="flex h-8 w-full items-center gap-2 rounded-[7px] px-2 text-left text-[10.5px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
             data-testid="sidebar-settings-button"
-            onClick={onOpenSettings}
+            onClick={(event) => {
+              // The Settings root is outside the sidebar. Give the primitive
+              // a return target even for a macOS pointer activation.
+              event.currentTarget.focus()
+              onOpenSettings?.()
+            }}
           >
             <Settings className="size-3.5 shrink-0" aria-hidden="true" />
             <span>{lifecycleCopy.settings.sidebarFooter}</span>

@@ -18,6 +18,7 @@ interface PreferencesV1 {
   showWordCount: boolean
   rememberSidebarState: boolean
   workspaceFolder: string | null
+  effectiveLanguage: 'en' | 'zh-CN'
 }
 
 /** Helper to read preferences via Tauri invoke */
@@ -220,7 +221,7 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
           withExecuteOptions({ windowLabel: secondLabel }),
         )
         const wordCountMatches = targetWordCount
-          ? secondWordCountText === '0 words'
+          ? secondWordCountText === (prefsBefore.effectiveLanguage === 'zh-CN' ? '0 字词' : '0 words')
           : secondWordCountText === null
 
         return (
@@ -249,12 +250,71 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     await destroyEditorWindow(secondLabel, 'main')
   })
 
+  it('4. switches language across open windows and keeps the current editor and search state', async () => {
+    const secondLabel = await createEditorWindow('main')
+    const editorInSecond = withExecuteOptions({ windowLabel: secondLabel })
+    await browser.waitUntil(async () => browser.tauri.execute(
+      () => Boolean(document.querySelector('.ProseMirror[contenteditable="true"]')),
+      editorInSecond,
+    ))
+
+    await browser.execute(() => {
+      document.querySelector<HTMLElement>('.ProseMirror')?.focus()
+      document.execCommand('insertText', false, 'Live language test')
+    })
+    await browser.keys([modifier, 'f'])
+    const query = await $('[data-testid="find-query-input"]')
+    await query.waitForDisplayed()
+    await query.setValue('language')
+
+    const readEditor = () => browser.execute(() => {
+      const editor = document.querySelector('.ProseMirror')
+      const selection = window.getSelection()
+      return {
+        content: editor?.textContent,
+        anchor: selection?.anchorOffset,
+        focus: selection?.focusOffset,
+        scroll: editor?.closest('.overflow-auto')?.scrollTop,
+      }
+    })
+    const before = await readEditor()
+    assert.equal(before.content, 'Live language test')
+
+    await browser.keys([modifier, ','])
+    const dialog = await $('[data-testid="settings-dialog"]')
+    await dialog.waitForDisplayed()
+    const chooseLanguage = (option: string) => browser.execute((value) => {
+      // Programmatic WebDriver option selection omits change in embedded WKWebView.
+      const select = document.querySelector<HTMLSelectElement>('[data-testid="settings-language"]')!
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    }, option)
+
+    for (const [option, editorLabel] of [['zh-CN', '编辑器'], ['en', 'Editor']] as const) {
+      await chooseLanguage(option)
+      await browser.waitUntil(async () => browser.tauri.execute(
+        () => document.documentElement.lang,
+        editorInSecond,
+      ).then((lang) => lang === option))
+      assert.equal(await $('[data-testid="editor-pane"]').getAttribute('aria-label'), editorLabel)
+      assert.equal((await invokeGetPreferences('main')).effectiveLanguage, option)
+      assert.deepEqual(await readEditor(), before)
+      assert.equal(await query.getValue(), 'language')
+    }
+
+    await chooseLanguage('system')
+    await browser.keys([Key.Escape])
+    await dialog.waitForDisplayed({ reverse: true })
+    await destroyEditorWindow(secondLabel)
+  })
+
   after(async () => {
     // Restore canonical default preferences
     await browser.tauri.execute(
       (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }) =>
         tauri.core.invoke('update_preferences', {
           update: {
+            language: 'system',
             theme: 'pure',
             editorTextSize: 16,
             showWordCount: false,

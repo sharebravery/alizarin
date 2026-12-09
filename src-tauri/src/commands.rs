@@ -47,6 +47,7 @@ use crate::folder::{
 };
 #[cfg(feature = "e2e")]
 use crate::folder::{open_folder_core, OpenFolderError, OpenFolderResult};
+use crate::locale::UiLanguage;
 use crate::materialize::{
     materialize_untitled_flow, MaterializeUntitledError, MaterializeUntitledResult,
 };
@@ -59,7 +60,7 @@ use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
 use crate::open::{
     commit_open_core, OpenDocumentError, OpenDocumentResult,
 };
-use crate::preferences::{PreferencesError, PreferencesUpdate, PreferencesV1};
+use crate::preferences::{PreferencesError, PreferencesSnapshot, PreferencesUpdate};
 use crate::recent::RecentFileDto;
 use crate::recovery::{
     checkpoint_recovery_flow, clear_recovery_flow, list_recovery_candidates_flow,
@@ -569,7 +570,12 @@ pub async fn open_document(
         crate::quit::WindowInstanceId::editor(window.label())
     };
 
-    let picked = pick_open_target(&window, &app).await?;
+    let picked = pick_open_target(
+        &window,
+        &app,
+        state.preferences().get().language.effective(),
+    )
+    .await?;
     let Some(selected) = picked else {
         return Ok(OpenDocumentResult::Canceled);
     };
@@ -1230,14 +1236,15 @@ pub async fn export_html_file(
     state: State<'_, AppState>,
     html_content: String,
 ) -> Result<crate::export::ExportHtmlResult, crate::export::ExportHtmlError> {
+    let language = state.preferences().get().language.effective();
     let default_file_name = crate::export::export_default_file_name(&state, window.label());
     let picked = app
         .dialog()
         .file()
         .set_parent(&window)
-        .set_title("Export as HTML")
+        .set_title(language.text("Export as HTML"))
         .set_file_name(default_file_name)
-        .add_filter("HTML Document", &["html", "htm"])
+        .add_filter(language.text("HTML Document"), &["html", "htm"])
         .blocking_save_file();
 
     let picked_path = match picked {
@@ -1431,12 +1438,13 @@ pub async fn cancel_main_recovery(
 async fn pick_open_target(
     window: &WebviewWindow,
     app: &AppHandle,
+    language: UiLanguage,
 ) -> Result<Option<PathBuf>, OpenDocumentError> {
     let picked = app
         .dialog()
         .file()
         .set_parent(window)
-        .set_title("Open Markdown")
+        .set_title(language.text("Open Markdown"))
         .add_filter("Markdown", &["md", "markdown"])
         .blocking_pick_file();
     match picked {
@@ -1463,12 +1471,13 @@ async fn pick_save_target(
     app: &AppHandle,
     state: &State<'_, AppState>,
 ) -> Result<Option<PathBuf>, SaveAsDocumentError> {
+    let language = state.preferences().get().language.effective();
     let default_file_name = save_as_default_file_name(state, window.label())?;
     let picked = app
         .dialog()
         .file()
         .set_parent(window)
-        .set_title("Save Markdown As")
+        .set_title(language.text("Save Markdown As"))
         .set_file_name(default_file_name)
         .add_filter("Markdown", &["md", "markdown"])
         .blocking_save_file();
@@ -1527,15 +1536,15 @@ pub(crate) fn build_editor_window<R: tauri::Runtime>(
 pub enum ChooseWorkspaceFolderResult {
     Selected {
         path: String,
-        preferences: PreferencesV1,
+        preferences: PreferencesSnapshot,
     },
     Canceled,
 }
 
 /// Retrieve current application preferences. Pure in-memory read.
 #[tauri::command]
-pub fn get_preferences(state: State<'_, AppState>) -> PreferencesV1 {
-    state.preferences().get()
+pub fn get_preferences(state: State<'_, AppState>) -> PreferencesSnapshot {
+    state.preferences().get().into()
 }
 
 /// Update application preferences, persist asynchronously to store, and emit `preferences-changed`.
@@ -1544,8 +1553,12 @@ pub async fn update_preferences(
     app: AppHandle,
     state: State<'_, AppState>,
     update: PreferencesUpdate,
-) -> Result<PreferencesV1, PreferencesError> {
-    state.preferences().update(&app, update).await
+) -> Result<PreferencesSnapshot, PreferencesError> {
+    state
+        .preferences()
+        .update(&app, update)
+        .await
+        .map(Into::into)
 }
 
 /// Retrieve immutable current-process workspace runtime snapshot. Pure in-memory read.
@@ -1563,7 +1576,12 @@ pub async fn choose_workspace_folder(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ChooseWorkspaceFolderResult, PreferencesError> {
-    let picked = pick_workspace_folder_target(&window, &app).await?;
+    let picked = pick_workspace_folder_target(
+        &window,
+        &app,
+        state.preferences().get().language.effective(),
+    )
+    .await?;
     match picked {
         Some(path) => {
             let canonical_path = canonicalize_existing(&path).map_err(|err| {
@@ -1584,7 +1602,7 @@ pub async fn choose_workspace_folder(
 
             Ok(ChooseWorkspaceFolderResult::Selected {
                 path: canonical_path.to_string_lossy().to_string(),
-                preferences: updated_prefs,
+                preferences: updated_prefs.into(),
             })
         }
         None => Ok(ChooseWorkspaceFolderResult::Canceled),
@@ -1724,12 +1742,13 @@ pub fn get_window_workspace_capabilities(
 async fn pick_workspace_folder_target(
     window: &WebviewWindow,
     app: &AppHandle,
+    language: UiLanguage,
 ) -> Result<Option<PathBuf>, PreferencesError> {
     let picked = app
         .dialog()
         .file()
         .set_parent(window)
-        .set_title("Choose Workspace Folder")
+        .set_title(language.text("Choose Workspace Folder"))
         .blocking_pick_folder();
     match picked {
         Some(FilePath::Path(path)) => Ok(Some(path)),
@@ -1842,7 +1861,7 @@ pub async fn request_app_quit<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preferences::PreferencesState;
+    use crate::preferences::{PreferencesState, PreferencesV1};
     use crate::workspace::WorkspaceRuntime;
 
     #[test]

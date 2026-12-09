@@ -1,3 +1,4 @@
+import { useText } from '@/lib/locale'
 import { useEffect, useState } from 'react'
 import {
   SidebarMenu,
@@ -39,6 +40,7 @@ export function OutlineSidebar({
 }: {
   outlinePort: OutlinePort | null
 }) {
+  const text = useText()
   const [items, setItems] = useState<readonly OutlineItem[]>([])
 
   // Subscribe to the editor-owned projection. Re-subscribes when the port
@@ -69,7 +71,7 @@ export function OutlineSidebar({
         className="m-0 text-[10.5px] leading-[1.5] text-faint"
         data-testid="outline-empty"
       >
-        No headings
+        {text('No headings')}
       </p>
     )
   }

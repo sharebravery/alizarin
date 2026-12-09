@@ -23,7 +23,7 @@ import type { MilkdownPlugin } from '@milkdown/kit/ctx'
 const placeholderKey = new PluginKey('ALIZARIN_PLACEHOLDER')
 
 /** The approved empty-document hint (Prototype v6 empty state). */
-export const PLACEHOLDER_TEXT = '开始写吧…'
+export const PLACEHOLDER_TEXT = 'Start writing…'
 
 function isDocEmpty(doc: EditorState['doc']): boolean {
   return doc.childCount <= 1 && !doc.firstChild?.content.size
@@ -49,6 +49,7 @@ function createPlaceholderDecoration(state: EditorState): Decoration | null {
   return Decoration.node(before, before + node.nodeSize, {
     class: 'alizarin-placeholder',
     'data-placeholder': PLACEHOLDER_TEXT,
+    'data-placeholder-zh': '开始写吧…',
   })
 }
 

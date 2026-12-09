@@ -12,6 +12,9 @@ local `.md` or `.markdown` file.
   **Replace** to work across the current document.
 - Open the sidebar for **Files** or **Outline**. Use **File → Open Recent** to
   return to a named document. Opening an already active file focuses its window.
+- Choose **Follow System**, **简体中文**, or **English** under **Settings → Language**.
+  Language changes apply across open windows. Follow System uses Simplified
+  Chinese when the preferred system language is Chinese and English otherwise.
 - If the file changes outside Alizarin, you can save your edits as a separate
   copy or keep editing. Alizarin can offer recovered edits after an interrupted
   session.

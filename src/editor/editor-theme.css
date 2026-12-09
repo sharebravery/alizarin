@@ -569,6 +569,19 @@
   content: attr(data-placeholder);
 }
 
+html[lang='zh-CN'] .alizarin-editor .milkdown .alizarin-placeholder::before {
+  content: attr(data-placeholder-zh);
+}
+
+.alizarin-image-unavailable > [lang='zh-CN'],
+html[lang='zh-CN'] .alizarin-image-unavailable > [lang='en'] {
+  display: none;
+}
+
+html[lang='zh-CN'] .alizarin-image-unavailable > [lang='zh-CN'] {
+  display: inline;
+}
+
 /* ---- Search highlights (R7 Find/Replace: quiet match styling from semantic tokens) ---- */
 .ProseMirror-search-match {
   background-color: var(--accent-soft);

@@ -1,3 +1,4 @@
+import { currentUiLanguage } from '@/lib/locale'
 import type { Node } from '@milkdown/kit/prose/model'
 import { Plugin } from '@milkdown/kit/prose/state'
 import type { NodeView } from '@milkdown/kit/prose/view'
@@ -8,7 +9,8 @@ export type ReadLocalImage = (source: string) => Promise<string | null>
 const INLINE_RASTER = /^data:image\/(?:png|apng|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon|avif)(?:;base64)?,/i
 const MAX_INLINE_LENGTH = 12 * 1024 * 1024
 
-export function unavailableImageLabel(alt: string): string {
+export function unavailableImageLabel(alt: string, language = currentUiLanguage()): string {
+  if (language === 'zh-CN') return alt ? `${alt}（图片不可用）` : '图片不可用'
   return alt ? `${alt} (image unavailable)` : 'Image unavailable'
 }
 
@@ -62,7 +64,15 @@ export function createImagePreviews() {
               if (image) {
                 dom.replaceChildren(image)
               } else {
-                dom.textContent = unavailableImageLabel(alt)
+                const fallback = document.createElement('span')
+                fallback.className = 'alizarin-image-unavailable'
+                for (const language of ['en', 'zh-CN'] as const) {
+                  const label = document.createElement('span')
+                  label.lang = language
+                  label.textContent = unavailableImageLabel(alt, language)
+                  fallback.append(label)
+                }
+                dom.replaceChildren(fallback)
               }
             })
           }

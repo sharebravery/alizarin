@@ -1,3 +1,4 @@
+import { useText } from '@/lib/locale'
 import {
   useCallback,
   useEffect,
@@ -5,7 +6,6 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
-  type ReactNode,
 } from 'react'
 import { ChevronRight } from 'lucide-react'
 import {
@@ -26,7 +26,6 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSub,
-  SidebarMenuSubButton,
   SidebarMenuSubItem,
 } from '@/components/ui/sidebar'
 import { cn } from '@/lib/utils'
@@ -245,6 +244,7 @@ export function FilesSidebar({
   onOpenInNewWindow,
   onRecoveryError,
 }: FilesSidebarProps) {
+  const text = useText()
   const [folder, setFolder] = useState<OpenedFolder | null>(null)
   const folderRef = useRef<OpenedFolder | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
@@ -1044,7 +1044,7 @@ export function FilesSidebar({
           className="m-0 text-[10.5px] leading-[1.5] text-faint"
           data-testid="files-empty"
         >
-          No folder
+          {text('No folder')}
         </p>
         {folderError !== null ? (
           <InlineError testId="files-error">{folderError}</InlineError>
@@ -1112,7 +1112,6 @@ export function FilesSidebar({
                 <FileTreeNode
                   child={child}
                   parentEntryId={null}
-                  depth={0}
                   actions={actions}
                 />
               </SidebarMenuItem>
@@ -1121,7 +1120,7 @@ export function FilesSidebar({
             inlineEdit.kind !== 'rename' &&
             inlineEdit.parentEntryId === null ? (
               <SidebarMenuItem>
-                <InlineEditorRow edit={inlineEdit} depth={0} actions={actions} />
+                <InlineEditorRow edit={inlineEdit} actions={actions} />
               </SidebarMenuItem>
             ) : null}
           </SidebarMenu>
@@ -1189,14 +1188,13 @@ type TreeActions = {
 function FileTreeNode({
   child,
   parentEntryId,
-  depth,
   actions,
 }: {
   child: FolderChild
   parentEntryId: string | null
-  depth: number
   actions: TreeActions
 }) {
+  const text = useText()
   const isEditing =
     actions.inlineEdit?.kind === 'rename' &&
     actions.inlineEdit.entry.id === child.id
@@ -1211,7 +1209,6 @@ function FileTreeNode({
     return (
       <InlineEditorRow
         edit={actions.inlineEdit}
-        depth={depth}
         actions={actions}
       />
     )
@@ -1244,17 +1241,16 @@ function FileTreeNode({
                     actions.onClickCapture(event, child.id)
                   }
                   className={cn(
-                    'gap-1 px-1.5',
+                    'h-7 gap-1 px-2',
                     targetState === 'valid' &&
                       'bg-muted ring-1 ring-inset ring-signal/45',
                     targetState === 'invalid' &&
                       'cursor-no-drop bg-muted/50 ring-1 ring-inset ring-accent-strong/30',
                   )}
                 >
-                  <ChevronRight
-                    aria-hidden="true"
-                    className="size-3 shrink-0 text-faint transition-transform group-data-open/collapsible:rotate-90"
-                  />
+                  <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center">
+                    <ChevronRight className="size-3 text-faint motion-safe:transition-transform group-data-open/collapsible:rotate-90" />
+                  </span>
                   <span className="truncate">{child.name}</span>
                 </SidebarMenuButton>
               }
@@ -1264,7 +1260,7 @@ function FileTreeNode({
                 {isLoading ? (
                   <SidebarMenuSubItem>
                     <span className="block px-2 py-0.5 text-[10px] leading-[1.5] text-faint">
-                      Loading…
+                      {text('Loading…')}
                     </span>
                   </SidebarMenuSubItem>
                 ) : null}
@@ -1279,7 +1275,6 @@ function FileTreeNode({
                         <FileTreeNode
                           child={nested}
                           parentEntryId={child.id}
-                          depth={depth + 1}
                           actions={actions}
                         />
                       </SidebarMenuSubItem>
@@ -1291,7 +1286,6 @@ function FileTreeNode({
                   <SidebarMenuSubItem>
                     <InlineEditorRow
                       edit={actions.inlineEdit}
-                      depth={depth + 1}
                       actions={actions}
                     />
                   </SidebarMenuSubItem>
@@ -1326,7 +1320,7 @@ function FileTreeNode({
     onClickCapture: (event: ReactMouseEvent<HTMLElement>) =>
       actions.onClickCapture(event, child.id),
     className: cn(
-      'gap-1.5 px-1.5',
+      'h-7 gap-1 px-2',
       isActive && 'text-foreground',
       targetState === 'invalid' &&
         'cursor-no-drop bg-muted/50 ring-1 ring-inset ring-accent-strong/30',
@@ -1334,13 +1328,9 @@ function FileTreeNode({
   }
   const content = (
     <>
-      {isActive ? (
-        <span
-          aria-hidden="true"
-          data-testid="active-signal"
-          className="size-[3px] shrink-0 rounded-full bg-signal"
-        />
-      ) : null}
+      <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center">
+        {isActive && <span data-testid="active-signal" className="size-1 rounded-full bg-signal" />}
+      </span>
       <span className="truncate">{child.name}</span>
     </>
   )
@@ -1348,13 +1338,7 @@ function FileTreeNode({
   return (
     <ContextMenu>
       <ContextMenuTrigger className="block w-full">
-        {depth === 0 ? (
-          <SidebarMenuButton {...sharedProps}>{content}</SidebarMenuButton>
-        ) : (
-          <SidebarMenuSubButton render={<button type="button" />} {...sharedProps}>
-            {content}
-          </SidebarMenuSubButton>
-        )}
+        <SidebarMenuButton {...sharedProps}>{content}</SidebarMenuButton>
       </ContextMenuTrigger>
       <FilesContextMenuContent
         kind="file"
@@ -1375,13 +1359,12 @@ function FileTreeNode({
 
 function InlineEditorRow({
   edit,
-  depth,
   actions,
 }: {
   edit: InlineEdit
-  depth: number
   actions: TreeActions
 }) {
+  const text = useText()
   const inputRef = useRef<HTMLInputElement | null>(null)
   useEffect(() => {
     inputRef.current?.focus()
@@ -1398,7 +1381,7 @@ function InlineEditorRow({
         ref={inputRef}
         value={edit.value}
         disabled={edit.busy}
-        aria-label={edit.kind === 'rename' ? 'Rename item' : 'New item name'}
+        aria-label={text(edit.kind === 'rename' ? 'Rename item' : 'New item name')}
         className="h-6 min-w-0 select-text rounded-[5px] px-1.5 text-[10.5px] shadow-none"
         onChange={(event) => actions.onInlineValueChange(event.target.value)}
         onKeyDown={(event) => {
@@ -1419,20 +1402,16 @@ function InlineEditorRow({
           className="px-1 text-[9px] leading-[1.35] text-accent-strong"
           data-testid="files-inline-error"
         >
-          {edit.error}
+          {text(edit.error)}
         </span>
       ) : null}
     </div>
   )
 
-  return depth === 0 ? (
-    <SidebarMenuButton render={<div />} className="h-auto min-h-7 px-1.5">
+  return (
+    <SidebarMenuButton render={<div />} className="h-auto min-h-7 pr-2 pl-7">
       {content}
     </SidebarMenuButton>
-  ) : (
-    <SidebarMenuSubButton render={<div />} className="h-auto min-h-7 px-1.5">
-      {content}
-    </SidebarMenuSubButton>
   )
 }
 
@@ -1457,9 +1436,10 @@ function FilesContextMenuContent({
   onReveal?: () => void
   onTrash?: () => void
 }) {
+  const text = useText()
   const windows = document.documentElement.dataset.platform === 'windows'
-  const revealLabel = windows ? 'Show in File Explorer' : 'Show in Finder'
-  const trashLabel = windows ? 'Move to Recycle Bin' : 'Move to Trash'
+  const revealLabel = text(windows ? 'Show in File Explorer' : 'Show in Finder')
+  const trashLabel = text(windows ? 'Move to Recycle Bin' : 'Move to Trash')
 
   return (
     <ContextMenuContent
@@ -1468,13 +1448,13 @@ function FilesContextMenuContent({
     >
       {kind === 'file' ? (
         <>
-          <ContextMenuItem onClick={onOpen}>Open</ContextMenuItem>
+          <ContextMenuItem onClick={onOpen}>{text('Open')}</ContextMenuItem>
           {showOpenInNewWindow && onOpenInNewWindow !== undefined ? (
             <ContextMenuItem onClick={onOpenInNewWindow}>
-              Open in New Window
+              {text('Open in New Window')}
             </ContextMenuItem>
           ) : null}
-          <ContextMenuItem onClick={onRename}>Rename</ContextMenuItem>
+          <ContextMenuItem onClick={onRename}>{text('Rename')}</ContextMenuItem>
           <ContextMenuItem onClick={onReveal}>{revealLabel}</ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem variant="destructive" onClick={onTrash}>
@@ -1485,10 +1465,10 @@ function FilesContextMenuContent({
       {kind === 'folder' ? (
         <>
           <ContextMenuItem onClick={onCreateFile}>
-            New Markdown File
+            {text('New Markdown File')}
           </ContextMenuItem>
-          <ContextMenuItem onClick={onCreateFolder}>New Folder</ContextMenuItem>
-          <ContextMenuItem onClick={onRename}>Rename</ContextMenuItem>
+          <ContextMenuItem onClick={onCreateFolder}>{text('New Folder')}</ContextMenuItem>
+          <ContextMenuItem onClick={onRename}>{text('Rename')}</ContextMenuItem>
           <ContextMenuItem onClick={onReveal}>{revealLabel}</ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem variant="destructive" onClick={onTrash}>
@@ -1499,9 +1479,9 @@ function FilesContextMenuContent({
       {kind === 'root' ? (
         <>
           <ContextMenuItem onClick={onCreateFile}>
-            New Markdown File
+            {text('New Markdown File')}
           </ContextMenuItem>
-          <ContextMenuItem onClick={onCreateFolder}>New Folder</ContextMenuItem>
+          <ContextMenuItem onClick={onCreateFolder}>{text('New Folder')}</ContextMenuItem>
         </>
       ) : null}
     </ContextMenuContent>
@@ -1512,15 +1492,16 @@ function InlineError({
   children,
   testId,
 }: {
-  children: ReactNode
+  children: string
   testId: string
 }) {
+  const text = useText()
   return (
     <p
       className="m-0 text-[10px] leading-[1.5] text-accent-strong"
       data-testid={testId}
     >
-      {children}
+      {text(children)}
     </p>
   )
 }

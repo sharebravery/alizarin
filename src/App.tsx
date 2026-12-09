@@ -1,3 +1,5 @@
+import { UiLanguageContext, textFor } from '@/lib/locale'
+import { lifecycleCopyFor } from '@/lifecycle/copy'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { EditorDocumentHost, type DocumentPort, type OutlinePort } from '@/editor'
 import {
@@ -103,7 +105,13 @@ function isReadFailedError(error: unknown): boolean {
 
 function App() {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
-  const setSidebarOpen = useUiStore((s) => s.setSidebarOpen)
+  const updateSidebarOpen = useUiStore((s) => s.setSidebarOpen)
+  const editorPaneRef = useRef<EditorPaneHandle | null>(null)
+  const setSidebarOpen = useCallback((open: boolean) => {
+    if (useUiStore.getState().sidebarOpen === open) return
+    editorPaneRef.current?.prepareSidebarChange()
+    updateSidebarOpen(open)
+  }, [updateSidebarOpen])
   const setSidebarView = useUiStore((s) => s.setSidebarView)
   const sidebarPreferredWidth = useUiStore((s) => s.sidebarPreferredWidth)
   const isResizing = useUiStore((s) => s.isResizing)
@@ -666,11 +674,10 @@ function App() {
   // straight down to the Outline tab. Zustand keeps owning shared shell UI
   // state only (sidebarOpen / sidebarView).
   const [outlinePort, setOutlinePort] = useState<OutlinePort | null>(null)
-  const editorPaneRef = useRef<EditorPaneHandle | null>(null)
   const [mode, setMode] = useState<'wysiwyg' | 'source'>('wysiwyg')
   const [switching, setSwitching] = useState(false)
-  const [sourceModeNotice, setSourceModeNotice] = useState<string | null>(null)
-  const [outputError, setOutputError] = useState<string | null>(null)
+  const [sourceModeNotice, setSourceModeNotice] = useState<boolean>(false)
+  const [outputError, setOutputError] = useState<'print' | 'export' | null>(null)
   const printSurfaceRef = useRef<HTMLDivElement>(null)
   const printDispatchingRef = useRef(false)
   const lifecycleErrorResolverRef = useRef<((choice: LifecycleErrorChoice) => void) | null>(null)
@@ -698,6 +705,7 @@ function App() {
   const [preferences, setPreferences] = useState<PreferencesV1 | null>(null)
   const [workspaceRuntime, setWorkspaceRuntime] = useState<WorkspaceRuntimeSnapshot | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsError, setSettingsError] = useState<'preferences' | 'workspace' | null>(null)
   const [workspaceChangedThisSession, setWorkspaceChangedThisSession] = useState(false)
   const [wordCount, setWordCount] = useState<number | null>(null)
 
@@ -708,7 +716,8 @@ function App() {
     let initialized = false
     let bufferedEvent: PreferencesV1 | null = null
 
-    const applyDomTheme = (p: PreferencesV1) => {
+    const applyDomPreferences = (p: PreferencesV1) => {
+      document.documentElement.lang = p.effectiveLanguage ?? 'en'
       document.documentElement.dataset.theme = p.theme
       document.documentElement.style.setProperty(
         '--editor-size',
@@ -732,7 +741,7 @@ function App() {
           if (!initialized) {
             bufferedEvent = event
           } else {
-            applyDomTheme(event)
+            applyDomPreferences(event)
             setPreferences(event)
           }
         })
@@ -749,7 +758,7 @@ function App() {
         // 3. Reconcile buffered event (if any arrived during snapshot request)
         const authoritative = bufferedEvent ?? snapshot
         initialized = true
-        applyDomTheme(authoritative)
+        applyDomPreferences(authoritative)
         setPreferences(authoritative)
 
         // 4. Seed current window's Sidebar state ONCE on birth before window ready
@@ -822,8 +831,10 @@ function App() {
 
   const handleUpdatePreferences = useCallback((update: PreferencesUpdate) => {
     if (typeof platform.preferences?.updatePreferences === 'function') {
+      if (!update.sidebarSeed || update.rememberSidebarState !== undefined) setSettingsError(null)
       void platform.preferences.updatePreferences(update).catch((err: unknown) => {
         console.error('Failed to update preferences', err)
+        if (!update.sidebarSeed || update.rememberSidebarState !== undefined) setSettingsError('preferences')
       })
     }
   }, [])
@@ -870,13 +881,14 @@ function App() {
 
   const handleChooseWorkspaceFolder = useCallback(async () => {
     if (typeof platform.preferences?.chooseWorkspaceFolder === 'function') {
+      setSettingsError(null)
       try {
         const result = await platform.preferences.chooseWorkspaceFolder()
         if (result.kind === 'selected') {
           setWorkspaceChangedThisSession(true)
         }
       } catch {
-        // Picker errors handled gracefully
+        setSettingsError('workspace')
       }
     }
   }, [])
@@ -912,7 +924,7 @@ function App() {
       const outcome = await editorPaneRef.current?.toggleMode()
       if (outcome && outcome.ok) {
         setMode(outcome.mode)
-        setSourceModeNotice(null)
+        setSourceModeNotice(false)
       }
     } finally {
       setSwitching(false)
@@ -1350,7 +1362,7 @@ function App() {
       await platform.windows.exportHtmlFile(html)
     } catch (err: unknown) {
       console.error('Failed to export HTML', err)
-      setOutputError('Couldn’t export HTML. Check the destination and try again.')
+      setOutputError('export')
     }
   }, [readLocalImage])
 
@@ -1366,7 +1378,7 @@ function App() {
       await triggerSystemPrint(read.markdown, surface, readLocalImage)
     } catch (err: unknown) {
       console.error('Failed to trigger system print', err)
-      setOutputError('Couldn’t print this document. Try Print again from the File menu.')
+      setOutputError('print')
     } finally {
       printDispatchingRef.current = false
     }
@@ -1616,7 +1628,11 @@ function App() {
     [],
   )
 
-  return (
+  const language = preferences?.effectiveLanguage ?? 'en'
+  const text = textFor(language)
+  const copy = lifecycleCopyFor(language)
+
+  const shell = (
     <TooltipProvider>
       <SidebarProvider
         open={sidebarOpen}
@@ -1687,26 +1703,31 @@ function App() {
             />
             <EditorNoticeBanner
               testId="source-mode-notice"
-              message={sourceModeNotice}
-              onDismiss={() => setSourceModeNotice(null)}
+              message={sourceModeNotice ? copy.sourceModeNotice.unsafeLoss : null}
+              onDismiss={() => setSourceModeNotice(false)}
             />
             <EditorNoticeBanner
               testId="output-error-notice"
-              message={outputError}
+              message={outputError === 'export'
+                ? text('Couldn’t export HTML. Check the destination and try again.')
+                : outputError === 'print'
+                  ? text('Couldn’t print this document. Try Print again from the File menu.')
+                  : null}
               onDismiss={() => setOutputError(null)}
             />
             <EditorPane
               ref={editorPaneRef}
               host={editorHostRef.current}
+              sidebarOpen={sidebarOpen}
               readLocalImage={readLocalImage}
               onDocumentPort={bindDocumentPort}
               onOutlineReady={bindOutlinePort}
               onModeChange={(newMode) => {
                 setMode(newMode)
-                setSourceModeNotice(null)
+                setSourceModeNotice(false)
               }}
-              onUnsafeNotice={(msg) => {
-                setSourceModeNotice(msg)
+              onUnsafeNotice={() => {
+                setSourceModeNotice(true)
               }}
             />
           </div>
@@ -1729,6 +1750,7 @@ function App() {
           preferences={preferences}
           effectiveWorkspaceRoot={workspaceRuntime?.effectiveRoot ?? null}
           workspaceChangedThisSession={workspaceChangedThisSession}
+          error={settingsError}
           onClose={() => setSettingsOpen(false)}
           onUpdatePreferences={handleUpdatePreferences}
           onChooseWorkspaceFolder={handleChooseWorkspaceFolder}
@@ -1737,6 +1759,8 @@ function App() {
       <div id={PRINT_SURFACE_ID} ref={printSurfaceRef} aria-hidden="true" />
     </TooltipProvider>
   )
+
+  return <UiLanguageContext.Provider value={language}>{shell}</UiLanguageContext.Provider>
 }
 
 export default App

@@ -17,6 +17,8 @@
  * unusable.
  */
 
+import type { Ctx } from '@milkdown/kit/ctx'
+import { currentUiLanguage, textFor } from '@/lib/locale'
 import { Editor, rootCtx, defaultValueCtx, editorViewOptionsCtx, editorViewCtx } from '@milkdown/kit/core'
 import { indentConfig } from '@milkdown/kit/plugin/indent'
 import { listenerCtx } from '@milkdown/kit/plugin/listener'
@@ -33,12 +35,27 @@ import { placeholderPlugin } from './placeholder'
 import { createImagePreviews, type ReadLocalImage } from './image-preview'
 import type { DocumentPort, FindReplacePort, OutlinePort } from './types'
 
+function updateLinkTooltipLanguage(ctx: Ctx) {
+  if (!ctx.isInjected(linkTooltipConfig.key)) return
+
+  const text = textFor(currentUiLanguage())
+  ctx.update(linkTooltipConfig.key, (previous) => ({
+    ...previous,
+    linkIcon: '↗',
+    editButton: text('Edit'),
+    removeButton: text('Remove'),
+    confirmButton: text('Done'),
+    inputPlaceholder: text('Paste link…'),
+  }))
+}
+
 export interface EditorHandle {
   /** The Milkdown Editor. The React integration calls `.create()`/`.destroy()`. */
   readonly editor: Editor
   /** The FindReplacePort for WYSIWYG search/replace operations (R7C). */
   readonly findReplace?: FindReplacePort
   setImageReader: (read: ReadLocalImage | undefined) => void
+  updateLinkTooltipLanguage: () => void
 }
 
 export interface CreateEditorOptions {
@@ -117,14 +134,7 @@ export function createEditor(
       // edit tooltip views (the component must be configured, then used).
       // Alizarin owns the visible labels (DESIGN_HANDOFF §11).
       configureLinkTooltip(ctx)
-      ctx.update(linkTooltipConfig.key, (prev) => ({
-        ...prev,
-        linkIcon: '↗',
-        editButton: 'Edit',
-        removeButton: 'Remove',
-        confirmButton: 'Done',
-        inputPlaceholder: 'Paste link…',
-      }))
+      updateLinkTooltipLanguage(ctx)
 
       // `mounted` fires when the Milkdown EditorView is ready (during
       // `create()`) - the earliest point at which the port is genuinely
@@ -132,6 +142,7 @@ export function createEditor(
       // DOM probing.
       const listener = ctx.get(listenerCtx)
       listener.mounted((readyCtx) => {
+        updateLinkTooltipLanguage(readyCtx)
         options.onReady?.(port)
         options.onOutlineReady?.(outlinePort)
         options.onFindReplaceReady?.(findReplacePort)
@@ -171,5 +182,10 @@ export function createEditor(
     port.setEditable(false)
   }
 
-  return { editor, findReplace: findReplacePort, setImageReader: imagePreviews.setReader }
+  return {
+    editor,
+    findReplace: findReplacePort,
+    setImageReader: imagePreviews.setReader,
+    updateLinkTooltipLanguage: () => editor.action(updateLinkTooltipLanguage),
+  }
 }

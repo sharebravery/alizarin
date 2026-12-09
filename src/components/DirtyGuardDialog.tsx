@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { lifecycleCopy } from '@/lifecycle/copy'
+import { useLifecycleCopy } from '@/lifecycle/copy'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -47,6 +47,7 @@ export function DirtyGuardDialog({
   onDiscard,
   onCancel,
 }: DirtyGuardDialogProps) {
+  const lifecycleCopy = useLifecycleCopy()
   const saveRef = useRef<HTMLButtonElement>(null)
 
   if (!open) {

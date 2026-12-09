@@ -49,6 +49,7 @@ pub mod export;
 pub mod external_open;
 pub mod files;
 mod folder;
+pub mod locale;
 mod materialize;
 pub mod menu;
 

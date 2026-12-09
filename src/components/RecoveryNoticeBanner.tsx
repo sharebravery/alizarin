@@ -1,4 +1,4 @@
-import { lifecycleCopy } from '@/lifecycle/copy'
+import { useLifecycleCopy } from '@/lifecycle/copy'
 import { Button } from '@/components/ui/button'
 
 export type RecoveryNoticeBannerProps = {
@@ -16,6 +16,7 @@ export function RecoveryNoticeBanner({
   open,
   onReview,
 }: RecoveryNoticeBannerProps) {
+  const lifecycleCopy = useLifecycleCopy()
   if (!open) {
     return null
   }

@@ -1,7 +1,8 @@
+import { useText, useUiLanguage } from '@/lib/locale'
 import { useState } from 'react'
 import { Ellipsis, PanelLeft, TriangleAlert } from 'lucide-react'
 import { useUiStore } from '@/stores/ui-store'
-import { lifecycleCopy } from '@/lifecycle/copy'
+import { useLifecycleCopy } from '@/lifecycle/copy'
 import type { DocumentLifecycleState } from '@/lifecycle/document-lifecycle-controller'
 import { Button } from '@/components/ui/button'
 import {
@@ -107,6 +108,9 @@ export function Titlebar({
   onOpenError,
   onToggleSidebar,
 }: TitlebarProps) {
+  const text = useText()
+  const language = useUiLanguage()
+  const lifecycleCopy = useLifecycleCopy()
   const sidebarOpen = useUiStore((s) => s.sidebarOpen)
   const toggleSidebar = useUiStore((s) => s.toggleSidebar)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -159,17 +163,23 @@ export function Titlebar({
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label="Toggle sidebar"
+                aria-label={text('Toggle sidebar')}
                 aria-pressed={sidebarOpen}
                 data-testid="sidebar-toggle"
                 className={sidebarOpen ? 'bg-accent text-accent-strong' : ''}
+                onMouseDown={(event) => {
+                  // Pointer toggling can leave an active caret or IME in place.
+                  // Keyboard focus and activation continue through the button.
+                  if (event.button === 0 && document.activeElement instanceof HTMLElement
+                    && document.activeElement.isContentEditable) event.preventDefault()
+                }}
                 onClick={onToggleSidebar ?? toggleSidebar}
               >
                 <PanelLeft aria-hidden="true" className="size-3.5" />
               </Button>
             }
           />
-          <TooltipContent>Toggle sidebar · Cmd/Ctrl Shift L</TooltipContent>
+          <TooltipContent>{text('Toggle sidebar')} · {isMac ? '⇧⌘L' : 'Ctrl+Shift+L'}</TooltipContent>
         </Tooltip>
       </div>
 
@@ -231,7 +241,11 @@ export function Titlebar({
               data-tauri-drag-region
               data-testid="titlebar-word-count"
             >
-              {wordCount === 1 ? '1 word' : `${wordCount.toLocaleString()} words`}
+              {language === 'zh-CN'
+                ? `${wordCount.toLocaleString(language)} 字词`
+                : wordCount === 1
+                  ? '1 word'
+                  : `${wordCount.toLocaleString(language)} words`}
             </span>
           )}
           <Tooltip>
@@ -254,7 +268,7 @@ export function Titlebar({
                 </DropdownMenuTrigger>
               }
             />
-            <TooltipContent>{lifecycleCopy.documentMenu.openMenu}</TooltipContent>
+            <TooltipContent side="left">{lifecycleCopy.documentMenu.openMenu}</TooltipContent>
           </Tooltip>
         </div>
         <DropdownMenuContent

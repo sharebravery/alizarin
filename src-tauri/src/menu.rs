@@ -25,6 +25,7 @@ pub const MENU_TOGGLE_SOURCE_MODE: &str = "toggle-source-mode";
 pub const MENU_GO_TO_WORKSPACE: &str = "go-to-workspace";
 pub const MENU_SHOW_IN_WORKSPACE: &str = "show-in-workspace";
 
+use crate::locale::UiLanguage;
 use tauri::menu::{
     Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder,
 };
@@ -583,12 +584,13 @@ pub fn build_windows_menu_spec(
 // Tauri Menu Construction
 // -----------------------------------------------------------------------------
 
-pub fn render_submenu_spec<R: Runtime>(
+fn render_submenu_spec<R: Runtime>(
     app: &AppHandle<R>,
     title: &str,
     items: &[MenuItemSpec],
+    language: UiLanguage,
 ) -> Result<Submenu<R>, tauri::Error> {
-    let mut builder = SubmenuBuilder::new(app, title);
+    let mut builder = SubmenuBuilder::new(app, language.text(title));
     for item_spec in items {
         match item_spec {
             MenuItemSpec::Item {
@@ -597,7 +599,12 @@ pub fn render_submenu_spec<R: Runtime>(
                 accelerator,
                 enabled,
             } => {
-                let mut item_builder = MenuItemBuilder::with_id(id, text).enabled(*enabled);
+                let label = if id.starts_with("recent:") {
+                    text
+                } else {
+                    language.text(text)
+                };
+                let mut item_builder = MenuItemBuilder::with_id(id, label).enabled(*enabled);
                 if let Some(acc) = accelerator {
                     item_builder = item_builder.accelerator(acc);
                 }
@@ -610,65 +617,101 @@ pub fn render_submenu_spec<R: Runtime>(
             MenuItemSpec::Predefined(kind) => match kind.as_str() {
                 "about" => {
                     let about_item =
-                        PredefinedMenuItem::about(app, Some("About Alizarin"), None)?;
+                        PredefinedMenuItem::about(app, Some(language.text("About Alizarin")), None)?;
                     builder = builder.item(&about_item);
                 }
                 "services" => {
-                    let services_item = PredefinedMenuItem::services(app, None)?;
+                    let services_item = PredefinedMenuItem::services(
+                        app,
+                        localized_title(language, "Services"),
+                    )?;
                     builder = builder.item(&services_item);
                 }
                 "hide" => {
-                    let hide_item = PredefinedMenuItem::hide(app, None)?;
+                    let hide_item = PredefinedMenuItem::hide(
+                        app,
+                        localized_title(language, "Hide Alizarin"),
+                    )?;
                     builder = builder.item(&hide_item);
                 }
                 "hide_others" => {
-                    let hide_others_item = PredefinedMenuItem::hide_others(app, None)?;
+                    let hide_others_item = PredefinedMenuItem::hide_others(
+                        app,
+                        localized_title(language, "Hide Others"),
+                    )?;
                     builder = builder.item(&hide_others_item);
                 }
                 "show_all" => {
-                    let show_all_item = PredefinedMenuItem::show_all(app, None)?;
+                    let show_all_item = PredefinedMenuItem::show_all(
+                        app,
+                        localized_title(language, "Show All"),
+                    )?;
                     builder = builder.item(&show_all_item);
                 }
                 "undo" => {
-                    let undo_item = PredefinedMenuItem::undo(app, None)?;
+                    let undo_item = PredefinedMenuItem::undo(
+                        app,
+                        localized_title(language, "Undo"),
+                    )?;
                     builder = builder.item(&undo_item);
                 }
                 "redo" => {
-                    let redo_item = PredefinedMenuItem::redo(app, None)?;
+                    let redo_item = PredefinedMenuItem::redo(
+                        app,
+                        localized_title(language, "Redo"),
+                    )?;
                     builder = builder.item(&redo_item);
                 }
                 "cut" => {
-                    let cut_item = PredefinedMenuItem::cut(app, None)?;
+                    let cut_item = PredefinedMenuItem::cut(app, localized_title(language, "Cut"))?;
                     builder = builder.item(&cut_item);
                 }
                 "copy" => {
-                    let copy_item = PredefinedMenuItem::copy(app, None)?;
+                    let copy_item = PredefinedMenuItem::copy(
+                        app,
+                        localized_title(language, "Copy"),
+                    )?;
                     builder = builder.item(&copy_item);
                 }
                 "paste" => {
-                    let paste_item = PredefinedMenuItem::paste(app, None)?;
+                    let paste_item = PredefinedMenuItem::paste(
+                        app,
+                        localized_title(language, "Paste"),
+                    )?;
                     builder = builder.item(&paste_item);
                 }
                 "select_all" => {
-                    let select_all_item = PredefinedMenuItem::select_all(app, None)?;
+                    let select_all_item = PredefinedMenuItem::select_all(
+                        app,
+                        localized_title(language, "Select All"),
+                    )?;
                     builder = builder.item(&select_all_item);
                 }
                 "minimize" => {
-                    let minimize_item = PredefinedMenuItem::minimize(app, None)?;
+                    let minimize_item = PredefinedMenuItem::minimize(
+                        app,
+                        localized_title(language, "Minimize"),
+                    )?;
                     builder = builder.item(&minimize_item);
                 }
                 "maximize" => {
-                    let maximize_item = PredefinedMenuItem::maximize(app, None)?;
+                    let maximize_item = PredefinedMenuItem::maximize(
+                        app,
+                        localized_title(language, "Zoom"),
+                    )?;
                     builder = builder.item(&maximize_item);
                 }
                 "bring_all_to_front" => {
-                    let bring_all_item = PredefinedMenuItem::bring_all_to_front(app, None)?;
+                    let bring_all_item = PredefinedMenuItem::bring_all_to_front(
+                        app,
+                        localized_title(language, "Bring All to Front"),
+                    )?;
                     builder = builder.item(&bring_all_item);
                 }
                 _ => {}
             },
             MenuItemSpec::Submenu { title, items } => {
-                let nested = render_submenu_spec(app, title, items)?;
+                let nested = render_submenu_spec(app, title, items, language)?;
                 builder = builder.item(&nested);
             }
         }
@@ -676,14 +719,20 @@ pub fn render_submenu_spec<R: Runtime>(
     builder.build()
 }
 
-pub fn render_menu_spec<R: Runtime>(
+// Preserve the platform-native titles in English, including its app-name interpolation.
+fn localized_title(language: UiLanguage, english: &str) -> Option<&str> {
+    (language != UiLanguage::English).then(|| language.text(english))
+}
+
+fn render_menu_spec<R: Runtime>(
     app: &AppHandle<R>,
     spec: &MenuSpec,
+    language: UiLanguage,
 ) -> Result<Menu<R>, tauri::Error> {
     let mut menu_builder = MenuBuilder::new(app);
     for submenu_spec in &spec.submenus {
         if let MenuItemSpec::Submenu { title, items } = submenu_spec {
-            let submenu = render_submenu_spec(app, title, items)?;
+            let submenu = render_submenu_spec(app, title, items, language)?;
             menu_builder = menu_builder.item(&submenu);
         }
     }
@@ -700,7 +749,11 @@ pub fn build_app_menu<R: Runtime>(
     #[cfg(not(target_os = "macos"))]
     let spec = build_windows_menu_spec(recent_items, capabilities);
 
-    render_menu_spec(app, &spec)
+    let language = app
+        .try_state::<crate::state::AppState>()
+        .map(|state| state.preferences().get().language.effective())
+        .unwrap_or_default();
+    render_menu_spec(app, &spec, language)
 }
 
 pub fn get_focused_or_active_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
@@ -732,6 +785,18 @@ pub fn get_focused_or_active_window<R: Runtime>(app: &AppHandle<R>) -> Option<We
 }
 
 pub fn refresh_app_menu<R: Runtime>(app: &AppHandle<R>) -> Result<(), tauri::Error> {
+    // Rebuild all app-owned labels and enabled states on the UI thread.
+    // A queued request reads current preferences, Recent, and focus together
+    // when it runs, so a previous open or focus event cannot restore old labels.
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if let Err(error) = rebuild_app_menu(&handle) {
+            eprintln!("Failed to refresh application menu: {error}");
+        }
+    })
+}
+
+fn rebuild_app_menu<R: Runtime>(app: &AppHandle<R>) -> Result<(), tauri::Error> {
     let recent_items = if let Some(state) = app.try_state::<crate::state::AppState>() {
         state.recent().list()
     } else {
@@ -747,10 +812,7 @@ pub fn refresh_app_menu<R: Runtime>(app: &AppHandle<R>) -> Result<(), tauri::Err
         None
     };
     let menu = build_app_menu(app, &recent_items, capabilities.as_ref())?;
-    if let Err(err) = app.set_menu(menu) {
-        eprintln!("Failed to refresh application menu: {err}");
-        return Err(err);
-    }
+    app.set_menu(menu)?;
     Ok(())
 }
 

@@ -1,3 +1,4 @@
+import { useText } from '@/lib/locale'
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -33,6 +34,7 @@ export function FindReplaceBar({
   onClose,
   className,
 }: FindReplaceBarProps) {
+  const text = useText()
   const [query, setQuery] = useState('')
   const [replacement, setReplacement] = useState('')
   const queryInputRef = useRef<HTMLInputElement>(null)
@@ -106,10 +108,10 @@ export function FindReplaceBar({
   return (
     <div
       role="search"
-      aria-label="Find and Replace"
+      aria-label={text('Find and Replace')}
       data-testid="find-replace-bar"
       className={cn(
-        'absolute top-3 right-4 z-20 grid w-max max-w-[calc(100%_-_2rem)] grid-cols-[minmax(0,12rem)_auto] gap-1 rounded-[var(--radius-menu)] border border-border bg-background/95 p-1.5 shadow-menu backdrop-blur-xs',
+        'absolute top-1 right-4 z-20 grid w-max max-w-[calc(100%_-_2rem)] grid-cols-[minmax(0,12rem)_auto] gap-1 rounded-[var(--radius-menu)] border border-border bg-background/95 p-1 shadow-menu backdrop-blur-xs',
         className,
       )}
       onKeyDown={(e) => {
@@ -125,8 +127,8 @@ export function FindReplaceBar({
           ref={queryInputRef}
           type="text"
           name="find"
-          aria-label="Find"
-          placeholder="Find…"
+          aria-label={text('Find')}
+          placeholder={text('Find…')}
           autoComplete="off"
           spellCheck={false}
           data-testid="find-query-input"
@@ -143,7 +145,7 @@ export function FindReplaceBar({
                   type="button"
                   variant="ghost"
                   size="icon"
-                  aria-label="Previous (Shift+Enter)"
+                  aria-label={text('Previous (Shift+Enter)')}
                   data-testid="find-prev-button"
                   onClick={() => port?.findPrevious()}
                 >
@@ -151,7 +153,7 @@ export function FindReplaceBar({
                 </Button>
               }
             />
-            <TooltipContent>Previous (Shift+Enter)</TooltipContent>
+            <TooltipContent>{text('Previous (Shift+Enter)')}</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger
@@ -160,7 +162,7 @@ export function FindReplaceBar({
                   type="button"
                   variant="ghost"
                   size="icon"
-                  aria-label="Next (Enter)"
+                  aria-label={text('Next (Enter)')}
                   data-testid="find-next-button"
                   onClick={() => port?.findNext()}
                 >
@@ -168,7 +170,7 @@ export function FindReplaceBar({
                 </Button>
               }
             />
-            <TooltipContent>Next (Enter)</TooltipContent>
+            <TooltipContent>{text('Next (Enter)')}</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger
@@ -177,7 +179,7 @@ export function FindReplaceBar({
                   type="button"
                   variant="ghost"
                   size="icon"
-                  aria-label="Close (Escape)"
+                  aria-label={text('Close (Escape)')}
                   data-testid="find-close-button"
                   onClick={onClose}
                 >
@@ -185,7 +187,7 @@ export function FindReplaceBar({
                 </Button>
               }
             />
-            <TooltipContent>Close (Escape)</TooltipContent>
+            <TooltipContent>{text('Close (Escape)')}</TooltipContent>
           </Tooltip>
         </div>
       </div>
@@ -195,8 +197,8 @@ export function FindReplaceBar({
           <Input
             type="text"
             name="replace"
-            aria-label="Replace with"
-            placeholder="Replace with…"
+            aria-label={text('Replace with')}
+            placeholder={text('Replace with…')}
             autoComplete="off"
             spellCheck={false}
             data-testid="replace-input"
@@ -214,7 +216,7 @@ export function FindReplaceBar({
               onClick={() => port?.replaceCurrent()}
               className="h-7 px-2 text-[10px]"
             >
-              Replace
+              {text('Replace')}
             </Button>
             <Button
               type="button"
@@ -224,7 +226,7 @@ export function FindReplaceBar({
               onClick={() => port?.replaceAll()}
               className="h-7 px-2 text-[10px]"
             >
-              Replace All
+              {text('Replace All')}
             </Button>
           </div>
         </div>

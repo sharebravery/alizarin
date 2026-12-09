@@ -32,6 +32,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "fs_at",
+ "objc2-foundation",
  "percent-encoding",
  "rustix",
  "serde",

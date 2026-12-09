@@ -1,3 +1,4 @@
+import { useText, useUiLanguage } from '@/lib/locale'
 import {
   forwardRef,
   useCallback,
@@ -18,6 +19,7 @@ import {
   type OutlinePort,
 } from '@/editor'
 import { FindReplaceBar } from '@/components/FindReplaceBar'
+import { captureSidebarScrollAnchor } from '@/editor/sidebar-scroll-anchor'
 import type { ReadLocalImage } from '@/editor/image-preview'
 import '@/editor/styles'
 
@@ -26,10 +28,12 @@ export interface EditorPaneHandle {
   openFind: () => void
   openReplace: () => void
   closeFind: () => void
+  prepareSidebarChange: () => void
 }
 
 export interface EditorPaneProps {
   host?: EditorDocumentHost | null
+  sidebarOpen?: boolean
   readLocalImage?: ReadLocalImage
   onDocumentPort?: (port: DocumentPort) => void
   onOutlineReady?: (port: OutlinePort) => void
@@ -53,6 +57,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
   function EditorPane(
     {
       host,
+      sidebarOpen,
       readLocalImage,
       onDocumentPort,
       onOutlineReady,
@@ -61,6 +66,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     },
     ref,
   ) {
+    const text = useText()
+    const language = useUiLanguage()
+    const scrollRef = useRef<HTMLDivElement>(null)
+    const pendingSidebarAnchor = useRef<(() => void) | undefined>(undefined)
     const mountContainerRef = useRef<HTMLDivElement>(null)
     const activeEngineRef = useRef<ActiveEngine | null>(null)
     const imageReaderRef = useRef(readLocalImage)
@@ -85,6 +94,11 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       const engine = activeEngineRef.current
       if (engine?.kind === 'wysiwyg') engine.handle.setImageReader(readLocalImage)
     }, [readLocalImage])
+
+    useLayoutEffect(() => {
+      const engine = activeEngineRef.current
+      if (engine?.kind === 'wysiwyg') engine.handle.updateLinkTooltipLanguage()
+    }, [language])
 
     // Initial mount: create and mount the default WYSIWYG editor
     useEffect(() => {
@@ -187,6 +201,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           activeEngineRef.current = outcome.newEngine
           if (outcome.newEngine.kind === 'wysiwyg') {
             outcome.newEngine.handle.setImageReader(imageReaderRef.current)
+            outcome.newEngine.handle.updateLinkTooltipLanguage()
           }
           // Close Find/Replace bar and update port to new active engine
           setFindOpen(false)
@@ -218,6 +233,22 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       hostRef.current?.focus()
     }, [])
 
+    const prepareSidebarChange = useCallback(() => {
+      const engine = activeEngineRef.current
+      const scroll = scrollRef.current
+      if (!engine || !scroll) return
+      const restore = captureSidebarScrollAnchor(engine, scroll)
+      pendingSidebarAnchor.current = restore ? () => {
+        if (activeEngineRef.current === engine) restore()
+      } : undefined
+    }, [])
+
+    useLayoutEffect(() => {
+      const restore = pendingSidebarAnchor.current
+      pendingSidebarAnchor.current = undefined
+      restore?.()
+    }, [sidebarOpen])
+
     useImperativeHandle(
       ref,
       () => ({
@@ -225,14 +256,15 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         openFind,
         openReplace,
         closeFind,
+        prepareSidebarChange,
       }),
-      [toggleMode, openFind, openReplace, closeFind],
+      [toggleMode, openFind, openReplace, closeFind, prepareSidebarChange],
     )
 
     return (
       <main
         className="relative min-w-0 flex-1 overflow-hidden bg-background"
-        aria-label="Editor"
+        aria-label={text('Editor')}
         data-testid="editor-pane"
       >
         <FindReplaceBar
@@ -242,7 +274,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           focusSignal={focusSignal}
           onClose={closeFind}
         />
-        <div className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-width:thin] max-lg:px-6">
+        <div ref={scrollRef} className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-width:thin] max-lg:px-6">
           <div
             ref={mountContainerRef}
             className="page alizarin-editor relative mx-auto flex min-h-full max-w-[calc(var(--content-width)_+_var(--focus-gutter))] flex-col pl-[var(--focus-gutter)] max-lg:pl-[30px]"

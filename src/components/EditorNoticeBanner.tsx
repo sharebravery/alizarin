@@ -1,3 +1,4 @@
+import { useText } from '@/lib/locale'
 import { AlertCircle, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 export function EditorNoticeBanner({
@@ -9,6 +10,7 @@ export function EditorNoticeBanner({
   testId: string
   onDismiss: () => void
 }) {
+  const text = useText()
   if (!message) {
     return null
   }
@@ -27,7 +29,7 @@ export function EditorNoticeBanner({
         variant="ghost"
         size="icon-sm"
         className="size-6 shrink-0 hover:bg-muted"
-        aria-label="Dismiss"
+        aria-label={text('Dismiss')}
         onClick={onDismiss}
       >
         <X className="size-3" aria-hidden="true" />

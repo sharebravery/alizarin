@@ -24,6 +24,8 @@ use tauri::async_runtime::Mutex as AsyncMutex;
 use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_store::StoreExt;
 
+use crate::locale::{LanguagePreference, UiLanguage};
+
 pub const STORE_FILENAME: &str = "preferences.json";
 pub const PREFERENCES_KEY: &str = "preferences";
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -82,6 +84,8 @@ impl Default for SidebarSeed {
 #[serde(rename_all = "camelCase")]
 pub struct PreferencesV1 {
     #[serde(default)]
+    pub language: LanguagePreference,
+    #[serde(default)]
     pub theme: Theme,
     #[serde(default = "default_editor_text_size")]
     pub editor_text_size: u32,
@@ -130,6 +134,9 @@ impl PreferencesV1 {
     /// Apply partial updates and sanitize bounds.
     /// Note: workspace_folder cannot be modified via generic PreferencesUpdate.
     pub fn apply_update(&mut self, update: PreferencesUpdate) {
+        if let Some(language) = update.language {
+            self.language = language;
+        }
         if let Some(theme) = update.theme {
             self.theme = theme;
         }
@@ -160,12 +167,31 @@ impl PreferencesV1 {
 impl Default for PreferencesV1 {
     fn default() -> Self {
         Self {
+            language: LanguagePreference::System,
             theme: Theme::Pure,
             editor_text_size: Self::DEFAULT_TEXT_SIZE,
             show_word_count: false,
             remember_sidebar_state: true,
             sidebar_seed: SidebarSeed::default(),
             workspace_folder: None,
+        }
+    }
+}
+
+/// Renderer projection. The effective language is derived in Rust and never persisted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferencesSnapshot {
+    #[serde(flatten)]
+    pub preferences: PreferencesV1,
+    pub effective_language: UiLanguage,
+}
+
+impl From<PreferencesV1> for PreferencesSnapshot {
+    fn from(preferences: PreferencesV1) -> Self {
+        Self {
+            effective_language: preferences.language.effective(),
+            preferences,
         }
     }
 }
@@ -192,6 +218,8 @@ impl PreferencesEnvelopeV1 {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreferencesUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<LanguagePreference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<Theme>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -441,11 +469,15 @@ impl PreferencesState {
         app: &AppHandle<R>,
         update: PreferencesUpdate,
     ) -> Result<PreferencesV1, PreferencesError> {
+        let update_menu = update.language.is_some();
         self.update_with_pipeline(
             update,
             |cand| persist_to_store(app, cand),
             |cand| {
-                let _ = app.emit("preferences-changed", cand);
+                let _ = app.emit("preferences-changed", PreferencesSnapshot::from(cand.clone()));
+                if update_menu {
+                    let _ = crate::menu::refresh_app_menu(app);
+                }
             },
         )
         .await
@@ -461,7 +493,7 @@ impl PreferencesState {
             folder,
             |cand| persist_to_store(app, cand),
             |cand| {
-                let _ = app.emit("preferences-changed", cand);
+                let _ = app.emit("preferences-changed", PreferencesSnapshot::from(cand.clone()));
             },
         )
         .await
@@ -524,6 +556,7 @@ mod tests {
     fn apply_partial_update_works() {
         let mut prefs = PreferencesV1::default();
         prefs.apply_update(PreferencesUpdate {
+            language: Some(LanguagePreference::SimplifiedChinese),
             theme: Some(Theme::Pompon),
             editor_text_size: Some(20),
             show_word_count: Some(true),
@@ -535,6 +568,7 @@ mod tests {
             }),
         });
 
+        assert_eq!(prefs.language, LanguagePreference::SimplifiedChinese);
         assert_eq!(prefs.theme, Theme::Pompon);
         assert_eq!(prefs.editor_text_size, 20);
         assert_eq!(prefs.show_word_count, true);
@@ -565,6 +599,7 @@ mod tests {
         let val: serde_json::Value = serde_json::from_str(json_v1).unwrap();
         let loaded = parse_preferences_envelope(&val);
 
+        assert_eq!(loaded.language, LanguagePreference::System);
         assert_eq!(loaded.theme, Theme::Dark);
         assert_eq!(loaded.editor_text_size, 18);
         assert_eq!(loaded.show_word_count, true);
