@@ -601,17 +601,53 @@ fn publish_file(
     use fs_at::os::windows::{FileExt as _, OpenOptionsExt as _};
     use fs_at::OpenOptionsWriteMode;
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FileRenameInfo, SetFileInformationByHandle, DELETE, FILE_GENERIC_WRITE, FILE_RENAME_INFO,
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FileRenameInformation, NtSetInformationFile, FILE_RENAME_INFORMATION,
     };
+    use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, HANDLE, STATUS_SUCCESS};
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_WRITE};
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-    // A relative, no-replacement rename operates on the exact open temporary handle.
-    // The generated ASCII target has a fixed upper bound smaller than this buffer.
+    // The Win32 wrapper rejects this directory-relative form on Windows. The
+    // native rename keeps the exact source and destination handles and the
+    // no-replacement flag, even if their path names change while we write.
     #[repr(C)]
     struct RenameBuffer {
-        header: FILE_RENAME_INFO,
-        tail: [u16; 80],
+        replace_if_exists: u32,
+        root_directory: HANDLE,
+        file_name_length: u32,
+        file_name: [u16; 80],
     }
+    const _: () = {
+        use std::mem::offset_of;
+        assert!(
+            offset_of!(RenameBuffer, root_directory)
+                == offset_of!(FILE_RENAME_INFORMATION, RootDirectory)
+        );
+        assert!(
+            offset_of!(RenameBuffer, file_name_length)
+                == offset_of!(FILE_RENAME_INFORMATION, FileNameLength)
+        );
+        assert!(
+            offset_of!(RenameBuffer, file_name) == offset_of!(FILE_RENAME_INFORMATION, FileName)
+        );
+    };
+    let mut buffer = RenameBuffer {
+        replace_if_exists: 0,
+        root_directory: dir.as_raw_handle(),
+        file_name_length: 0,
+        file_name: [0; 80],
+    };
+    for (index, unit) in target.encode_utf16().enumerate() {
+        *buffer
+            .file_name
+            .get_mut(index)
+            .ok_or(io::ErrorKind::InvalidInput)? = unit;
+        buffer.file_name_length += 2;
+    }
+    let input_size = (std::mem::offset_of!(RenameBuffer, file_name)
+        + buffer.file_name_length as usize)
+        .max(std::mem::size_of::<FILE_RENAME_INFORMATION>());
     let stage_name = format!(".alizarin-image-{}.tmp", Uuid::new_v4().simple());
     let mut options = fs_at::OpenOptions::default();
     options
@@ -626,28 +662,21 @@ fn publish_file(
         if !current() {
             return Err(io::ErrorKind::NotFound.into());
         }
-        let mut buffer = RenameBuffer {
-            header: FILE_RENAME_INFO::default(),
-            tail: [0; 80],
-        };
-        buffer.header.RootDirectory = dir.as_raw_handle();
-        buffer.header.FileNameLength = (target.len() * 2) as u32;
-        let name = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-        // The C flexible array begins before the struct tail padding.
-        let ptr = (&mut buffer as *mut RenameBuffer).cast::<u8>();
-        for (index, ch) in target.encode_utf16().enumerate() {
-            unsafe { ptr.add(name).cast::<u16>().add(index).write(ch) };
-        }
-        if unsafe {
-            SetFileInformationByHandle(
+        let mut status_block = IO_STATUS_BLOCK::default();
+        // fs_at opens the source with FILE_SYNCHRONOUS_IO_NONALERT, so the
+        // operation completes before these stack buffers go out of scope.
+        let status = unsafe {
+            NtSetInformationFile(
                 file.as_raw_handle(),
-                FileRenameInfo,
-                ptr.cast(),
-                std::mem::size_of::<RenameBuffer>() as u32,
+                &mut status_block,
+                (&buffer as *const RenameBuffer).cast(),
+                input_size as u32,
+                FileRenameInformation,
             )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
+        };
+        if status != STATUS_SUCCESS {
+            let code = unsafe { RtlNtStatusToDosError(status) };
+            return Err(io::Error::from_raw_os_error(code as i32));
         }
         Ok(())
     })();

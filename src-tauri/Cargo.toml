@@ -59,4 +59,4 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 
 [target.'cfg(windows)'.dependencies]
 fs_at = "0.2.1"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Globalization"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Globalization", "Wdk_Storage_FileSystem", "Win32_System_IO"] }
