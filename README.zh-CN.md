@@ -1,0 +1,50 @@
+# Alizarin
+
+[English](README.md) · 简体中文
+
+Alizarin 是一款用于 Markdown 写作的桌面编辑器。打开就能开始写，页面会随输入即时呈现排版效果。每篇文档都是普通的本地 `.md` 或 `.markdown` 文件。
+
+- 从空白文档开始写作。Alizarin 会在工作区中为文档创建文件，并自动保存后续编辑。默认工作区为 `Documents/Alizarin`。在设置中选择其他文件夹后，下次启动时生效。
+- 支持标题、列表、复选框、链接、表格、代码和图片。通过 **显示 → 源码模式** 直接编辑 Markdown，或通过 **编辑 → 查找** 和 **替换** 在当前文档中操作。
+- 打开侧栏即可查看 **文件** 或 **大纲**。通过 **文件 → 最近打开** 回到已有名称的文档。打开已在使用中的文件时，会切换到该文件所在的窗口。
+- 在 **设置 → 语言** 中选择 **跟随系统**、**简体中文** 或 **English**。语言设置会应用到所有已打开的窗口。选择跟随系统时，系统首选语言为中文就使用简体中文，其余情况使用英语。
+- 如果文件在 Alizarin 之外发生更改，可以将自己的编辑另存为副本，也可以继续编辑。会话意外中断后，Alizarin 可以提供恢复的编辑内容。
+- 通过 **文件 → 导出为 HTML…** 生成独立的 HTML 文件。**打印…** 和 **导出为 PDF…** 会打开系统打印界面。对于通过相对路径引用的受支持位图，Alizarin 会从已保存的 Markdown 文件所在目录解析路径，并将图片嵌入输出。无法加载的图片会显示其替代文本。
+
+## 下载
+
+从同一个发布版本下载适用于你平台的 ZIP 和 `SHA256SUMS`。解压前，计算 ZIP 的 SHA-256，并与 `SHA256SUMS` 中对应的值核对。两个 ZIP 都包含 MIT 许可证和第三方声明。
+[GitHub Releases](https://github.com/sharebravery/alizarin/releases)
+
+- **Apple Silicon 芯片的 Mac，macOS 14 或更高版本**。下载 `macos-arm64-adhoc.zip` 并解压出 `Alizarin.app`。运行 `shasum -a 256 <ZIP>` 计算哈希值。该应用使用临时签名（ad hoc），未使用 Developer ID 签名，也未经过 Apple 公证，因此 Gatekeeper 可能会发出警告或阻止打开。
+  [Apple 关于打开下载应用的说明](https://support.apple.com/en-us/102445)
+- **Windows 11 x64**。下载并解压 `windows-x64.zip`，然后打开 `Alizarin-vX.Y.Z-windows-x64-setup.exe`，为当前账户安装。在 PowerShell 中运行 `Get-FileHash -Path <ZIP> -Algorithm SHA256` 计算哈希值。如果缺少 Microsoft Evergreen WebView2 Runtime，安装程序需要联网安装它。安装程序未签名，SmartScreen 可能会发出警告。
+  [Microsoft WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
+
+## 预览或本地运行
+
+在浏览器中打开[编辑器设计预览](designs/alizarin/Alizarin%20Prototype%20v6.html)或[桌面交互预览](designs/alizarin/Alizarin%20R8%20Prototype%20v6.html)。这两个交互式设计预览使用示例文档。
+
+要构建并运行编辑器，请安装 Node.js 24、pnpm 10.34.5 和 Rust 1.88 或更高版本。macOS 需要安装 Xcode 命令行工具。Windows 开发环境需要 Microsoft C++ 生成工具和 Evergreen WebView2。
+
+```sh
+pnpm --version
+pnpm install --frozen-lockfile
+pnpm tauri dev
+```
+
+项目固定使用 pnpm 10.34.5，与 CI 保持一致。pnpm 12.16.1 对依赖构建脚本执行更严格的策略，遇到未经审核的脚本时可能中止安装。请使用固定版本运行上述命令。要在本地生成生产构建，请运行 `pnpm tauri build`。
+
+## 平台验证
+
+| 平台 | 验证状态 |
+| --- | --- |
+| Apple Silicon | 部署目标为 macOS 14。已在 macOS 26.6 上执行生产构建和 WKWebView 检查。 |
+| Windows x64（Evergreen WebView2） | 发布 CI 在托管的 Windows Server 2025 上检查原生 Cargo 目标，从生产版 ZIP 静默安装并验证已安装的可执行文件。如果运行器有交互式桌面，工作流还会检查 WebView2 编辑器窗口和正常退出。实体 Windows 11 设备的验收尚未进行。 |
+| Linux | 发布支持暂缓。 |
+
+工作流触发条件和验证方式见[发布说明](docs/RELEASING.md)。
+
+## 许可证
+
+Alizarin 按 MIT 许可证分发。第三方组件保留各自的许可证。[项目许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
