@@ -83,6 +83,14 @@ control() {
   timeout 3s /usr/bin/python3 "$script_dir/find-desktop-control.py" "$@"
 }
 
+openbox_ready() {
+  xprop -root _NET_SUPPORTED | grep -F '_NET_ACTIVE_WINDOW' >/dev/null
+}
+
+markdown_has_line() {
+  test -f "$2" && grep -Fx "$1" "$2"
+}
+
 click_control() {
   local location x y button="$4"
   location="$(control "$1" "$2" "$3")" || return 1
@@ -130,6 +138,8 @@ close_active() {
   xdotool key alt+F4
 }
 
+wait_for "Openbox is ready to activate windows." openbox_ready
+
 case "$group" in
 editor)
   launch
@@ -138,14 +148,14 @@ editor)
   test ! -e "$HOME/Documents"
   xdotool windowactivate --sync "$(app_window)"
   xdotool type 'First writing on Ubuntu'
+  doc="$HOME/Alizarin/Untitled.md"
   wait_for "English is the effective language for the C.UTF-8 session." control alizarin '^Toggle sidebar$' 'push button|toggle button'
   wait_for "First keystrokes materialized a Markdown file in ~/Alizarin." \
-    grep -rlFx 'First writing on Ubuntu' "$HOME/Alizarin"
+    markdown_has_line 'First writing on Ubuntu' "$doc"
   printf 'Clipboard text on Ubuntu' | xclip -selection clipboard -i
   xdotool key End Return ctrl+v
   wait_for "The native clipboard pasted plain text into the saved file." \
-    grep -rlFx 'Clipboard text on Ubuntu' "$HOME/Alizarin"
-  doc="$(grep -rlFx 'First writing on Ubuntu' "$HOME/Alizarin")"
+    markdown_has_line 'Clipboard text on Ubuntu' "$doc"
   png="$script_dir/../../build/icon.png"
   xclip -selection clipboard -i -t image/png < "$png"
   webkit="$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
@@ -177,7 +187,7 @@ editor)
   printf '%s' '<p>Mixed clipboard text on Ubuntu<img src="blob:tauri://localhost/clipboard-test" alt="Transient"></p>' |
     xclip -selection clipboard -i -t text/html
   xdotool key End Return ctrl+v
-  wait_for "Mixed HTML paste kept its text." grep -Fx 'Mixed clipboard text on Ubuntu' "$doc"
+  wait_for "Mixed HTML paste kept its text." markdown_has_line 'Mixed clipboard text on Ubuntu' "$doc"
   close_active
   wait_for "The edited document closed normally." app_stopped
   cp "$doc" "$output/image-clipboard-result.md"
@@ -197,7 +207,7 @@ drag)
   wait_for "The editor opened for external drag." app_window
   xdotool windowactivate --sync "$(app_window)" type 'Drag destination'
   doc="$HOME/Alizarin/Untitled.md"
-  wait_for "The drag destination was saved." grep -Fx 'Drag destination' "$doc"
+  wait_for "The drag destination was saved." markdown_has_line 'Drag destination' "$doc"
 
   # Drag a real file from Thunar's first icon into the saved document.
   mkdir "$fixture/drop source"
@@ -223,7 +233,7 @@ print)
   wait_for "The editor opened for PDF printing." app_window
   window="$(app_window)"
   xdotool windowactivate --sync "$window" type 'Printed from Alizarin on Ubuntu'
-  wait_for "The print fixture was saved." grep -Fx 'Printed from Alizarin on Ubuntu' "$HOME/Alizarin/Untitled.md"
+  wait_for "The print fixture was saved." markdown_has_line 'Printed from Alizarin on Ubuntu' "$HOME/Alizarin/Untitled.md"
   xdotool key ctrl+p
   print_window() {
     xdotool search --onlyvisible --name '^Print$' 2>/dev/null | tail -n 1
@@ -300,7 +310,7 @@ workspace)
   test ! -e "$HOME/Blocked/Alizarin"
   xdotool windowactivate --sync "$(app_window)" type 'Fallback after access denied'
   wait_for "Writing used ~/Alizarin when Documents was not writable." \
-    grep -rlFx 'Fallback after access denied' "$HOME/Alizarin"
+    markdown_has_line 'Fallback after access denied' "$HOME/Alizarin/Untitled.md"
   close_active
   wait_for "The fallback session exited normally." app_stopped
 
@@ -314,7 +324,7 @@ workspace)
     control alizarin '^显示或隐藏侧栏$' 'push button|toggle button'
   xdotool type 'User selected Workspace'
   wait_for "The first edit was saved in the explicitly configured directory." \
-    grep -rlFx 'User selected Workspace' "$HOME/Chosen"
+    markdown_has_line 'User selected Workspace' "$HOME/Chosen/Untitled.md"
   xdotool key ctrl+shift+l
   wait_for "The Files sidebar exposed the fixture row." control alizarin 'trash fixture\.md' 'push button'
   click_control alizarin 'trash fixture\.md' 'push button' 3
