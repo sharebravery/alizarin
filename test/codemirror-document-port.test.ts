@@ -126,6 +126,30 @@ describe('CodeMirrorDocumentPort', () => {
     })
   })
 
+  it('updates only the readonly image destination, preserving source undo', () => {
+    const oldSource = 'assets/旧.png'
+    const newSource = '../assets/旧.png'
+    const markdown = `🙂 ![Image](${oldSource})`
+    handle = createSourceEditor(container, { defaultValue: markdown })
+    const onUserEdit = vi.fn()
+    handle.port.onUserEdit(onUserEdit)
+    handle.view.dispatch({ changes: { from: 0, insert: 'Draft ' } })
+    const current = `Draft ${markdown}`
+    const from = current.indexOf(oldSource)
+    handle.port.setEditable(false)
+
+    expect(handle.port.applyImageLinkEdits?.(current, [{
+      fromUtf16: from, toUtf16: from + oldSource.length,
+      insert: newSource, oldSource, newSource,
+    }])).toEqual({ ok: true })
+    expect(handle.view.state.doc.toString()).toBe(current.replace(oldSource, newSource))
+    expect(onUserEdit).toHaveBeenCalledTimes(1)
+
+    handle.port.setEditable(true)
+    expect(undo(handle.view)).toBe(true)
+    expect(handle.view.state.doc.toString()).toBe(markdown.replace(oldSource, newSource))
+  })
+
   it('replaceMarkdown() resets history so undo cannot revert to pre-replacement content', () => {
     handle = createSourceEditor(container, { defaultValue: '# Initial Doc' })
 

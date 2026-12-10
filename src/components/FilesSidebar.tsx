@@ -162,6 +162,12 @@ function compactFolderCopy(kind: string): string {
       return 'Close documents in that folder first.'
     case 'cross-device':
       return 'That item can’t be moved across drives.'
+    case 'move-source-changed':
+      return 'The saved document changed. Reopen it before moving.'
+    case 'move-copy-retained':
+      return 'Could not finish moving. Check the original and destination copies.'
+    case 'move-editor-unavailable':
+      return 'Close the document before moving it so its image links can be updated.'
     case 'protection-required':
       return 'The document changed. Nothing was moved to Trash.'
     case 'reveal-failed':

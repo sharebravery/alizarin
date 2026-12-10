@@ -34,7 +34,7 @@ import { Plugin, PluginKey, Selection } from '@milkdown/kit/prose/state'
 import { closeHistory } from '@milkdown/kit/prose/history'
 import type { ImageAnchor, InsertionPoint } from './image-import'
 import type { MilkdownPlugin } from '@milkdown/kit/ctx'
-import type { DocumentPort, EditorReadResult, EditorResult, Unsubscribe } from './types'
+import type { DocumentPort, EditorReadResult, EditorResult, ImageLinkEdit, Unsubscribe } from './types'
 
 const userEditKey = new PluginKey('alizarin-user-edit')
 
@@ -164,6 +164,55 @@ export class MilkdownDocumentPort implements DocumentPort {
         ok: false,
         message: error instanceof Error ? error.message : String(error),
       }
+    }
+  }
+
+  getImageLinkSources(): string[] | null {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) return null
+    const view = this.editor.action((ctx) => ctx.get(editorViewCtx))
+    if (view.composing) return null
+    const sources = new Set<string>()
+    view.state.doc.descendants((node) => {
+      if (node.type.name === 'image') sources.add(node.attrs.src)
+    })
+    return [...sources]
+  }
+
+  applyImageLinkEdits(expectedMarkdown: string, edits: ImageLinkEdit[]): EditorResult {
+    if (!this.editor || this.destroyed || this.editable || this.editor.status !== EditorStatus.Created) {
+      return { ok: false, message: 'editor unavailable for the image link update' }
+    }
+    const read = this.getMarkdown()
+    if (!read.ok || read.markdown !== expectedMarkdown) {
+      return { ok: false, message: 'editor changed during Move' }
+    }
+
+    this.suppressing = true
+    try {
+      return this.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        if (view.composing) return { ok: false, message: 'composition changed during Move' }
+        const destinations = new Map(edits.map(({ oldSource, newSource }) => [oldSource, newSource]))
+        const seen = new Set<string>()
+        const tr = view.state.tr
+        tr.doc.descendants((node, position) => {
+          if (node.type.name !== 'image') return
+          const source = node.attrs.src
+          const destination = destinations.get(source)
+          if (destination === undefined) return
+          seen.add(source)
+          tr.setNodeAttribute(position, 'src', destination)
+        })
+        if (seen.size !== destinations.size) {
+          return { ok: false, message: 'image link changed during Move' }
+        }
+        view.dispatch(tr.setMeta('addToHistory', false))
+        return { ok: true }
+      })
+    } catch {
+      return { ok: false, message: 'could not update visual image links' }
+    } finally {
+      this.suppressing = false
     }
   }
 

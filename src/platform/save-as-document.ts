@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { ImageLinkEdit } from '@/editor/types'
 
 /**
  * Typed wrappers for the R4D2 Save As commands (`src-tauri/src/commands.rs`,
@@ -27,6 +28,8 @@ export type SaveAsDocumentResult =
       kind: 'written'
       opId: string
       displayPath: string
+      rewrittenMarkdown?: string
+      imageEdits?: ImageLinkEdit[]
     }
   | {
       kind: 'already-open'

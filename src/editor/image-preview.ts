@@ -8,6 +8,8 @@ export type ReadLocalImage = (source: string) => Promise<string | null>
 
 const INLINE_RASTER = /^data:image\/(?:png|apng|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon|avif)(?:;base64)?,/i
 const MAX_INLINE_LENGTH = 12 * 1024 * 1024
+const URL_SCHEME = /^[a-z][a-z\d+.-]*:/i
+const LOCAL_FILE_REFERENCE = /^(?:file:\/\/|[a-z]:[\\/])/i
 
 export function unavailableImageLabel(alt: string, language = currentUiLanguage()): string {
   if (language === 'zh-CN') return alt ? `${alt}（图片不可用）` : '图片不可用'
@@ -24,7 +26,10 @@ export async function createRasterImage(
   let dataUrl: string | null = null
   if (INLINE_RASTER.test(source)) {
     dataUrl = source
-  } else if (readLocalImage && source && !/^(?:[a-z][a-z\d+.-]*:|[/\\])/i.test(source)) {
+  } else if (
+    readLocalImage && source && !source.startsWith('//')
+    && (!URL_SCHEME.test(source) || LOCAL_FILE_REFERENCE.test(source))
+  ) {
     dataUrl = await readLocalImage(source).catch(() => null)
   }
   if (!dataUrl || dataUrl.length > MAX_INLINE_LENGTH || !INLINE_RASTER.test(dataUrl)) return null

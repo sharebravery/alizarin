@@ -81,7 +81,14 @@ pub enum SaveAsDocumentResult {
     Conflict,
     /// The target was atomically written and the pending op advanced to
     /// Written. The renderer commits the new identity with `commit_save_as`.
-    Written { op_id: Uuid, display_path: String },
+    Written {
+        op_id: Uuid,
+        display_path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rewritten_markdown: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        image_edits: Vec<crate::image_rebase::ImageLinkEdit>,
+    },
     /// The final canonical target is actively owned by another window. No
     /// second writer is created; `window` names the owner the renderer can
     /// focus.
@@ -285,32 +292,52 @@ pub fn save_as_flow(
     let Some(selected) = picked else {
         return Ok(SaveAsDocumentResult::Canceled);
     };
-    let approval = if crate::document_image::has_relative_markdown_image(markdown) {
+    let mut rewritten_markdown = None;
+    let mut image_edits = Vec::new();
+    let approval = if markdown.contains("![") {
         match image_save_source(state, caller)? {
             Some(source) => {
                 let target = canonicalize_target(&selected)
                     .map_err(SaveAsDocumentError::read_failed)?;
-                if source.path.parent() != target.parent() {
-                    let target_snapshot =
-                        DiskSnapshot::from_path(&target).map_err(SaveAsDocumentError::read_failed)?;
-                    if !confirm_relative_images()? {
+                let target_snapshot =
+                    DiskSnapshot::from_path(&target).map_err(SaveAsDocumentError::read_failed)?;
+                if let (Some(old_parent), Some(new_parent)) = (source.path.parent(), target.parent())
+                {
+                    let rebase =
+                        crate::image_rebase::rebase_image_links(markdown, old_parent, new_parent);
+                    if rebase.unresolved && !confirm_relative_images()? {
                         return Ok(SaveAsDocumentResult::Canceled);
                     }
-                    Some(RelativeImageSave {
-                        source,
-                        target,
-                        target_snapshot,
-                    })
-                } else {
-                    None
+                    rewritten_markdown = rebase.markdown;
+                    image_edits = rebase.edits;
                 }
+                Some(RelativeImageSave {
+                    source,
+                    target,
+                    target_snapshot,
+                })
             }
             None => None,
         }
     } else {
         None
     };
-    save_as_checked(state, caller, &selected, markdown, approval)
+    let mut result = save_as_checked(
+        state,
+        caller,
+        &selected,
+        rewritten_markdown.as_deref().unwrap_or(markdown),
+        approval,
+    )?;
+    if let SaveAsDocumentResult::Written {
+        rewritten_markdown: written,
+        image_edits: written_edits,
+        ..
+    } = &mut result {
+        *written = rewritten_markdown;
+        *written_edits = image_edits;
+    }
+    Ok(result)
 }
 
 #[derive(PartialEq, Eq)]
@@ -351,7 +378,7 @@ fn image_save_source(
 }
 
 fn image_save_target_changed() -> SaveAsDocumentError {
-    SaveAsDocumentError::write_failed_message("the Save As destination changed during confirmation")
+    SaveAsDocumentError::write_failed_message("the Save As destination changed before writing")
 }
 
 /// Save As to a target that already exists (FILE_SAFETY.md §11.2).
@@ -492,6 +519,8 @@ fn save_as_existing_target(
     Ok(SaveAsDocumentResult::Written {
         op_id,
         display_path,
+        rewritten_markdown: None,
+        image_edits: Vec::new(),
     })
 }
 
@@ -644,6 +673,8 @@ fn resolve_and_mark_written(
     Ok(SaveAsDocumentResult::Written {
         op_id,
         display_path,
+        rewritten_markdown: None,
+        image_edits: Vec::new(),
     })
 }
 
@@ -1021,6 +1052,7 @@ mod tests {
             SaveAsDocumentResult::Written {
                 op_id,
                 display_path,
+                ..
             } => (op_id, display_path),
             other => panic!("expected written, got {other:?}"),
         }
@@ -1078,7 +1110,7 @@ mod tests {
     }
 
     #[test]
-    fn cross_directory_save_as_with_images_can_be_canceled_or_confirmed() {
+    fn cross_directory_save_as_rewrites_the_copy_and_preserves_the_image() {
         let state = AppState::new();
         register(&state, "editor-1");
         let source_dir = test_dir("image-source");
@@ -1088,24 +1120,44 @@ mod tests {
         fs::create_dir(source_dir.join("assets")).unwrap();
         let image = fixture(&source_dir.join("assets"), "figure.png", b"original image");
         let target = destination.join("copy.md");
-        let session_id = attach(&state, "editor-1", &source);
-        let canceled = save_as_flow(&state, "editor-1", Some(target.clone()), markdown, || {
-            assert!(!target.exists());
-            Ok(false)
-        });
-        assert_eq!(canceled, Ok(SaveAsDocumentResult::Canceled));
-        assert!(!target.exists());
-        assert_eq!(active(&state, "editor-1").unwrap().id, session_id);
-
+        attach(&state, "editor-1", &source);
         let saved = save_as_flow(&state, "editor-1", Some(target.clone()), markdown, || {
-            assert!(!target.exists());
-            Ok(true)
+            panic!("the relative image reference can be updated")
         });
-        expect_written(saved.unwrap());
-        assert_eq!(fs::read_to_string(&target).unwrap(), markdown);
+        let SaveAsDocumentResult::Written {
+            rewritten_markdown: Some(rewritten),
+            ..
+        } = saved.unwrap()
+        else {
+            panic!("Save As should return the exact rewritten Markdown")
+        };
+        let source_name = source_dir.file_name().unwrap().to_str().unwrap();
+        assert_eq!(rewritten, format!("![Figure](../{source_name}/assets/figure.png)\n"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), rewritten);
         assert_eq!(fs::read_to_string(&source).unwrap(), markdown);
         assert_eq!(fs::read(&image).unwrap(), b"original image");
         assert!(!destination.join("assets").exists());
+    }
+
+    // A definition shared with an ordinary link is deliberately left intact.
+    const IMAGE_WITH_SHARED_DESTINATION: &str =
+        "![Figure][picture]\n\n[Open the attachment][picture]\n\n[picture]: photo.png\n";
+
+    #[test]
+    fn save_as_can_cancel_when_an_image_reference_cannot_be_updated() {
+        let state = AppState::new();
+        let caller = "editor-1";
+        register(&state, caller);
+        let source_dir = test_dir("image-cancel-source");
+        let destination = test_dir("image-cancel-destination");
+        let markdown = IMAGE_WITH_SHARED_DESTINATION;
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        let session_id = attach(&state, caller, &source);
+        let target = destination.join("copy.md");
+        let result = save_as_flow(&state, caller, Some(target.clone()), markdown, || Ok(false));
+        assert_eq!(result, Ok(SaveAsDocumentResult::Canceled));
+        assert_eq!(active(&state, caller).unwrap().id, session_id);
+        assert!(!target.exists());
     }
 
     #[test]
@@ -1128,7 +1180,7 @@ mod tests {
         register(&state, "editor-1");
         let source_dir = test_dir("images-stale-source");
         let destination = test_dir("images-stale-destination");
-        let markdown = "![Figure](photo.png)\n";
+        let markdown = IMAGE_WITH_SHARED_DESTINATION;
         let source = fixture(&source_dir, "original.md", markdown.as_bytes());
         attach(&state, "editor-1", &source);
         let target = destination.join("copy.md");
@@ -1146,7 +1198,7 @@ mod tests {
         register(&state, "editor-1");
         let source_dir = test_dir("images-revised-source");
         let destination = test_dir("images-revised-destination");
-        let markdown = "![Figure](photo.png)\n";
+        let markdown = IMAGE_WITH_SHARED_DESTINATION;
         let source = fixture(&source_dir, "original.md", markdown.as_bytes());
         attach(&state, "editor-1", &source);
         let target = fixture(&destination, "copy.md", b"Old target");
@@ -1165,7 +1217,7 @@ mod tests {
         register(&state, &caller);
         let source_dir = test_dir("images-stale-document");
         let destination = test_dir("images-stale-document-target");
-        let markdown = "![Figure](photo.png)\n";
+        let markdown = IMAGE_WITH_SHARED_DESTINATION;
         let source = fixture(&source_dir, "original.md", markdown.as_bytes());
         attach(&state, &caller, &source);
         let target = destination.join("copy.md");
@@ -2367,6 +2419,8 @@ mod tests {
             serde_json::to_string(&SaveAsDocumentResult::Written {
                 op_id: nil,
                 display_path: "new.md".to_owned(),
+                rewritten_markdown: None,
+                image_edits: Vec::new(),
             })
             .expect("serialize"),
             r#"{"kind":"written","opId":"00000000-0000-0000-0000-000000000000","displayPath":"new.md"}"#

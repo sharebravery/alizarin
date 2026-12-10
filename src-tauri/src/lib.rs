@@ -62,6 +62,7 @@ pub mod recent;
 mod attachment;
 mod directory_search;
 mod document_image;
+mod image_rebase;
 mod recovery;
 pub mod router;
 mod save;

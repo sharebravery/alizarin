@@ -27,9 +27,9 @@
 import { isolateHistory } from '@codemirror/commands'
 import type { ImageAnchor, InsertionPoint } from './image-import'
 import type { Extension } from '@codemirror/state'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorState, Transaction } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
-import type { DocumentPort, EditorReadResult, EditorResult, Unsubscribe } from './types'
+import type { DocumentPort, EditorReadResult, EditorResult, ImageLinkEdit, Unsubscribe } from './types'
 
 export type ExtensionsFactory = (editable: boolean) => Extension[]
 
@@ -158,6 +158,36 @@ export class CodeMirrorDocumentPort implements DocumentPort {
         ok: false,
         message: error instanceof Error ? error.message : String(error),
       }
+    }
+  }
+
+  applyImageLinkEdits(expectedMarkdown: string, edits: ImageLinkEdit[]): EditorResult {
+    const view = this.view
+    if (!view || this.destroyed || view.composing || !view.state.readOnly ||
+        view.state.doc.toString() !== expectedMarkdown) {
+      return { ok: false, message: 'editor changed during Move' }
+    }
+    let previousEnd = 0
+    for (const { fromUtf16, toUtf16 } of edits) {
+      if (fromUtf16 < previousEnd || toUtf16 < fromUtf16 || toUtf16 > view.state.doc.length) {
+        return { ok: false, message: 'image link edit is outside its expected range' }
+      }
+      previousEnd = toUtf16
+    }
+
+    this.suppressing = true
+    try {
+      view.dispatch({
+        changes: edits.map(({ fromUtf16, toUtf16, insert }) => ({
+          from: fromUtf16, to: toUtf16, insert,
+        })),
+        annotations: Transaction.addToHistory.of(false),
+      })
+      return { ok: true }
+    } catch {
+      return { ok: false, message: 'could not update source image links' }
+    } finally {
+      this.suppressing = false
     }
   }
 

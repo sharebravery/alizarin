@@ -951,14 +951,27 @@ export class DocumentLifecycleController {
     }
     return this.enqueueIdentity(() =>
       this.runFilesMutationIdentity(
-        (port) => {
-          const { dirty, sessionId } = this.state
+        async (port) => {
+          const { sessionId } = this.state
           let active = null
-          if (dirty && sessionId !== null) {
+          if (sessionId !== null) {
             const read = port.getMarkdown()
-            active = { sessionId, markdown: read.ok ? read.markdown : null }
+            active = {
+              sessionId,
+              markdown: read.ok ? read.markdown : null,
+              mode: port.applyImageLinkEdits && !port.isComposing() ? port.getMode() : undefined,
+              imageSources: port.getImageLinkSources?.(),
+            }
           }
-          return platform.folders.moveEntry(entryId, destinationParentEntryId, active)
+          const result = await platform.folders.moveEntry(entryId, destinationParentEntryId, active)
+          if (result.kind === 'moved' && result.imageEdits?.length) {
+            if (result.sessionId !== sessionId || this.state.sessionId !== sessionId ||
+                this.port !== port || active?.markdown == null ||
+                !port.applyImageLinkEdits?.(active.markdown, result.imageEdits).ok) {
+              throw { kind: 'recovery-error', message: 'active image link update could not be applied' }
+            }
+          }
+          return result
         },
         null,
       ),
@@ -1046,8 +1059,8 @@ export class DocumentLifecycleController {
    *
    * It owns only the common admission/cleanup sequence. Each operation's
    * file/editor core is supplied as a callback. `previousMarkdown` is captured
-   * while the editor is readonly, before the dirty guard runs, and is local to
-   * this operation; it is never copied into controller state. New/Open run the
+   * while the editor is readonly and refreshed if the dirty guard saves a
+   * copy. It stays local to this operation. New/Open run the
    * dirty guard INSIDE the held identity lane (identityActive stays set, the
    * editor stays readonly and the lane is never released before a choice);
    * Save As skips the guard because it never discards content.
@@ -1093,8 +1106,10 @@ export class DocumentLifecycleController {
       if (!read.ok) {
         return { kind: 'editor-unavailable' }
       }
+      let previousMarkdown = read.markdown
 
       if (guardDirty) {
+        const previousSession = this.state.sessionId
         const gateResult = await this.runQuietProtectionGate(
           port,
           read.markdown,
@@ -1105,12 +1120,18 @@ export class DocumentLifecycleController {
         if (gateResult === 'recovery-error') {
           return { kind: 'recovery-error' }
         }
-        // 'proceed'
+        if (this.state.sessionId !== previousSession) {
+          // Save As in the guard may have rebased links. A later Open/New
+          // failure must restore the Markdown for the now-active copy.
+          const saved = port.getMarkdown()
+          if (!saved.ok) return { kind: 'editor-unavailable' }
+          previousMarkdown = saved.markdown
+        }
       }
 
       return await core({
         port,
-        previousMarkdown: read.markdown,
+        previousMarkdown,
       })
     } finally {
       if (this.recoveryError) {
@@ -1231,7 +1252,7 @@ export class DocumentLifecycleController {
         return 'canceled'
       }
 
-      outcome = await this.runSaveAsCore(currentRead.markdown)
+      outcome = await this.runSaveAsCore(port, currentRead.markdown)
     }
 
     switch (outcome.kind) {
@@ -1623,7 +1644,7 @@ export class DocumentLifecycleController {
       'save-as',
       false,
       { kind: 'canceled' },
-      (context) => this.runSaveAsCore(context.previousMarkdown),
+      (context) => this.runSaveAsCore(context.port, context.previousMarkdown),
     )
   }
 
@@ -2063,6 +2084,7 @@ export class DocumentLifecycleController {
    * Markdown and later commits with the Rust-issued `opId`.
    */
   private async runSaveAsCore(
+    port: DocumentPort,
     markdown: string,
   ): Promise<SaveAsDocumentOutcome> {
     // Capture the current identity/revision up front for the saved-current
@@ -2099,7 +2121,7 @@ export class DocumentLifecycleController {
       case 'saved-current':
         return await this.handleSaveAsSavedCurrent(capture)
       case 'written':
-        return await this.runSaveAsCommit(result)
+        return await this.runSaveAsCommit(port, markdown, result, capture)
     }
   }
 
@@ -2137,14 +2159,30 @@ export class DocumentLifecycleController {
 
   /**
    * Commit a Written Save As. On success the Rust-issued session/display
-   * identity is applied; the editor content is not replaced because it is
-   * exactly what was saved. `already-open` and `superseded` keep the old
-   * identity, keep the current editor content, and never delete or abort the
-   * already-written target.
+   * identity is applied together with any rewritten image references. The
+   * previous editor stays intact on a failed or superseded commit, and the
+   * already-written target remains a valid saved copy.
    */
   private async runSaveAsCommit(
+    port: DocumentPort,
+    originalMarkdown: string,
     written: Extract<SaveAsDocumentResult, { kind: 'written' }>,
+    capture: { sessionId: string | null; revision: number },
   ): Promise<SaveAsDocumentOutcome> {
+    const canApplyRewrite = () =>
+      this.port === port &&
+      this.state.sessionId === capture.sessionId &&
+      this.state.editRevision === capture.revision
+    if (written.rewrittenMarkdown !== undefined && !canApplyRewrite()) {
+      try {
+        // Release this reservation while keeping the already-written copy.
+        await platform.documents.abortSaveAs(written.opId)
+      } catch (error) {
+        return this.handleSaveAsDocumentError(error, capture)
+      }
+      return { kind: 'superseded' }
+    }
+
     let committed: SaveAsCommitResult
     try {
       committed = await platform.documents.commitSaveAs(written.opId)
@@ -2153,6 +2191,24 @@ export class DocumentLifecycleController {
     }
 
     if (committed.kind === 'committed') {
+      if (written.rewrittenMarkdown !== undefined) {
+        if (!canApplyRewrite()) {
+          this.enterRecoveryError()
+          return { kind: 'recovery-error' }
+        }
+        try {
+          const updated = written.imageEdits
+            ? port.applyImageLinkEdits?.(originalMarkdown, written.imageEdits)
+            : undefined
+          if (!updated?.ok && !port.replaceMarkdown(written.rewrittenMarkdown).ok) {
+            this.enterRecoveryError()
+            return { kind: 'recovery-error' }
+          }
+        } catch {
+          this.enterRecoveryError()
+          return { kind: 'recovery-error' }
+        }
+      }
       this.applyCommittedFileIdentity(
         committed.sessionId,
         committed.displayPath,
@@ -2910,6 +2966,9 @@ function isFilesMutationError(error: unknown): error is FilesMutationError {
     'invalid-move',
     'active-descendant',
     'cross-device',
+    'move-source-changed',
+    'move-copy-retained',
+    'move-editor-unavailable',
     'mutation-failed',
     'exists',
     'protection-required',

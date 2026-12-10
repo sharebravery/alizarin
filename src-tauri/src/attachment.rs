@@ -600,58 +600,8 @@ fn publish_file(
 ) -> io::Result<()> {
     use fs_at::os::windows::{FileExt as _, OpenOptionsExt as _};
     use fs_at::OpenOptionsWriteMode;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Wdk::Storage::FileSystem::{
-        FileRenameInformation, NtSetInformationFile, FILE_RENAME_INFORMATION,
-    };
-    use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, HANDLE, STATUS_SUCCESS};
     use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_WRITE};
-    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-    // The Win32 wrapper rejects this directory-relative form on Windows. The
-    // native rename keeps the exact source and destination handles and the
-    // no-replacement flag, even if their path names change while we write.
-    #[repr(C)]
-    struct RenameBuffer {
-        replace_if_exists: u32,
-        root_directory: HANDLE,
-        file_name_length: u32,
-        file_name: [u16; 80],
-    }
-    const _: () = {
-        use std::mem::offset_of;
-        assert!(
-            offset_of!(RenameBuffer, root_directory)
-                == offset_of!(FILE_RENAME_INFORMATION, RootDirectory)
-        );
-        assert!(
-            offset_of!(RenameBuffer, file_name_length)
-                == offset_of!(FILE_RENAME_INFORMATION, FileNameLength)
-        );
-        assert!(
-            offset_of!(RenameBuffer, file_name) == offset_of!(FILE_RENAME_INFORMATION, FileName)
-        );
-    };
-    let mut buffer = RenameBuffer {
-        replace_if_exists: 0,
-        root_directory: dir.as_raw_handle(),
-        file_name_length: 0,
-        file_name: [0; 80],
-    };
-    for (index, unit) in target.encode_utf16().enumerate() {
-        *buffer
-            .file_name
-            .get_mut(index)
-            .ok_or(io::ErrorKind::InvalidInput)? = unit;
-        buffer.file_name_length += 2;
-    }
-    // The Windows native API requires room for the full header (including
-    // its padding) plus the UTF-16 name bytes.
-    let input_size =
-        std::mem::size_of::<FILE_RENAME_INFORMATION>() + buffer.file_name_length as usize;
-    if input_size > std::mem::size_of::<RenameBuffer>() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
     let stage_name = format!(".alizarin-image-{}.tmp", Uuid::new_v4().simple());
     let mut options = fs_at::OpenOptions::default();
     options
@@ -666,23 +616,7 @@ fn publish_file(
         if !current() {
             return Err(io::ErrorKind::NotFound.into());
         }
-        let mut status_block = IO_STATUS_BLOCK::default();
-        // fs_at opens the source with FILE_SYNCHRONOUS_IO_NONALERT, so the
-        // operation completes before these stack buffers go out of scope.
-        let status = unsafe {
-            NtSetInformationFile(
-                file.as_raw_handle(),
-                &mut status_block,
-                (&buffer as *const RenameBuffer).cast(),
-                input_size as u32,
-                FileRenameInformation,
-            )
-        };
-        if status != STATUS_SUCCESS {
-            let code = unsafe { RtlNtStatusToDosError(status) };
-            return Err(io::Error::from_raw_os_error(code as i32));
-        }
-        Ok(())
+        scoped::rename_handle_noreplace(&file, dir, OsStr::new(target))
     })();
     if result.is_err() {
         let _ = file.delete_by_handle();

@@ -16,6 +16,7 @@
 //                                   canonical destination parent,
 //                                   canonical source dir when source is a dir }
 // -> source file PathLane (Markdown file sources only)
+// -> destination file PathLane (cross-directory Markdown moves only)
 // -> Documents (short validation / identity mutation sections only)
 // ```
 //
@@ -72,7 +73,7 @@
 // `path_owners` ownership remain the only authorities.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
@@ -81,7 +82,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::documents::{Documents, WindowLabel};
-use crate::files::{canonicalize_existing, scoped, PathLaneGuard, TextEnvelope};
+use crate::files::{canonicalize_existing, scoped, DiskSnapshot, PathLaneGuard};
+use crate::image_rebase::{rebase_image_links, ImageLinkEdit};
 use crate::quit::WindowInstanceId;
 use crate::state::AppState;
 
@@ -117,6 +119,8 @@ pub enum MutationOutcome {
     Moved {
         entry_id: String,
         session_id: Option<Uuid>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        image_edits: Vec<ImageLinkEdit>,
     },
     /// The source is actively owned by another window. No filesystem
     /// mutation happened; `window` names the owner the renderer can focus.
@@ -133,12 +137,21 @@ pub enum MutationOutcome {
 }
 
 /// A readonly snapshot of the active editor on the caller's identity lane.
-/// It informs the warning only when Rust confirms that session owns the source.
+/// Rust uses it only when this exact session owns the source.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveMoveMarkdown {
     session_id: Uuid,
     markdown: Option<String>,
+    mode: Option<MoveEditorMode>,
+    image_sources: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum MoveEditorMode {
+    Source,
+    Wysiwyg,
 }
 
 #[derive(Debug)]
@@ -154,6 +167,7 @@ pub(crate) struct MoveImageApproval {
     scope: MoveScope,
     source: PathBuf,
     source_key: scoped::FileKey,
+    source_fingerprint: Option<String>,
     destination_parent: PathBuf,
     destination_key: scoped::FileKey,
 }
@@ -250,6 +264,12 @@ pub enum FilesMutationError {
     /// The filesystem mutation (rename / create / trash) failed. Document
     /// identity and editor state are unchanged.
     MutationFailed { message: String },
+    /// The saved file changed before rewriting its local image references.
+    MoveSourceChanged,
+    /// The original could not be removed after publishing the updated copy.
+    MoveCopyRetained,
+    /// The live editor cannot safely apply the same reference changes.
+    MoveEditorUnavailable,
     /// New Markdown File / New Folder found the target name already taken.
     /// Nothing was overwritten.
     Exists { entry_id: String },
@@ -761,6 +781,14 @@ fn rename_move_attempt(
     let _file_guard = source_is_markdown.then(|| state.path_lanes().acquire(&source_canonical));
     let _file_lock = _file_guard.as_ref().map(|guard| guard.lock());
 
+    // Save/Save As/Open take only one file lane. Files moves that share
+    // either endpoint are serialized by the endpoint namespace lanes.
+    let _target_guard = (image_guard.is_some()
+        && source_is_markdown
+        && source_canonical.parent() != Some(dest_parent.as_path()))
+    .then(|| state.path_lanes().acquire(&destination_path));
+    let _target_lock = _target_guard.as_ref().map(|guard| guard.lock());
+
     // Short Documents prevalidation; capture owner/session identity.
     let (prevalidation, scope) = {
         let documents = lock_documents(state)?;
@@ -792,37 +820,48 @@ fn rename_move_attempt(
         MovePrevalidation::NotOwned | MovePrevalidation::OwnedByCaller { .. } => {}
     }
 
+    let mut image_edits = Vec::new();
+    let mut rewritten_file = None;
     if let Some((guard, scope)) = image_guard.zip(scope) {
         if source_is_markdown && source_canonical.parent() != Some(dest_parent.as_path()) {
-            if let Some(approval) = check_move_images(
+            match plan_image_move(
+                state,
                 &guard,
                 scope,
                 &source_canonical,
                 &dest_parent,
                 &prevalidation,
             )? {
-                // Returning releases every lane before the native dialog.
-                return Ok(MoveAttempt::ConfirmImages(approval));
+                ImageMovePlan::Confirm(approval) => {
+                    return Ok(MoveAttempt::ConfirmImages(approval));
+                }
+                ImageMovePlan::Ready { rewrite, active_edits } => {
+                    image_edits = active_edits;
+                    if let Some(rewrite) = rewrite {
+                        rewritten_file = Some(publish_rewritten_move(
+                            state,
+                            guard.instance,
+                            &source_canonical,
+                            &dest_parent,
+                            &basename,
+                            &root,
+                            rewrite,
+                        )?);
+                    }
+                }
             }
         } else if guard.approved.is_some() {
             return Err(expired_move_confirmation());
         }
-        // Recheck after any lane wait and bounded I/O. A replacement main
-        // window may reuse the label and initial folder/session counters.
         if !move_window_is_current(state, guard.instance) {
             return Err(expired_move_confirmation());
         }
     }
 
-    // Filesystem rename/move while all required PathLanes remain held.
-    if let Err(err) = fs::rename(&source_canonical, &destination_path) {
-        let mut mapped = map_rename_error(&err);
-        if let FilesMutationError::Collision { entry_id } = &mut mapped {
-            // An external process raced a destination into existence between
-            // validation and the OS rename (documented TOCTOU stance, §1.6).
-            *entry_id = crate::folder::relative_id(&root, &destination_path);
-        }
-        return Err(mapped);
+    // Ordinary renames and moves keep their OS rename behavior.
+    if rewritten_file.is_none() {
+        fs::rename(&source_canonical, &destination_path)
+            .map_err(|error| move_io_error(&error, &root, &destination_path))?;
     }
 
     // Canonicalize the resulting target.
@@ -842,6 +881,13 @@ fn rename_move_attempt(
             new_canonical.display()
         )));
     }
+    let rewritten_baseline = match rewritten_file {
+        Some((key, baseline)) if scoped::move_entry_key(&new_canonical, false).ok() == Some(key) => {
+            Some(baseline)
+        }
+        Some(_) => return Err(FilesMutationError::recovery_error("published move destination changed")),
+        None => None,
+    };
     // Mandatory post-move Documents revalidation for every rename/move
     // (R8_ARCHITECTURE_REVIEW_RESOLUTION.md §1.2).
     let session_id = post_move_revalidation_under_documents(
@@ -851,11 +897,13 @@ fn rename_move_attempt(
         source_is_dir,
         &new_canonical,
         &prevalidation,
+        rewritten_baseline,
     )?;
 
     Ok(MoveAttempt::Completed(MutationOutcome::Moved {
         entry_id: crate::folder::relative_id(&root, &new_canonical),
         session_id,
+        image_edits,
     }))
 }
 
@@ -890,67 +938,251 @@ fn move_window_is_current(state: &AppState, instance: &WindowInstanceId) -> bool
         .is_none_or(|generation| state.coordinator().generation() == generation)
 }
 
-fn check_move_images(
+struct MoveVersion {
+    key: scoped::FileKey,
+    bytes: Vec<u8>,
+    metadata: fs::Metadata,
+}
+
+impl MoveVersion {
+    fn read(parent: &File, name: &std::ffi::OsStr) -> io::Result<Self> {
+        // Keep the established scan budget. Oversized or unreadable Markdown
+        // can still be moved with the existing explicit confirmation.
+        const MAX_SCAN_BYTES: u64 = 512 * 1024;
+        let file = scoped::child_file(parent, name)?;
+        let key = scoped::key(&file)?;
+        let metadata = file.metadata()?;
+        if metadata.len() > MAX_SCAN_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_SCAN_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_SCAN_BYTES || bytes.len() as u64 != metadata.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Self { key, bytes, metadata })
+    }
+}
+
+struct RewrittenMove {
+    source: MoveVersion,
+    source_parent: File,
+    target_parent: File,
+    target_parent_key: scoped::FileKey,
+    bytes: Vec<u8>,
+    scope: MoveScope,
+}
+
+enum ImageMovePlan {
+    Confirm(MoveImageApproval),
+    Ready {
+        rewrite: Option<RewrittenMove>,
+        active_edits: Vec<ImageLinkEdit>,
+    },
+}
+
+fn plan_image_move(
+    state: &AppState,
     guard: &MoveImageGuard<'_>,
     scope: MoveScope,
     source: &Path,
-    destination_parent: &Path,
+    target_parent: &Path,
     prevalidation: &MovePrevalidation,
-) -> Result<Option<MoveImageApproval>, FilesMutationError> {
-    if guard.approved.is_none() {
-        let active = guard.active.filter(|active| {
-            matches!(prevalidation, MovePrevalidation::OwnedByCaller { session_id } if *session_id == active.session_id)
-        });
-        let needs_warning = match active {
-            Some(active) => active.markdown.as_deref()
-                .is_none_or(crate::document_image::has_relative_markdown_image),
-            None => read_move_image_hint(source).unwrap_or(true),
-        };
-        if !needs_warning {
-            return Ok(None);
+) -> Result<ImageMovePlan, FilesMutationError> {
+    let source_parent =
+        source.parent().expect("resolved Markdown has a parent");
+    let source_name =
+        source.file_name().expect("resolved Markdown has a name");
+    let source_dir = scoped::directory(source_parent);
+    let source_version = source_dir
+        .as_ref()
+        .ok()
+        .and_then(|dir| MoveVersion::read(dir, source_name).ok());
+    let source_fingerprint = source_version
+        .as_ref()
+        .map(|source| DiskSnapshot::raw_fingerprint(&source.bytes));
+
+    let mut rewrite_bytes = None;
+    let mut unresolved = true;
+    if let Some(version) = &source_version {
+        // Parse the actual UTF-8 bytes, minus any BOM. This retains every
+        // byte outside rewritten image destinations, including mixed endings.
+        let bom = version.bytes.starts_with(b"\xef\xbb\xbf");
+        let body = if bom { &version.bytes[3..] } else { &version.bytes };
+        if let Ok(markdown) = std::str::from_utf8(body) {
+            let result = rebase_image_links(markdown, source_parent, target_parent);
+            unresolved = result.unresolved;
+            rewrite_bytes = result.markdown.map(|markdown| {
+                if bom {
+                    let mut bytes = vec![0xef, 0xbb, 0xbf];
+                    bytes.extend_from_slice(markdown.as_bytes());
+                    bytes
+                } else {
+                    markdown.into_bytes()
+                }
+            });
         }
     }
 
-    // The core already revalidated both canonical paths and holds the lanes.
-    // Inspect metadata only here so a warning does not require directory read
-    // permission or exclude Windows network paths that the Move can handle.
-    let source_key = scoped::move_entry_key(source, false).map_err(|_| expired_move_confirmation())?;
-    let destination_key = scoped::move_entry_key(destination_parent, true)
-        .map_err(|_| expired_move_confirmation())?;
-    let approval = MoveImageApproval {
-        scope,
-        source: source.to_owned(),
-        source_key,
-        destination_parent: destination_parent.to_owned(),
-        destination_key,
-    };
-    if let Some(approved) = guard.approved {
-        return if *approved == approval {
-            Ok(None)
+    let mut active_edits = Vec::new();
+    if let MovePrevalidation::OwnedByCaller { session_id } = prevalidation {
+        let active = guard.active.filter(|active| active.session_id == *session_id);
+        if let Some((active, markdown)) =
+            active.and_then(|active| active.markdown.as_deref().map(|markdown| (active, markdown)))
+        {
+            let result = rebase_image_links(markdown, source_parent, target_parent);
+            active_edits = result.edits;
+            unresolved |= result.unresolved;
+            if !unresolved && !active_edits.is_empty() {
+                let can_update = match active.mode {
+                    Some(MoveEditorMode::Source) => true,
+                    Some(MoveEditorMode::Wysiwyg) => active
+                        .image_sources
+                        .as_ref()
+                        .is_some_and(|sources| {
+                            active_edits.iter().all(|edit| sources.contains(&edit.old_source))
+                        }),
+                    None => false,
+                };
+                if !can_update {
+                    return Err(FilesMutationError::MoveEditorUnavailable);
+                }
+            }
         } else {
-            Err(expired_move_confirmation())
+            return Err(FilesMutationError::MoveEditorUnavailable);
+        }
+    }
+
+    if unresolved || guard.approved.is_some() {
+        let approval = MoveImageApproval {
+            scope,
+            source: source.to_owned(),
+            source_key: scoped::move_entry_key(source, false)
+                .map_err(|_| expired_move_confirmation())?,
+            source_fingerprint,
+            destination_parent: target_parent.to_owned(),
+            destination_key: scoped::move_entry_key(target_parent, true)
+                .map_err(|_| expired_move_confirmation())?,
+        };
+        return match guard.approved {
+            None => Ok(ImageMovePlan::Confirm(approval)),
+            Some(approved) if unresolved && *approved == approval => Ok(ImageMovePlan::Ready {
+                rewrite: None,
+                active_edits: Vec::new(),
+            }),
+            Some(_) => Err(expired_move_confirmation()),
         };
     }
 
-    Ok(Some(approval))
+    let Some(bytes) = rewrite_bytes else {
+        return Ok(ImageMovePlan::Ready { rewrite: None, active_edits });
+    };
+    let source = source_version.expect("rewrite was derived from the source bytes");
+    let source_parent = source_dir.expect("rewrite was derived from a scoped file");
+    let target_parent = scoped::directory(target_parent)
+        .map_err(|error| FilesMutationError::entry_unavailable(error.to_string()))?;
+    let target_parent_key = scoped::key(&target_parent)
+        .map_err(|error| FilesMutationError::entry_unavailable(error.to_string()))?;
+    if !source.key.same_volume(target_parent_key) {
+        return Err(FilesMutationError::CrossDevice { message: "source and destination are on different volumes".into() });
+    }
+
+    // Preserve Normal Save's external-change protection before changing the
+    // active session baseline to the exact rewritten bytes.
+    if let MovePrevalidation::OwnedByCaller { session_id } = prevalidation {
+        let documents = lock_documents(state)?;
+        let session = documents.window(&scope.instance.label)
+            .and_then(|window| window.active.as_ref())
+            .filter(|session| session.id == *session_id)
+            .ok_or_else(expired_move_confirmation)?;
+        let source_snapshot = DiskSnapshot::from_metadata_and_raw(&source.metadata, &source.bytes);
+        if !session.baseline.materially_matches(&source_snapshot) {
+            return Err(FilesMutationError::MoveSourceChanged);
+        }
+    }
+    Ok(ImageMovePlan::Ready {
+        rewrite: Some(RewrittenMove {
+            source, source_parent, target_parent, target_parent_key, bytes, scope,
+        }),
+        active_edits,
+    })
 }
 
-fn read_move_image_hint(source: &Path) -> Option<bool> {
-    // The move must stay responsive even if the file is very large. If its
-    // contents cannot be checked, the dialog describes the possible impact.
-    const MAX_SCAN_BYTES: u64 = 512 * 1024;
-    let directory = scoped::directory(source.parent()?).ok()?;
-    let file = scoped::child_file(&directory, source.file_name()?).ok()?;
-    if file.metadata().ok()?.len() > MAX_SCAN_BYTES {
-        return None;
+fn move_io_error(error: &io::Error, root: &Path, destination: &Path) -> FilesMutationError {
+    let mut mapped = map_rename_error(error);
+    if let FilesMutationError::Collision { entry_id } = &mut mapped {
+        *entry_id = crate::folder::relative_id(root, destination);
     }
-    let mut raw = Vec::new();
-    file.take(MAX_SCAN_BYTES + 1).read_to_end(&mut raw).ok()?;
-    if raw.len() as u64 > MAX_SCAN_BYTES {
-        return None;
+    mapped
+}
+
+fn publish_rewritten_move(
+    state: &AppState,
+    instance: &WindowInstanceId,
+    source: &Path,
+    target_parent: &Path,
+    basename: &str,
+    root: &Path,
+    move_data: RewrittenMove,
+) -> Result<(scoped::FileKey, DiskSnapshot), FilesMutationError> {
+    let target = target_parent.join(basename);
+    let source_name = source.file_name().expect("resolved Markdown has a name");
+    let target_name = std::ffi::OsStr::new(basename);
+    let validate = || {
+        {
+            let documents = lock_documents(state)?;
+            if !move_window_is_current(state, instance)
+                || move_scope(&documents, root, instance)? != move_data.scope
+            {
+                return Err(expired_move_confirmation());
+            }
+            if documents.owner_of(&target).is_some()
+                || documents.pending_ops.values().any(|op| op.target_path == target)
+            {
+                return Err(FilesMutationError::mutation_failed("the move destination is reserved"));
+            }
+        }
+        if scoped::move_entry_key(target_parent, true).ok() != Some(move_data.target_parent_key) {
+            return Err(expired_move_confirmation());
+        }
+        let current = MoveVersion::read(&move_data.source_parent, source_name)
+            .map_err(|_| FilesMutationError::MoveSourceChanged)?;
+        if scoped::move_entry_key(source, false).ok() != Some(move_data.source.key)
+            || current.key != move_data.source.key
+            || current.bytes != move_data.source.bytes
+        {
+            return Err(FilesMutationError::MoveSourceChanged);
+        }
+        Ok(())
+    };
+    validate()?;
+    let mut validation_error = None;
+    let (published, snapshot) = scoped::publish_new_file(
+        &move_data.target_parent,
+        target_name,
+        &move_data.bytes,
+        move_data.source.metadata.permissions(),
+        || validate().map_err(|error| {
+            validation_error = Some(error);
+            io::ErrorKind::NotFound.into()
+        }),
+    )
+    .map_err(|error| validation_error.unwrap_or_else(|| move_io_error(&error, root, &target)))?;
+
+    #[cfg(unix)]
+    if move_data.target_parent.sync_all().is_err() {
+        return Err(FilesMutationError::MoveCopyRetained);
     }
-    let markdown = TextEnvelope::detect(&raw).decode(&raw)?;
-    Some(crate::document_image::has_relative_markdown_image(&markdown))
+    // A failure after publication intentionally leaves both documents.
+    // In particular, never delete an externally changed source or a source
+    // whose destination stopped pointing at the published file.
+    if validate().is_err()
+        || !scoped::published_file_matches(&move_data.target_parent, target_name, published, &move_data.bytes)
+        || scoped::remove_file_if_current(&move_data.source_parent, source_name, move_data.source.key, &move_data.source.bytes).is_err()
+    {
+        return Err(FilesMutationError::MoveCopyRetained);
+    }
+    Ok((published, snapshot))
 }
 
 /// Mandatory post-move Documents revalidation for every rename/move
@@ -962,13 +1194,14 @@ fn read_move_image_hint(source: &Path) -> Option<bool> {
 /// unowned files and folders fail closed with `recovery-error` if the
 /// post-filesystem state contradicts the captured assumptions. No filesystem
 /// rollback is attempted and foreign pending ops are never touched (§1.5).
-pub(crate) fn post_move_revalidation_under_documents(
+fn post_move_revalidation_under_documents(
     state: &AppState,
     caller: &str,
     source_canonical: &Path,
     source_is_dir: bool,
     new_canonical: &Path,
     captured: &MovePrevalidation,
+    rewritten_baseline: Option<DiskSnapshot>,
 ) -> Result<Option<Uuid>, FilesMutationError> {
     let mut documents = lock_documents(state)?;
     let label = caller.to_owned();
@@ -1017,6 +1250,9 @@ pub(crate) fn post_move_revalidation_under_documents(
                     )
                 })?;
             session.canonical_path = new_canonical.to_path_buf();
+            if let Some(baseline) = rewritten_baseline {
+                session.baseline = baseline;
+            }
             documents.path_owners.remove(source_canonical);
             documents
                 .path_owners
@@ -1563,12 +1799,12 @@ mod tests {
     }
 
     #[test]
-    fn guarded_markdown_move_leaves_images_in_place_until_the_user_confirms() {
+    fn guarded_markdown_move_rewrites_only_the_image_destination() {
         let state = AppState::new();
         let dir = test_dir("image-move");
         let root = register_with_folder(&state, "editor-1", &dir);
         let caller = WindowInstanceId::editor("editor-1");
-        let markdown = "![Photo][ref]\n\n[ref]: assets/photo.png\n";
+        let markdown = "\u{feff}![Photo][ref]\r\n\n[ref]: assets/photo.png\r\n";
         fs::create_dir(root.join("archive")).unwrap();
         fs::create_dir(root.join("assets")).unwrap();
         fs::write(root.join("assets/photo.png"), b"photo fixture").unwrap();
@@ -1577,54 +1813,107 @@ mod tests {
         let move_draft = |approved| {
             move_entry_with_image_warning(&state, &caller, "draft.md", Some("archive"), None, approved)
         };
-        let MoveAttempt::ConfirmImages(approval) = move_draft(None).unwrap() else {
-            panic!("moving a Markdown image should ask for confirmation");
-        };
-        assert_eq!(fs::read_to_string(root.join("draft.md")).unwrap(), markdown);
-        assert!(!root.join("archive/draft.md").exists());
-
         assert!(matches!(
-            move_draft(Some(&approval)).unwrap(),
+            move_draft(None).unwrap(),
             MoveAttempt::Completed(MutationOutcome::Moved { session_id: None, .. })
         ));
         assert!(!root.join("draft.md").exists());
-        assert_eq!(fs::read_to_string(root.join("archive/draft.md")).unwrap(), markdown);
+        assert_eq!(
+            fs::read_to_string(root.join("archive/draft.md")).unwrap(),
+            markdown.replace("assets/photo.png", "../assets/photo.png"),
+        );
         assert!(root.join("assets/photo.png").is_file());
         assert!(!root.join("archive/assets").exists());
     }
 
     #[test]
-    fn guarded_move_uses_the_active_editors_unsaved_images_and_rejects_an_expired_scope() {
+    fn guarded_move_rewrites_the_active_snapshot_separately_and_refreshes_disk_baseline() {
         let state = AppState::new();
         let dir = test_dir("active-image-move");
         let root = register_with_folder(&state, "editor-1", &dir);
         let caller = WindowInstanceId::editor("editor-1");
         let source = root.join("draft.md");
         fs::create_dir(root.join("archive")).unwrap();
-        fs::write(&source, "Written before the image").unwrap();
+        let disk_markdown = "An existing ![photo](assets/disk.png)";
+        fs::write(&source, disk_markdown).unwrap();
         let session_id = attach_session(&state, &caller.label, &source);
         let active = ActiveMoveMarkdown {
             session_id,
             markdown: Some("![New image](assets/new.png)".into()),
+            mode: Some(MoveEditorMode::Source),
+            image_sources: None,
         };
         let move_draft = |approved| {
             move_entry_with_image_warning(
                 &state, &caller, "draft.md", Some("archive"), Some(&active), approved,
             )
         };
-        let MoveAttempt::ConfirmImages(approval) = move_draft(None).unwrap() else {
-            panic!("the active image is not saved yet but requires confirmation");
+        let MoveAttempt::Completed(MutationOutcome::Moved {
+            session_id: Some(moved_session),
+            image_edits,
+            ..
+        }) = move_draft(None).unwrap() else {
+            panic!("an active rewritable image should move without confirmation");
+        };
+        assert_eq!(moved_session, session_id);
+        assert_eq!(image_edits.len(), 1);
+        assert_eq!(image_edits[0].new_source, "../assets/new.png");
+        let moved_path = root.join("archive/draft.md");
+        assert!(!source.exists());
+        assert_eq!(
+            fs::read_to_string(&moved_path).unwrap(),
+            disk_markdown.replace("assets/disk.png", "../assets/disk.png"),
+        );
+        let documents = state.lock_documents().unwrap();
+        let moved = documents.window(&caller.label).unwrap().active.as_ref().unwrap();
+        assert_eq!(moved.canonical_path, moved_path);
+        assert!(moved.baseline.materially_matches(&DiskSnapshot::from_path(&moved_path).unwrap()));
+    }
+
+    #[test]
+    fn guarded_move_keeps_an_externally_changed_active_document_in_place() {
+        let state = AppState::new();
+        let root = register_with_folder(&state, "editor-1", &test_dir("external-image-move"));
+        let caller = WindowInstanceId::editor("editor-1");
+        let source = root.join("draft.md");
+        let markdown = "![Photo](assets/photo.png)";
+        fs::create_dir(root.join("archive")).unwrap();
+        fs::write(&source, markdown).unwrap();
+        let session_id = attach_session(&state, &caller.label, &source);
+        let external = format!("{markdown}\nExternal edit");
+        fs::write(&source, &external).unwrap();
+        let active = ActiveMoveMarkdown {
+            session_id,
+            markdown: Some(markdown.into()),
+            mode: Some(MoveEditorMode::Source),
+            image_sources: None,
         };
 
-        // Leaving and returning to the same folder must still invalidate the prompt.
-        open_folder_core(&state, &caller.label, &root.join("archive")).unwrap();
-        open_folder_core(&state, &caller.label, &root).unwrap();
         assert!(matches!(
-            move_draft(Some(&approval)),
-            Err(FilesMutationError::EntryUnavailable { .. })
+            move_entry_with_image_warning(
+                &state, &caller, "draft.md", Some("archive"), Some(&active), None,
+            ),
+            Err(FilesMutationError::MoveSourceChanged)
         ));
-        assert!(source.is_file());
+        assert_eq!(fs::read_to_string(&source).unwrap(), external);
         assert!(!root.join("archive/draft.md").exists());
+        assert_eq!(state.lock_documents().unwrap().owner_of(&source), Some(&caller.label));
+    }
+
+    #[test]
+    fn publishing_a_rewritten_move_never_overwrites_a_racing_destination() {
+        let root = canonicalize_existing(&test_dir("publish-move-collision")).unwrap();
+        let target = root.join("draft.md");
+        let dir = scoped::directory(&root).unwrap();
+        let permissions = dir.metadata().unwrap().permissions();
+
+        let error = scoped::publish_new_file(&dir, std::ffi::OsStr::new("draft.md"), b"updated", permissions, || {
+            fs::write(&target, b"existing")
+        }).unwrap_err();
+
+        assert!(matches!(map_rename_error(&error), FilesMutationError::Collision { .. }));
+        assert_eq!(fs::read(&target).unwrap(), b"existing");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     }
 
     #[test]
@@ -1635,7 +1924,7 @@ mod tests {
         let caller = WindowInstanceId::editor("editor-1");
         let source = root.join("draft.md");
         let archive = root.join("archive");
-        let markdown = "![Photo](assets/photo.png)";
+        let markdown = "![Photo][same] [ordinary link][same]\n\n[same]: assets/photo.png";
         fs::create_dir(&archive).unwrap();
         fs::write(&source, markdown).unwrap();
         let move_draft = |approved| {
@@ -1645,6 +1934,22 @@ mod tests {
             MoveAttempt::ConfirmImages(approval) => approval,
             outcome => panic!("expected confirmation, got {outcome:?}"),
         };
+
+        let approval = require_confirmation();
+        fs::write(&source, format!("{markdown}\nExternal edit")).unwrap();
+        assert!(matches!(
+            move_draft(Some(&approval)),
+            Err(FilesMutationError::EntryUnavailable { .. })
+        ));
+
+        fs::write(&source, markdown).unwrap();
+        let approval = require_confirmation();
+        open_folder_core(&state, &caller.label, &archive).unwrap();
+        open_folder_core(&state, &caller.label, &root).unwrap();
+        assert!(matches!(
+            move_draft(Some(&approval)),
+            Err(FilesMutationError::EntryUnavailable { .. })
+        ));
 
         let approval = require_confirmation();
         fs::rename(&source, root.join("original.md")).unwrap();
@@ -1790,6 +2095,7 @@ mod tests {
             MutationOutcome::Moved {
                 entry_id: ["sub", "inner", "b.md"].join(MAIN_SEPARATOR_STR),
                 session_id: None,
+                image_edits: Vec::new(),
             }
         );
         assert!(root.join("sub").join("inner").join("b.md").is_file());
@@ -2196,6 +2502,7 @@ mod tests {
             MutationOutcome::Moved {
                 entry_id,
                 session_id: Some(moved_session),
+                ..
             } => {
                 assert_eq!(entry_id, ["sub", "a.md"].join(MAIN_SEPARATOR_STR));
                 assert_eq!(moved_session, session_id, "same FileSession lineage");
@@ -2315,6 +2622,7 @@ mod tests {
             false,
             &new,
             &MovePrevalidation::OwnedByCaller { session_id },
+            None,
         )
         .expect_err("identity update must fail closed");
         assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
@@ -2358,6 +2666,7 @@ mod tests {
             false,
             &new,
             &MovePrevalidation::OwnedByCaller { session_id },
+            None,
         )
         .expect_err("poisoned Documents must fail closed");
         assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
@@ -2768,6 +3077,7 @@ mod tests {
             false,
             &dst,
             &MovePrevalidation::NotOwned,
+            None,
         )
         .expect_err("post-move revalidation must fail when new path is owned");
         assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
@@ -2795,6 +3105,7 @@ mod tests {
             true,
             &dst,
             &MovePrevalidation::NotOwned,
+            None,
         )
         .expect_err("post-move revalidation must fail when active descendant raced in folder");
         assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
@@ -2833,6 +3144,7 @@ mod tests {
             false,
             &dst,
             &MovePrevalidation::OwnedByCaller { session_id },
+            None,
         )
         .expect_err("post-move revalidation must fail when same caller has pending op on target");
         assert!(matches!(err, FilesMutationError::RecoveryError { .. }));
@@ -2908,6 +3220,7 @@ mod tests {
             serde_json::to_string(&MutationOutcome::Moved {
                 entry_id: "sub/b.md".to_owned(),
                 session_id: None,
+                image_edits: Vec::new(),
             })
             .unwrap(),
             r#"{"kind":"moved","entryId":"sub/b.md","sessionId":null}"#

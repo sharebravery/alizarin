@@ -29,7 +29,18 @@ export type Unsubscribe = () => void
 /** Opaque generation token used by EditorDocumentHost for handoff preemption. */
 export type GenerationToken = number
 
+/** An exact image destination rewrite against an immutable Markdown read. */
+export type ImageLinkEdit = {
+  fromUtf16: number
+  toUtf16: number
+  insert: string
+  oldSource: string
+  newSource: string
+}
+
 export interface DocumentPort {
+  getImageLinkSources?(): string[] | null
+  applyImageLinkEdits?(expectedMarkdown: string, edits: ImageLinkEdit[]): EditorResult
   captureImageAnchor?(point?: import('./image-import').InsertionPoint): import('./image-import').ImageAnchor | null
   /**
    * Read the live editor document as Markdown. Pulls on demand; never mirrored.

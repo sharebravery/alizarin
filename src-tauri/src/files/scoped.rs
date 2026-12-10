@@ -1,12 +1,54 @@
 // Files below an already-authorized canonical directory. Every component is
 // opened relative to a directory handle and links/reparse points are rejected.
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io;
+use std::fs::{File, Permissions};
+use std::io::{self, Read, Write};
+
+use super::DiskSnapshot;
 use std::path::{Component, Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileKey(u64, u64);
+
+impl FileKey {
+    pub(crate) fn same_volume(self, other: Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+pub(crate) fn published_file_matches(
+    dir: &File,
+    name: &OsStr,
+    expected_key: FileKey,
+    bytes: &[u8],
+) -> bool {
+    child_file(dir, name)
+        .and_then(|file| file_matches(&file, expected_key, bytes))
+        .unwrap_or(false)
+}
+
+fn file_matches(file: &File, expected_key: FileKey, bytes: &[u8]) -> io::Result<bool> {
+    if key(file)? != expected_key || file.metadata()?.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let mut current = Vec::new();
+    file.take(bytes.len() as u64 + 1).read_to_end(&mut current)?;
+    Ok(current == bytes)
+}
+
+fn write_staging_file(
+    file: &mut File,
+    bytes: &[u8],
+    permissions: Permissions,
+    validate: impl FnOnce() -> io::Result<()>,
+) -> io::Result<(FileKey, DiskSnapshot)> {
+    file.write_all(bytes)?;
+    file.set_permissions(permissions)?;
+    file.sync_all()?;
+    validate()?;
+    Ok((key(file)?, DiskSnapshot::from_metadata_and_raw(&file.metadata()?, bytes)))
+}
+
 
 pub(crate) fn directory(path: &Path) -> io::Result<File> {
     let mut parts = path.components();
@@ -65,6 +107,54 @@ mod platform {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         Ok(file)
+    }
+
+
+    pub(crate) fn publish_new_file(
+        dir: &File,
+        target_name: &OsStr,
+        bytes: &[u8],
+        permissions: Permissions,
+        validate: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<(FileKey, DiskSnapshot)> {
+        use rustix::fs::{unlinkat, AtFlags};
+        let stage = format!(".alizarin-move-{}.tmp", uuid::Uuid::new_v4().simple());
+        let stage = OsStr::new(&stage);
+        let mut file = File::from(openat(
+            dir,
+            stage,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )?);
+        let stage_key = key(&file)?;
+        let stage_current = || child_file(dir, stage).and_then(|file| key(&file)).ok() == Some(stage_key);
+        let result = (|| {
+            let result = write_staging_file(&mut file, bytes, permissions, validate)?;
+            if !stage_current() {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            rustix::fs::renameat_with(dir, stage, dir, target_name, rustix::fs::RenameFlags::NOREPLACE)?;
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            rustix::fs::linkat(dir, stage, dir, target_name, AtFlags::empty())?;
+            Ok(result)
+        })();
+        if stage_current() {
+            let _ = unlinkat(dir, stage, AtFlags::empty());
+        }
+        result
+    }
+
+    pub(crate) fn remove_file_if_current(
+        dir: &File,
+        name: &OsStr,
+        expected_key: FileKey,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        if !published_file_matches(dir, name, expected_key, bytes) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(rustix::fs::unlinkat(dir, name, rustix::fs::AtFlags::empty())?)
     }
 
     pub(crate) fn move_entry_key(path: &Path, is_dir: bool) -> io::Result<FileKey> {
@@ -160,6 +250,108 @@ mod platform {
         )
     }
 
+
+    pub(crate) fn publish_new_file(
+        dir: &File,
+        target_name: &OsStr,
+        bytes: &[u8],
+        permissions: Permissions,
+        validate: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<(FileKey, DiskSnapshot)> {
+        use fs_at::os::windows::{FileExt as _, OpenOptionsExt as _};
+        use fs_at::OpenOptionsWriteMode;
+        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_WRITE};
+
+        let stage = format!(".alizarin-move-{}.tmp", uuid::Uuid::new_v4().simple());
+        let mut options = fs_at::OpenOptions::default();
+        options.write(OpenOptionsWriteMode::Write).create_new(true).follow(false);
+        options.desired_access(FILE_GENERIC_WRITE | DELETE);
+        let mut file = options.open_at(dir, stage)?;
+        let result = (|| {
+            let result = write_staging_file(&mut file, bytes, permissions, validate)?;
+            rename_handle_noreplace(&file, dir, target_name)?;
+            Ok(result)
+        })();
+        if result.is_err() {
+            let _ = file.delete_by_handle();
+        }
+        result
+    }
+
+    pub(crate) fn remove_file_if_current(
+        dir: &File,
+        name: &OsStr,
+        expected_key: FileKey,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        use fs_at::os::windows::{FileExt as _, OpenOptionsExt as _};
+        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ};
+
+        let mut options = fs_at::OpenOptions::default();
+        options.read(true).follow(false);
+        options.desired_access(FILE_GENERIC_READ | DELETE);
+        let file = checked(options.open_at(dir, name)?, false)?;
+        if !file_matches(&file, expected_key, bytes)? {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        file.delete_by_handle().map_err(|(_, error)| error)
+    }
+
+    pub(crate) fn rename_handle_noreplace(file: &File, dir: &File, target: &OsStr) -> io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FileRenameInformation, NtSetInformationFile, FILE_RENAME_INFORMATION,
+        };
+        use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, HANDLE, STATUS_SUCCESS};
+        use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+        // Use the native directory-relative rename. The Win32 wrapper does
+        // not support a root directory handle in this operation.
+        #[repr(C)]
+        struct RenameBuffer {
+            replace_if_exists: u32,
+            root_directory: HANDLE,
+            file_name_length: u32,
+            file_name: [u16; 264],
+        }
+        const _: () = {
+            use std::mem::offset_of;
+            assert!(offset_of!(RenameBuffer, root_directory) == offset_of!(FILE_RENAME_INFORMATION, RootDirectory));
+            assert!(offset_of!(RenameBuffer, file_name_length) == offset_of!(FILE_RENAME_INFORMATION, FileNameLength));
+            assert!(offset_of!(RenameBuffer, file_name) == offset_of!(FILE_RENAME_INFORMATION, FileName));
+        };
+        let mut buffer = RenameBuffer {
+            replace_if_exists: 0,
+            root_directory: dir.as_raw_handle(),
+            file_name_length: 0,
+            file_name: [0; 264],
+        };
+        for (index, unit) in target.encode_wide().enumerate() {
+            *buffer.file_name.get_mut(index).ok_or(io::ErrorKind::InvalidInput)? = unit;
+            buffer.file_name_length += 2;
+        }
+        let input_size = std::mem::size_of::<FILE_RENAME_INFORMATION>() + buffer.file_name_length as usize;
+        if input_size > std::mem::size_of::<RenameBuffer>() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+
+        let mut status_block = IO_STATUS_BLOCK::default();
+        let status = unsafe {
+            NtSetInformationFile(
+                file.as_raw_handle(),
+                &mut status_block,
+                (&buffer as *const RenameBuffer).cast(),
+                input_size as u32,
+                FileRenameInformation,
+            )
+        };
+        if status != STATUS_SUCCESS {
+            let code = unsafe { RtlNtStatusToDosError(status) };
+            return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        Ok(())
+    }
+
     pub(crate) fn move_entry_key(path: &Path, is_dir: bool) -> io::Result<FileKey> {
         let file = checked(
             std::fs::OpenOptions::new()
@@ -193,7 +385,9 @@ mod platform {
 }
 
 use platform::volume;
-pub(crate) use platform::{child_dir, child_file, key, names};
+pub(crate) use platform::{child_dir, child_file, key, names, publish_new_file, remove_file_if_current};
+#[cfg(windows)]
+pub(crate) use platform::rename_handle_noreplace;
 
 /// Metadata-only identity for a canonical entry revalidated by the Move
 /// core. The final component cannot be a link or reparse point.

@@ -24,6 +24,7 @@ import type {
   EditorReadResult,
   EditorResult,
   GenerationToken,
+  ImageLinkEdit,
   Unsubscribe,
 } from './types'
 
@@ -139,6 +140,17 @@ export class EditorDocumentHost implements DocumentPort {
       return { ok: false, message: 'editor unavailable' }
     }
     return this.activeDelegate.getMarkdown()
+  }
+
+  getImageLinkSources(): string[] | null {
+    if (this.destroyed) return null
+    return this.activeDelegate?.getImageLinkSources?.() ?? null
+  }
+
+  applyImageLinkEdits(expectedMarkdown: string, edits: ImageLinkEdit[]): EditorResult {
+    if (this.destroyed) return { ok: false, message: 'editor unavailable' }
+    return this.activeDelegate?.applyImageLinkEdits?.(expectedMarkdown, edits) ??
+      { ok: false, message: 'editor unavailable for the image link update' }
   }
 
   replaceMarkdown(markdown: string): EditorResult {

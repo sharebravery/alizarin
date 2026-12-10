@@ -859,8 +859,9 @@ pub fn rename_entry(
 
 /// Drag-to-move a Files entry to a destination parent/root, through the
 /// shared rename/move core. The renderer passes only Rust-issued relative
-/// entry ids and an optional readonly draft snapshot for the image warning.
-/// No writable path crosses IPC. Move never copies, and collisions never overwrite.
+/// entry ids and an optional readonly draft snapshot for image link updates.
+/// Only Markdown references change. An updated document is published without
+/// replacing any destination before removing its original entry.
 #[tauri::command]
 pub async fn move_entry(
     app: AppHandle,
@@ -1262,17 +1263,17 @@ fn confirm_relative_image_effect(
 ) -> bool {
     let (message, proceed) = match action {
         RelativeImageAction::SaveAs => (
-            "The copy might not display images linked from the original folder. To keep those images, save beside the original or copy the document and its images together, keeping the same folder structure.",
+            "Some image links cannot be updated for the chosen folder. Choose Cancel to keep editing, or save a copy with the existing links.",
             "Save Anyway",
         ),
         RelativeImageAction::Move => (
-            "Moving the document alone may break its image links. To keep the images, move them with the document and keep the same folder structure.",
+            "Some image links cannot be updated for the chosen folder. Choose Cancel to leave the document in place, or move it with the existing links.",
             "Move Anyway",
         ),
     };
     app.dialog()
         .message(language.text(message))
-        .title(language.text("Images Will Stay in the Original Folder"))
+        .title(language.text("Some Image Links Cannot Be Updated"))
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             language.text(proceed).into(),

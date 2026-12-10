@@ -1,11 +1,11 @@
 // Rust authorizes a read-only preview against the caller's exact active
 // FileSession. The returned value is a raster data URL with no path authority.
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use percent_encoding::percent_decode_str;
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use tauri::Url;
 use uuid::Uuid;
 
 use crate::files::scoped;
@@ -13,39 +13,12 @@ use crate::state::AppState;
 
 pub(crate) const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 
-pub(crate) fn has_relative_markdown_image(markdown: &str) -> bool {
-    if !markdown.contains("![") {
-        return false;
-    }
-    Parser::new_ext(
-        markdown,
-        Options::ENABLE_TABLES | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS,
-    )
-    .any(|event| {
-        matches!(event, Event::Start(Tag::Image { dest_url, .. }) if is_relative_image_reference(&dest_url))
-    })
-}
-
-// Classification for the warning only. A relative reference can break in
-// another editor even if the local raster preview cannot load it here.
-fn is_relative_image_reference(source: &str) -> bool {
-    let path = source.split(['?', '#']).next().unwrap_or_default();
-    let Ok(decoded) = percent_decode_str(path).decode_utf8() else {
-        return false;
-    };
-    let reference = decoded.trim();
-    !reference.is_empty()
-        && !reference.starts_with(['/', '\\'])
-        && !reference.split(['/', '\\']).next().is_some_and(|segment| segment.contains(':'))
-}
-
 pub(crate) fn read_document_image(
     state: &AppState,
     caller: &str,
     session_id: Uuid,
     source: &str,
 ) -> Option<String> {
-    let relative = relative_image_path(source)?;
     let active_path = || {
         let docs = state.lock_documents().ok()?;
         let session = docs.windows.get(caller)?.active.as_ref()?;
@@ -53,36 +26,109 @@ pub(crate) fn read_document_image(
     };
 
     let path = active_path()?;
-    let raster = read_raster(path.parent()?, &relative)?;
+    let image_path = resolve_local_image_path(path.parent()?, source)?;
+    let raster = read_raster(&image_path)?;
     // A move can retain the session ID. Also check the canonical path before
     // publishing bytes from the captured directory.
     (active_path().as_ref() == Some(&path)).then_some(raster)
 }
 
-fn relative_image_path(source: &str) -> Option<PathBuf> {
-    if source.len() > 4096 || source.contains(['?', '#']) {
-        return None;
-    }
-    let decoded = percent_decode_str(source).decode_utf8().ok()?;
-    if decoded.starts_with('/')
-        || decoded.ends_with(['/', '.'])
-        || decoded.contains(['\\', ':'])
-        || decoded.chars().any(char::is_control)
+/// Parse and lexically resolve a local image reference without opening it.
+/// The caller still owns the preview or rewrite operation, and must not
+/// treat the resulting path as authority to follow links or open a network host.
+pub(crate) fn resolve_local_image_path(parent: &Path, source: &str) -> Option<PathBuf> {
+    if source.is_empty()
+        || source.len() > 4096
+        || source.contains(['?', '#'])
+        || source.chars().any(char::is_control)
     {
         return None;
     }
-
-    let mut relative = PathBuf::new();
-    for component in decoded.split('/') {
+    let from_file_url = source
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"));
+    let path = if from_file_url {
+        // The URL parser can normalize an empty-host UNC spelling into a
+        // local path. Reject it while the original separator shape is visible.
+        let location = &source[7..];
+        if location.starts_with("//") || location.contains('\\') {
+            return None;
+        }
+        let url = Url::parse(source).ok()?;
+        if !matches!(url.host_str(), None | Some("localhost")) {
+            return None;
+        }
+        let path = url.to_file_path().ok()?;
+        if !path.is_absolute() {
+            return None;
+        }
+        path
+    } else {
+        let decoded = percent_decode_str(source).decode_utf8().ok()?;
+        PathBuf::from(decoded.as_ref())
+    };
+    let native = path.to_str()?;
+    if has_nonlocal_prefix(native)
+        || native.ends_with(['/', '\\', '.'])
+        || native.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let absolute = if path.is_absolute() {
+        path
+    } else {
+        if path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))) {
+            return None;
+        }
+        parent.join(path)
+    };
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
         match component {
-            "." => continue,
-            "" | ".." => return None,
-            name if cfg!(windows) && name.ends_with([' ', '.']) => return None,
-            name => relative.push(name),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Roots have no parent. Keep their platform root/prefix intact.
+                resolved.pop();
+            }
+            Component::Prefix(prefix) => {
+                use std::path::Prefix;
+                if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+                    return None;
+                }
+                resolved.push(prefix.as_os_str());
+            }
+            Component::RootDir => resolved.push(component.as_os_str()),
+            Component::Normal(name) => {
+                if cfg!(windows) {
+                    let filename = name.to_str()?;
+                    if filename.ends_with([' ', '.']) || filename.contains(':') {
+                        return None;
+                    }
+                }
+                resolved.push(name);
+            }
         }
     }
+    resolved.is_absolute().then_some(resolved)
+}
 
-    raster_mime(&relative).map(|_| relative)
+fn has_nonlocal_prefix(path: &str) -> bool {
+    let windows_drive = cfg!(windows)
+        && matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
+    let verbatim_drive = cfg!(windows)
+        && matches!(Path::new(path).components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)));
+    if windows_drive || verbatim_drive {
+        return false;
+    }
+    if path.starts_with('\\') || path.starts_with("//") {
+        return true;
+    }
+    path.split_once(':').is_some_and(|(scheme, _)| {
+        let mut bytes = scheme.bytes();
+        bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+            && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-'))
+    })
 }
 
 pub(crate) fn raster_mime(path: &Path) -> Option<&'static str> {
@@ -113,10 +159,18 @@ pub(crate) fn matches_raster(mime: &str, bytes: &[u8]) -> bool {
     }
 }
 
-fn read_raster(parent: &Path, relative: &Path) -> Option<String> {
-    let mime = raster_mime(relative)?;
-    let directory = scoped::directory(parent).ok()?;
-    let file = scoped::file(&directory, relative).ok()?;
+fn read_raster(path: &Path) -> Option<String> {
+    let mime = raster_mime(path)?;
+    // Unix system aliases (such as /var on macOS) and image symlinks may
+    // resolve to local regular files. Open the resolved path without further
+    // link traversal. Windows keeps the no-reparse walk, so a junction
+    // cannot redirect this local image read to a network host.
+    #[cfg(unix)]
+    let canonical = path.canonicalize().ok()?;
+    #[cfg(unix)]
+    let path = &canonical;
+    let directory = scoped::directory(path.parent()?).ok()?;
+    let file = scoped::child_file(&directory, path.file_name()?).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > MAX_IMAGE_BYTES {
         return None;
@@ -140,34 +194,6 @@ mod tests {
 
     const PNG: &[u8] = include_bytes!("../../build/icon.png");
 
-    #[test]
-    fn detects_inline_reference_and_table_images() {
-        for markdown in [
-            "![Figure](<assets/figure one.png>)",
-            "![Figure][plot]\n\n[plot]: images/plot.webp",
-            "| Figure |\n| --- |\n| ![Plot](plot.jpg) |",
-            "![Outside](../images/chart.svg)",
-        ] {
-            assert!(has_relative_markdown_image(markdown), "{markdown}");
-        }
-    }
-
-    #[test]
-    fn ignores_non_images_and_non_relative_image_references() {
-        for markdown in [
-            "[Figure](assets/figure.png)",
-            "`![Figure](assets/figure.png)`",
-            "```markdown\n![Figure](assets/figure.png)\n```",
-            "---\nimage: '![Figure](assets/figure.png)'\n---\n# Note",
-            "![Remote](https://example.com/figure.png)",
-            "![Absolute](/images/figure.png)",
-            "![Remote](//example.com/figure.png)",
-            "![Data](data:image/png;base64,example)",
-        ] {
-            assert!(!has_relative_markdown_image(markdown), "{markdown}");
-        }
-    }
-
     fn scratch() -> PathBuf {
         let path = std::env::temp_dir().join(format!("alizarin-image-{}", Uuid::new_v4()));
         fs::create_dir(&path).unwrap();
@@ -175,13 +201,16 @@ mod tests {
     }
 
     #[test]
-    fn reads_relative_raster_only_for_the_calling_session() {
+    fn reads_local_rasters_only_for_the_calling_session() {
         let root = scratch();
-        let assets = root.join("assets");
-        fs::create_dir(&assets).unwrap();
+        let notes = root.join("notes");
+        let assets = notes.join("assets");
+        fs::create_dir_all(&assets).unwrap();
         fs::write(assets.join("a photo.png"), PNG).unwrap();
-        fs::write(root.join("a.png"), PNG).unwrap();
-        let document = root.join("note.md");
+        fs::write(notes.join("a.png"), PNG).unwrap();
+        let external_image = root.join("other photo.png");
+        fs::write(&external_image, PNG).unwrap();
+        let document = notes.join("note.md");
         fs::write(&document, "# Note").unwrap();
         let baseline = DiskSnapshot::from_path(&document).unwrap();
         let state = AppState::new();
@@ -204,7 +233,19 @@ mod tests {
         }
 
         let expected = format!("data:image/png;base64,{}", STANDARD.encode(PNG));
-        for source in ["a.png", "./assets/a%20photo.png"] {
+        let absolute = external_image.to_str().unwrap();
+        let file_url = Url::from_file_path(&external_image).unwrap();
+        let localhost_url = file_url.as_str().replacen("file://", "file://localhost", 1);
+        for source in [
+            "a.png",
+            "./assets/a%20photo.png",
+            "assets/../a.png",
+            "../other%20photo.png",
+            "%2e%2e/other%20photo.png",
+            absolute,
+            file_url.as_str(),
+            &localhost_url,
+        ] {
             assert_eq!(
                 read_document_image(&state, "main", id, source).as_deref(),
                 Some(expected.as_str())
@@ -213,21 +254,23 @@ mod tests {
             assert!(read_document_image(&state, "main", Uuid::new_v4(), source).is_none());
         }
         for source in [
-            "missing.png",
-            "%2e%2e/a.png",
-            "assets/../a.png",
-            "%2Fa.png",
-            "C%3A/a.png",
-            "assets%5ca.png",
             "a.png%00",
-            "file:///a.png",
+            "a.png?query",
+            "a.png#fragment",
+            "https%3A%2F%2Fexample.org/a.png",
             "https://example.org/a.png",
+            "file://example.org/share/a.png",
+            "file:////example.org/share/a.png",
+            "//example.org/share/a.png",
+            "\\\\example.org\\share\\a.png",
+            "C:a.png",
         ] {
             assert!(
-                read_document_image(&state, "main", id, source).is_none(),
+                resolve_local_image_path(&notes, source).is_none(),
                 "{source}"
             );
         }
+        assert!(read_document_image(&state, "main", id, "missing.png").is_none());
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -243,24 +286,32 @@ mod tests {
             .set_len(MAX_IMAGE_BYTES + 1)
             .unwrap();
         for source in ["wrong.jpg", "invalid.png", "directory.png", "oversize.png"] {
-            assert!(read_raster(&root, Path::new(source)).is_none(), "{source}");
+            assert!(read_raster(&root.join(source)).is_none(), "{source}");
         }
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     #[cfg(unix)]
-    fn rejects_symlinked_file_and_intermediate_directory() {
+    fn reads_regular_images_through_unix_file_and_directory_aliases() {
         use std::os::unix::fs::symlink;
         let root = scratch();
         let outside = scratch();
         fs::write(outside.join("image.png"), PNG).unwrap();
         symlink(outside.join("image.png"), root.join("linked.png")).unwrap();
         symlink(&outside, root.join("linked")).unwrap();
+        symlink(outside.join("image.png"), root.join("wrong.jpg")).unwrap();
 
-        assert!(read_raster(&root, Path::new("linked.png")).is_none());
-        assert!(read_raster(&root, Path::new("linked/image.png")).is_none());
-        assert!(read_raster(&root.join("linked"), Path::new("image.png")).is_none());
+        let expected = format!("data:image/png;base64,{}", STANDARD.encode(PNG));
+        assert_eq!(
+            read_raster(&root.join("linked.png")).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(
+            read_raster(&root.join("linked/image.png")).as_deref(),
+            Some(expected.as_str())
+        );
+        assert!(read_raster(&root.join("wrong.jpg")).is_none());
         fs::remove_dir_all(root).unwrap();
         fs::remove_dir_all(outside).unwrap();
     }

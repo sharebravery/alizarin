@@ -167,6 +167,32 @@ describe('DocumentPort adapter', () => {
     }
   })
 
+  it('updates readonly visual image nodes and preserves the preceding edit in undo', () => {
+    const oldSource = 'assets/photo.png'
+    const newSource = '../assets/photo.png'
+    port.replaceMarkdown(`A photo ![image](${oldSource})`)
+    const view = viewOf(handle)
+    const onUserEdit = vi.fn()
+    port.onUserEdit(onUserEdit)
+    view.dispatch(view.state.tr.insertText('Draft ', 1))
+    const current = md(port)
+    const from = current.indexOf(oldSource)
+    expect(port.getImageLinkSources?.()).toEqual([oldSource])
+    port.setEditable(false)
+
+    expect(port.applyImageLinkEdits?.(current, [{
+      fromUtf16: from, toUtf16: from + oldSource.length,
+      insert: newSource, oldSource, newSource,
+    }])).toEqual({ ok: true })
+    expect(md(port)).toBe(current.replace(oldSource, newSource))
+    expect(onUserEdit).toHaveBeenCalledTimes(1)
+
+    port.setEditable(true)
+    expect(undo(view.state, view.dispatch)).toBe(true)
+    expect(md(port)).toContain(`A photo ![image](${newSource})`)
+    expect(md(port)).not.toContain('Draft ')
+  })
+
   it('getMarkdown reads the live document', () => {
     port.replaceMarkdown('# Hello world')
     expect(md(port)).toContain('Hello world')

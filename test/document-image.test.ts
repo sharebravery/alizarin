@@ -29,7 +29,7 @@ describe('Document image previews', () => {
   it('keeps the Markdown reference and drops the old reader result after a document switch', async () => {
     const root = document.createElement('div')
     let port: DocumentPort | undefined
-    const markdown = '![Local image](assets/photo.png)\n'
+    const markdown = '![Local image](../images/photo.png)\n'
     const handle = createEditor(root, {
       defaultValue: markdown,
       autoFocus: false,
@@ -41,7 +41,7 @@ describe('Document image previews', () => {
     await handle.editor.create()
 
     try {
-      expect(previous).toHaveBeenCalledWith('assets/photo.png')
+      expect(previous).toHaveBeenCalledWith('../images/photo.png')
       handle.setImageReader(vi.fn().mockResolvedValue(otherRaster))
       await vi.waitFor(() => {
         expect(root.querySelector('img')?.getAttribute('src')).toBe(otherRaster)
@@ -58,22 +58,39 @@ describe('Document image previews', () => {
   })
 
   it('embeds resolved and inline rasters with readable fallbacks in standalone HTML', async () => {
-    const read = vi.fn(async (path: string) => path === 'assets/photo.png' ? raster : null)
+    const read = vi.fn(async (path: string) => path === 'missing.png' ? null : raster)
     const html = await renderMarkdownToHtml([
       '![Local image](assets/photo.png "Figure")',
+      '![Parent folder](../images/photo.png)',
+      '![Absolute path](/Volumes/Pictures/photo.png)',
+      '![Windows absolute path](C:/Pictures/photo.png)',
+      '![File URL](file:///Volumes/Pictures/photo.png)',
       '![Missing photo](missing.png)',
       '![Remote photo](https://example.com/remote.png)',
+      '![Protocol-relative photo](//example.com/remote.png)',
       `![Inline image](${otherRaster})`,
     ].join('\n\n'), 'Export', read)
     const parsed = new DOMParser().parseFromString(html, 'text/html')
     expect(Array.from(parsed.images, (image) => [image.getAttribute('src'), image.alt])).toEqual([
       [raster, 'Local image'],
+      [raster, 'Parent folder'],
+      [raster, 'Absolute path'],
+      [raster, 'Windows absolute path'],
+      [raster, 'File URL'],
       [otherRaster, 'Inline image'],
     ])
     expect(parsed.images[0].title).toBe('Figure')
     expect(parsed.body.textContent).toContain('Missing photo (image unavailable)')
     expect(parsed.body.textContent).toContain('Remote photo (image unavailable)')
-    expect(read.mock.calls).toEqual([['assets/photo.png'], ['missing.png']])
+    expect(parsed.body.textContent).toContain('Protocol-relative photo (image unavailable)')
+    expect(read.mock.calls).toEqual([
+      ['assets/photo.png'],
+      ['../images/photo.png'],
+      ['/Volumes/Pictures/photo.png'],
+      ['C:/Pictures/photo.png'],
+      ['file:///Volumes/Pictures/photo.png'],
+      ['missing.png'],
+    ])
     expect(html).not.toContain('assets/photo.png')
   })
 })

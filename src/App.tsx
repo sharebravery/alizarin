@@ -736,6 +736,7 @@ function App() {
   const [lifecycleState, setLifecycleState] = useState<DocumentLifecycleState | null>(null)
   const [imageLocationRevision, setImageLocationRevision] = useState(0)
   const imageLocationRevisionRef = useRef(0)
+  const imageMoveBarrierRef = useRef<Promise<void> | null>(null)
   const imageSession = lifecycleState?.transitionState === 'idle' ? lifecycleState.sessionId : null
   const readLocalImage = useMemo(() => {
     if (!imageSession) return undefined
@@ -746,9 +747,16 @@ function App() {
         && imageLocationRevisionRef.current === imageLocationRevision
     }
     return async (source: string) => {
-      if (!isCurrent()) return null
-      const dataUrl = await readDocumentImage(imageSession, source)
-      return isCurrent() ? dataUrl : null
+      while (isCurrent()) {
+        const moveBarrier = imageMoveBarrierRef.current
+        if (moveBarrier) await moveBarrier
+        if (!isCurrent()) return null
+        if (moveBarrier !== imageMoveBarrierRef.current) continue
+        const dataUrl = await readDocumentImage(imageSession, source)
+        if (!isCurrent()) return null
+        if (moveBarrier === imageMoveBarrierRef.current) return dataUrl
+      }
+      return null
     }
   }, [imageSession, imageLocationRevision])
   const [recoveryCandidates, setRecoveryCandidates] = useState<RecoveryCandidate[]>([])
@@ -1341,17 +1349,23 @@ function App() {
           message: 'document lifecycle controller unavailable',
         }
       }
-      const outcome = await controller.moveFilesEntry(entryId, destinationParentEntryId)
-      if (outcome.kind === 'canceled') return outcome
-      if (outcome.kind === 'moved' && outcome.sessionId !== null
-        && controller.getState().sessionId === outcome.sessionId) {
-        // A successful active move changes the image base while retaining
-        // the same FileSession, history and editor content.
-        imageLocationRevisionRef.current += 1
-        setImageLocationRevision(imageLocationRevisionRef.current)
-      }
-      refreshCapabilities()
-      return outcome
+      const previousMove = imageMoveBarrierRef.current
+      const move = controller.moveFilesEntry(entryId, destinationParentEntryId).then((outcome) => {
+        if (outcome.kind === 'canceled') return outcome
+        if (outcome.kind === 'moved' && outcome.sessionId !== null
+          && controller.getState().sessionId === outcome.sessionId) {
+          // A successful active move can change the image base while
+          // retaining the same FileSession and editor history.
+          imageLocationRevisionRef.current += 1
+          setImageLocationRevision(imageLocationRevisionRef.current)
+        }
+        refreshCapabilities()
+        return outcome
+      })
+      // Wait for overlapping moves as well. Reads interrupted by a failed,
+      // canceled or unrelated move can retry with the same mounted reader.
+      imageMoveBarrierRef.current = Promise.allSettled([previousMove, move]).then(() => undefined)
+      return move
     },
     [refreshCapabilities],
   )
