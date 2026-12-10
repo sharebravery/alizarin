@@ -645,9 +645,13 @@ fn publish_file(
             .ok_or(io::ErrorKind::InvalidInput)? = unit;
         buffer.file_name_length += 2;
     }
-    let input_size = (std::mem::offset_of!(RenameBuffer, file_name)
-        + buffer.file_name_length as usize)
-        .max(std::mem::size_of::<FILE_RENAME_INFORMATION>());
+    // The Windows native API requires room for the full header (including
+    // its padding) plus the UTF-16 name bytes.
+    let input_size =
+        std::mem::size_of::<FILE_RENAME_INFORMATION>() + buffer.file_name_length as usize;
+    if input_size > std::mem::size_of::<RenameBuffer>() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let stage_name = format!(".alizarin-image-{}.tmp", Uuid::new_v4().simple());
     let mut options = fs_at::OpenOptions::default();
     options
