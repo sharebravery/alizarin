@@ -1905,15 +1905,26 @@ mod tests {
         let root = canonicalize_existing(&test_dir("publish-move-collision")).unwrap();
         let target = root.join("draft.md");
         let dir = scoped::directory(&root).unwrap();
-        let permissions = dir.metadata().unwrap().permissions();
+        let source = root.join("source.md");
+        fs::write(&source, b"source").unwrap();
+        let permissions = fs::metadata(&source).unwrap().permissions();
 
-        let error = scoped::publish_new_file(&dir, std::ffi::OsStr::new("draft.md"), b"updated", permissions, || {
-            fs::write(&target, b"existing")
-        }).unwrap_err();
+        let error = scoped::publish_new_file(
+            &dir,
+            std::ffi::OsStr::new("draft.md"),
+            b"updated",
+            permissions,
+            || fs::write(&target, b"existing"),
+        )
+        .unwrap_err();
 
-        assert!(matches!(map_rename_error(&error), FilesMutationError::Collision { .. }), "{error:?}");
         assert_eq!(fs::read(&target).unwrap(), b"existing");
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert!(
+            matches!(map_rename_error(&error), FilesMutationError::Collision { .. }),
+            "{error:?}",
+        );
+        assert_eq!(fs::read(&source).unwrap(), b"source");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
     }
 
     #[test]
