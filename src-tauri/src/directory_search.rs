@@ -931,6 +931,15 @@ mod tests {
             .unwrap();
             fs::write(root.join(directory).join("private.txt"), "Alizarin").unwrap();
         }
+        {
+            let drafts = scoped::directory(&root.join("Drafts")).unwrap();
+            assert_eq!(
+                scoped::child_dir(&drafts, std::ffi::OsStr::new("记录.md"))
+                    .expect_err("a Markdown file must not be opened as a directory")
+                    .kind(),
+                std::io::ErrorKind::NotADirectory,
+            );
+        }
         let stop = AtomicBool::new(false);
         let query = |text, mode| scan(scoped::directory(&root).unwrap(), text, mode, &[], &stop).0;
         let files = query("drafts", SearchMode::Files);

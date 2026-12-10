@@ -104,9 +104,16 @@ mod platform {
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     };
 
-    fn checked(file: File) -> io::Result<File> {
-        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    fn checked(file: File, is_dir: bool) -> io::Result<File> {
+        let metadata = file.metadata()?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if is_dir && !metadata.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        if !is_dir && !metadata.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         Ok(file)
     }
@@ -127,29 +134,30 @@ mod platform {
                 .read(true)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(volume)?,
+            true,
         )
     }
 
     pub(crate) fn child_dir(dir: &File, name: &OsStr) -> io::Result<File> {
+        // On Windows fs_at's open_dir_at can also open a regular file. The
+        // search walker uses this call to tell which entries it can descend into.
         checked(
             fs_at::OpenOptions::default()
                 .read(true)
                 .follow(false)
                 .open_dir_at(dir, name)?,
+            true,
         )
     }
 
     pub(crate) fn child_file(dir: &File, name: &OsStr) -> io::Result<File> {
-        let file = checked(
+        checked(
             fs_at::OpenOptions::default()
                 .read(true)
                 .follow(false)
                 .open_at(dir, name)?,
-        )?;
-        if !file.metadata()?.is_file() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Ok(file)
+            false,
+        )
     }
 
     pub(crate) fn move_entry_key(path: &Path, is_dir: bool) -> io::Result<FileKey> {
@@ -158,12 +166,8 @@ mod platform {
                 .access_mode(FILE_READ_ATTRIBUTES)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(path)?,
+            is_dir,
         )?;
-        let metadata = file.metadata()?;
-        let matches_type = if is_dir { metadata.is_dir() } else { metadata.is_file() };
-        if !matches_type {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
         key(&file)
     }
 
