@@ -29,6 +29,7 @@ $stage = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]
 $unpacked = Join-Path $stage 'download'
 $install = Join-Path $stage 'Alizarin install'
 $app = $null
+$relocationFixture = $null
 try {
     Write-Host "Downloaded ZIP SHA-256: $((Get-FileHash -LiteralPath $Archive).Hash)"
     Expand-Archive -LiteralPath $Archive -DestinationPath $unpacked
@@ -90,6 +91,9 @@ try {
 
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $editorLabel = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Editor')
+    . (Join-Path $PSScriptRoot 'verify-windows-relocation.ps1')
+    . (Join-Path $PSScriptRoot 'verify-windows-writing-flow.ps1')
+    $relocationFixture = New-RelocationFixture -Stage $stage
     $app = Start-Process -FilePath $installed -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
@@ -105,6 +109,9 @@ try {
     if (-not $editor) { throw 'UI Automation could not find the editor in the installed Alizarin window.' }
     Write-Host "The Alizarin window exposed the '$($editor.Current.Name)' landmark through WebView2."
 
+    Invoke-InstalledRelocationProbe -App $app -Fixture $relocationFixture
+    Invoke-InstalledWritingFlowProbe -App $app -Fixture $relocationFixture
+
     if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
         throw 'The installed application did not exit normally after closing the editor window.'
     }
@@ -113,5 +120,6 @@ try {
     if ($app -and -not $app.HasExited) {
         Stop-Process -Id $app.Id -Force
     }
+    if ($relocationFixture) { Remove-Item -LiteralPath $relocationFixture.State -Recurse -Force }
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
