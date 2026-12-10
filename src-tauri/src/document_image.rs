@@ -5,12 +5,39 @@ use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use percent_encoding::percent_decode_str;
+use pulldown_cmark::{Event, Options, Parser, Tag};
 use uuid::Uuid;
 
 use crate::files::scoped;
 use crate::state::AppState;
 
 pub(crate) const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+
+pub(crate) fn has_relative_markdown_image(markdown: &str) -> bool {
+    if !markdown.contains("![") {
+        return false;
+    }
+    Parser::new_ext(
+        markdown,
+        Options::ENABLE_TABLES | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS,
+    )
+    .any(|event| {
+        matches!(event, Event::Start(Tag::Image { dest_url, .. }) if is_relative_image_reference(&dest_url))
+    })
+}
+
+// Classification for the warning only. A relative reference can break in
+// another editor even if the local raster preview cannot load it here.
+fn is_relative_image_reference(source: &str) -> bool {
+    let path = source.split(['?', '#']).next().unwrap_or_default();
+    let Ok(decoded) = percent_decode_str(path).decode_utf8() else {
+        return false;
+    };
+    let reference = decoded.trim();
+    !reference.is_empty()
+        && !reference.starts_with(['/', '\\'])
+        && !reference.split(['/', '\\']).next().is_some_and(|segment| segment.contains(':'))
+}
 
 pub(crate) fn read_document_image(
     state: &AppState,
@@ -112,6 +139,34 @@ mod tests {
     use std::fs::{self, File};
 
     const PNG: &[u8] = include_bytes!("../../build/icon.png");
+
+    #[test]
+    fn detects_inline_reference_and_table_images() {
+        for markdown in [
+            "![Figure](<assets/figure one.png>)",
+            "![Figure][plot]\n\n[plot]: images/plot.webp",
+            "| Figure |\n| --- |\n| ![Plot](plot.jpg) |",
+            "![Outside](../images/chart.svg)",
+        ] {
+            assert!(has_relative_markdown_image(markdown), "{markdown}");
+        }
+    }
+
+    #[test]
+    fn ignores_non_images_and_non_relative_image_references() {
+        for markdown in [
+            "[Figure](assets/figure.png)",
+            "`![Figure](assets/figure.png)`",
+            "```markdown\n![Figure](assets/figure.png)\n```",
+            "---\nimage: '![Figure](assets/figure.png)'\n---\n# Note",
+            "![Remote](https://example.com/figure.png)",
+            "![Absolute](/images/figure.png)",
+            "![Remote](//example.com/figure.png)",
+            "![Data](data:image/png;base64,example)",
+        ] {
+            assert!(!has_relative_markdown_image(markdown), "{markdown}");
+        }
+    }
 
     fn scratch() -> PathBuf {
         let path = std::env::temp_dir().join(format!("alizarin-image-{}", Uuid::new_v4()));

@@ -844,9 +844,14 @@ export function FilesSidebar({
       }
 
       const generation = source.generation
+      let refresh = true
       try {
         const outcome = await onMoveEntry(source.entryId, destinationId)
         if (generationRef.current !== generation) return
+        if (outcome.kind === 'canceled') {
+          refresh = false
+          return
+        }
         if (outcome.kind === 'recovery-error') {
           onRecoveryError()
         } else if (
@@ -864,7 +869,7 @@ export function FilesSidebar({
         if (isRecoveryError(error)) onRecoveryError()
         else setEntryError(compactFolderCopy(errorKind(error)))
       } finally {
-        if (generationRef.current === generation) {
+        if (refresh && generationRef.current === generation) {
           await refreshAfterMutation(
             [source.sourceParent, destinationId],
             generation,

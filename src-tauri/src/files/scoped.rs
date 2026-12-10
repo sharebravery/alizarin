@@ -67,6 +67,15 @@ mod platform {
         Ok(file)
     }
 
+    pub(crate) fn move_entry_key(path: &Path, is_dir: bool) -> io::Result<FileKey> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        let matches_type = if is_dir { metadata.is_dir() } else { metadata.is_file() };
+        if !matches_type {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(FileKey(metadata.dev(), metadata.ino()))
+    }
+
     pub(crate) fn names(dir: &mut File, limit: usize) -> io::Result<Vec<std::ffi::OsString>> {
         Ok(Dir::read_from(dir)?
             .flatten()
@@ -92,7 +101,7 @@ mod platform {
     use std::path::Prefix;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     };
 
     fn checked(file: File) -> io::Result<File> {
@@ -143,6 +152,21 @@ mod platform {
         Ok(file)
     }
 
+    pub(crate) fn move_entry_key(path: &Path, is_dir: bool) -> io::Result<FileKey> {
+        let file = checked(
+            std::fs::OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?,
+        )?;
+        let metadata = file.metadata()?;
+        let matches_type = if is_dir { metadata.is_dir() } else { metadata.is_file() };
+        if !matches_type {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        key(&file)
+    }
+
     pub(crate) fn names(dir: &mut File, limit: usize) -> io::Result<Vec<std::ffi::OsString>> {
         Ok(fs_at::read_dir(dir)?
             .flatten()
@@ -166,3 +190,7 @@ mod platform {
 
 use platform::volume;
 pub(crate) use platform::{child_dir, child_file, key, names};
+
+/// Metadata-only identity for a canonical entry revalidated by the Move
+/// core. The final component cannot be a link or reparse point.
+pub(crate) use platform::move_entry_key;

@@ -951,7 +951,15 @@ export class DocumentLifecycleController {
     }
     return this.enqueueIdentity(() =>
       this.runFilesMutationIdentity(
-        () => platform.folders.moveEntry(entryId, destinationParentEntryId),
+        (port) => {
+          const { dirty, sessionId } = this.state
+          let active = null
+          if (dirty && sessionId !== null) {
+            const read = port.getMarkdown()
+            active = { sessionId, markdown: read.ok ? read.markdown : null }
+          }
+          return platform.folders.moveEntry(entryId, destinationParentEntryId, active)
+        },
         null,
       ),
     )
@@ -1736,7 +1744,7 @@ export class DocumentLifecycleController {
    * the filesystem mutation and active FileSession/path-owner update.
    */
   private async runFilesMutationIdentity(
-    mutation: () => Promise<MutationOutcome>,
+    mutation: (port: DocumentPort) => Promise<MutationOutcome>,
     renamedDisplayFilename: string | null,
   ): Promise<FilesEntryMutationOutcome> {
     if (this.recoveryError) {
@@ -1772,7 +1780,7 @@ export class DocumentLifecycleController {
           } else {
             const capturedSessionId = this.state.sessionId
             try {
-              const result = await mutation()
+              const result = await mutation(port)
               if (result.kind === 'already-open') {
                 this.requestOwnerFocus(result.window)
               } else if (

@@ -30,7 +30,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder};
-use tauri_plugin_dialog::{DialogExt, FilePath};
+use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
@@ -52,9 +52,9 @@ use crate::materialize::{
     materialize_untitled_flow, MaterializeUntitledError, MaterializeUntitledResult,
 };
 use crate::mutation::{
-    create_folder_core, create_markdown_file_core, move_entry_core, rename_entry_core,
-    reveal_entry_core, trash_entry_core, CreateOutcome, FilesMutationError, MutationOutcome,
-    RevealOutcome, TrashOutcome,
+    create_folder_core, create_markdown_file_core, move_entry_with_image_warning, rename_entry_core,
+    reveal_entry_core, trash_entry_core, ActiveMoveMarkdown, CreateOutcome, FilesMutationError,
+    MoveAttempt, MutationOutcome, RevealOutcome, TrashOutcome,
 };
 use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
 use crate::open::{
@@ -859,21 +859,47 @@ pub fn rename_entry(
 
 /// Drag-to-move a Files entry to a destination parent/root, through the
 /// shared rename/move core. The renderer passes only Rust-issued relative
-/// entry ids; Move, never Copy; collisions never overwrite.
+/// entry ids and an optional readonly draft snapshot for the image warning.
+/// No writable path crosses IPC. Move never copies, and collisions never overwrite.
 #[tauri::command]
-pub fn move_entry(
+pub async fn move_entry(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     source_entry_id: String,
     destination_parent_entry_id: Option<String>,
+    active: Option<ActiveMoveMarkdown>,
 ) -> Result<MutationOutcome, FilesMutationError> {
-    let outcome = move_entry_core(
-        &state,
-        window.label(),
-        &source_entry_id,
-        destination_parent_entry_id.as_deref(),
-    )?;
+    let instance = crate::directory_search::window_instance(&window).map_err(|error| {
+        FilesMutationError::EntryUnavailable {
+            message: format!("{error:?}"),
+        }
+    })?;
+    let run_move = |approved| {
+        move_entry_with_image_warning(
+            &state,
+            &instance,
+            &source_entry_id,
+            destination_parent_entry_id.as_deref(),
+            active.as_ref(),
+            approved,
+        )
+    };
+    let attempt = match run_move(None)? {
+        MoveAttempt::ConfirmImages(approval) => {
+            let language = state.preferences().get().language.effective();
+            if !confirm_relative_image_effect(&window, &app, language, RelativeImageAction::Move) {
+                return Ok(MutationOutcome::Canceled);
+            }
+            run_move(Some(&approval))?
+        }
+        completed => completed,
+    };
+    let MoveAttempt::Completed(outcome) = attempt else {
+        return Err(FilesMutationError::EntryUnavailable {
+            message: "Move confirmation no longer applies".into(),
+        });
+    };
     let _ = crate::menu::refresh_app_menu(&app);
     Ok(outcome)
 }
@@ -1197,12 +1223,63 @@ pub async fn save_as_document(
     state: State<'_, AppState>,
     markdown: String,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
+    let caller = crate::directory_search::window_instance(&window)
+        .map_err(|_| SaveAsDocumentError::Superseded)?;
+    let window_is_current = || {
+        app.get_webview_window(window.label())
+            .and_then(|current| crate::directory_search::window_instance(&current).ok())
+            .is_some_and(|current| caller.matches(&current))
+    };
     let picked = pick_save_target(&window, &app, &state).await?;
-    let result = save_as_flow(&state, window.label(), picked, &markdown)?;
+    if picked.is_some() && !window_is_current() {
+        return Err(SaveAsDocumentError::Superseded);
+    }
+    let result = save_as_flow(&state, window.label(), picked, &markdown, || {
+        let language = state.preferences().get().language.effective();
+        let proceed =
+            confirm_relative_image_effect(&window, &app, language, RelativeImageAction::SaveAs);
+        if proceed && !window_is_current() {
+            return Err(SaveAsDocumentError::Superseded);
+        }
+        Ok(proceed)
+    })?;
     if let SaveAsDocumentResult::SavedCurrent { .. } = &result {
         crate::recent::handle_saved_current_recent_record(&app, &state, window.label()).await;
     }
     Ok(result)
+}
+
+enum RelativeImageAction {
+    SaveAs,
+    Move,
+}
+
+fn confirm_relative_image_effect(
+    window: &WebviewWindow,
+    app: &AppHandle,
+    language: UiLanguage,
+    action: RelativeImageAction,
+) -> bool {
+    let (message, proceed) = match action {
+        RelativeImageAction::SaveAs => (
+            "The copy might not display images linked from the original folder. To keep those images, save beside the original or copy the document and its images together, keeping the same folder structure.",
+            "Save Anyway",
+        ),
+        RelativeImageAction::Move => (
+            "Moving the document alone may break its image links. To keep the images, move them with the document and keep the same folder structure.",
+            "Move Anyway",
+        ),
+    };
+    app.dialog()
+        .message(language.text(message))
+        .title(language.text("Images Will Stay in the Original Folder"))
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            language.text(proceed).into(),
+            language.text("Cancel").into(),
+        ))
+        .parent(window)
+        .blocking_show()
 }
 
 /// Commit a Written Save As: attach the new `FileSession`, move path

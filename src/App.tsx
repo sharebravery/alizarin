@@ -1342,6 +1342,7 @@ function App() {
         }
       }
       const outcome = await controller.moveFilesEntry(entryId, destinationParentEntryId)
+      if (outcome.kind === 'canceled') return outcome
       if (outcome.kind === 'moved' && outcome.sessionId !== null
         && controller.getState().sessionId === outcome.sessionId) {
         // A successful active move changes the image base while retaining

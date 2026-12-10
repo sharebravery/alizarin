@@ -135,6 +135,7 @@ export type CreateOutcome = { kind: 'created'; entryId: string }
 
 /** Typed outcome of `renameEntry()` / `moveEntry()`. */
 export type MutationOutcome =
+  | { kind: 'canceled' }
   | { kind: 'unchanged'; entryId: string }
   | { kind: 'moved'; entryId: string; sessionId: string | null }
   | { kind: 'already-open'; window: string; displayPath: string }
@@ -210,10 +211,12 @@ export function renameEntry(
 export function moveEntry(
   sourceEntryId: string,
   destinationParentEntryId?: string | null,
+  active?: { sessionId: string; markdown: string | null } | null,
 ): Promise<MutationOutcome> {
   return invoke<MutationOutcome>('move_entry', {
     sourceEntryId,
     destinationParentEntryId: destinationParentEntryId ?? null,
+    active: active ?? null,
   })
 }
 

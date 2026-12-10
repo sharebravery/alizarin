@@ -33,6 +33,7 @@ serde_json = "1"
 sha2 = "0.10"
 base64 = "0.22"
 percent-encoding = "2.3"
+pulldown-cmark = { version = "0.13", default-features = false }
 # R4A pending-op / FileSession identity (documents.rs). v4 for op/session ids,
 # serde so ids can cross the command boundary in later R4 phases.
 uuid = { version = "1", features = ["v4", "serde"] }

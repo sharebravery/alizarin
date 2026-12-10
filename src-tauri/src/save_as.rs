@@ -48,9 +48,11 @@ use uuid::Uuid;
 
 use crate::documents::{
     DocumentOpKind, DocumentOpPhase, Documents, DocumentsError, FileSession, PendingDocumentOp,
-    PendingFileCandidate, WindowLabel,
+    PendingFileCandidate, WindowLabel, WindowState,
 };
-use crate::files::{atomic_write, canonicalize_existing, DiskSnapshot, FileError, TextEnvelope};
+use crate::files::{
+    atomic_write, canonicalize_existing, canonicalize_target, DiskSnapshot, FileError, TextEnvelope,
+};
 use crate::save::{save_document_core, SaveDocumentError, SaveDocumentResult};
 use crate::state::AppState;
 
@@ -194,11 +196,22 @@ impl SaveAsDocumentError {
 /// dialog-resolved target (core seam; production supplies it from a native
 /// Save dialog only). `markdown` is the logical editor text (LF-normalized,
 /// BOM stripped).
-pub fn save_as_core(
+#[cfg(test)]
+fn save_as_core(
     state: &AppState,
     caller: &str,
     selected: &Path,
     markdown: &str,
+) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
+    save_as_checked(state, caller, selected, markdown, None)
+}
+
+fn save_as_checked(
+    state: &AppState,
+    caller: &str,
+    selected: &Path,
+    markdown: &str,
+    approval: Option<RelativeImageSave>,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
     // §11.1: validate basename, then canonicalize the existing parent.
     validate_basename(selected)?;
@@ -232,10 +245,24 @@ pub fn save_as_core(
             target.display()
         ))
     })?;
+    if let Some(approval) = &approval {
+        let final_target = if target_exists {
+            canonicalize_existing(&target).map_err(SaveAsDocumentError::read_failed)?
+        } else {
+            target.clone()
+        };
+        let source = image_save_source(state, caller)?;
+        if source.as_ref() != Some(&approval.source) {
+            return Err(SaveAsDocumentError::Superseded);
+        }
+        if final_target != approval.target || target_exists != approval.target_snapshot.exists {
+            return Err(image_save_target_changed());
+        }
+    }
     if target_exists {
-        save_as_existing_target(state, caller, &target, markdown)
+        save_as_existing_target(state, caller, &target, markdown, approval.as_ref())
     } else {
-        save_as_missing_target(state, caller, &target, markdown)
+        save_as_missing_target(state, caller, &target, markdown, approval.as_ref())
     }
 }
 
@@ -244,21 +271,87 @@ pub fn save_as_core(
 /// mutation.
 ///
 /// `picked` is the dialog's resolved selection (`None` = canceled). This
-/// seam keeps the cancel contract testable without a Tauri runtime: cancel
-/// returns `Canceled` and touches no state, no lane and no file. The
-/// dialog-selected path reaches `save_as_core` only here, on the privileged
-/// Rust side - the renderer can never supply a writable path
+/// seam keeps both native cancellation paths testable without a Tauri
+/// runtime. The confirmation runs before taking any write lane. The
+/// dialog-selected path remains on the privileged Rust side
 /// (DOCUMENT_LIFECYCLE.md §9).
 pub fn save_as_flow(
     state: &AppState,
     caller: &str,
     picked: Option<PathBuf>,
     markdown: &str,
+    confirm_relative_images: impl FnOnce() -> Result<bool, SaveAsDocumentError>,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
     let Some(selected) = picked else {
         return Ok(SaveAsDocumentResult::Canceled);
     };
-    save_as_core(state, caller, &selected, markdown)
+    let approval = if crate::document_image::has_relative_markdown_image(markdown) {
+        match image_save_source(state, caller)? {
+            Some(source) => {
+                let target = canonicalize_target(&selected)
+                    .map_err(SaveAsDocumentError::read_failed)?;
+                if source.path.parent() != target.parent() {
+                    let target_snapshot =
+                        DiskSnapshot::from_path(&target).map_err(SaveAsDocumentError::read_failed)?;
+                    if !confirm_relative_images()? {
+                        return Ok(SaveAsDocumentResult::Canceled);
+                    }
+                    Some(RelativeImageSave {
+                        source,
+                        target,
+                        target_snapshot,
+                    })
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    save_as_checked(state, caller, &selected, markdown, approval)
+}
+
+#[derive(PartialEq, Eq)]
+struct ImageSaveSource {
+    epoch: u64,
+    session_id: Uuid,
+    path: PathBuf,
+}
+
+impl ImageSaveSource {
+    fn matches(&self, window: &WindowState) -> bool {
+        window.epoch == self.epoch
+            && window.active.as_ref().is_some_and(|session| {
+                session.id == self.session_id && session.canonical_path == self.path
+            })
+    }
+}
+
+struct RelativeImageSave {
+    source: ImageSaveSource,
+    target: PathBuf,
+    target_snapshot: DiskSnapshot,
+}
+
+fn image_save_source(
+    state: &AppState,
+    caller: &str,
+) -> Result<Option<ImageSaveSource>, SaveAsDocumentError> {
+    let documents = lock_documents(state)?;
+    let window = documents
+        .window(&caller.to_owned())
+        .ok_or(SaveAsDocumentError::Superseded)?;
+    Ok(window.active.as_ref().map(|session| ImageSaveSource {
+        epoch: window.epoch,
+        session_id: session.id,
+        path: session.canonical_path.clone(),
+    }))
+}
+
+fn image_save_target_changed() -> SaveAsDocumentError {
+    SaveAsDocumentError::write_failed_message("the Save As destination changed during confirmation")
 }
 
 /// Save As to a target that already exists (FILE_SAFETY.md §11.2).
@@ -267,10 +360,14 @@ fn save_as_existing_target(
     caller: &str,
     target: &Path,
     markdown: &str,
+    approval: Option<&RelativeImageSave>,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
     let final_canonical =
         canonicalize_existing(target).map_err(SaveAsDocumentError::read_failed)?;
     let display_path = display_path(&final_canonical);
+    if approval.is_some_and(|approval| approval.target != final_canonical) {
+        return Err(image_save_target_changed());
+    }
 
     // If the final canonical target is the caller's active path, Save As
     // degenerates to Normal Save (FILE_SAFETY.md §2): no new FileSession, no
@@ -310,6 +407,13 @@ fn save_as_existing_target(
     // (FILE_SAFETY.md §8: parent lane → final file lane → Documents).
     let file_lane_guard = state.path_lanes().acquire(&final_canonical);
     let _file_lane = file_lane_guard.lock();
+    if let Some(approval) = approval {
+        let current_snapshot = DiskSnapshot::from_path(&final_canonical)
+            .map_err(SaveAsDocumentError::read_failed)?;
+        if !approval.target_snapshot.materially_matches(&current_snapshot) {
+            return Err(image_save_target_changed());
+        }
+    }
 
     // Short Documents section while the lanes are held: owner/pending
     // validation, insert SaveAs/Reserved and capture the envelope. The
@@ -321,6 +425,9 @@ fn save_as_existing_target(
             let window = documents.window(&caller.to_owned()).ok_or_else(|| {
                 SaveAsDocumentError::recovery_error("caller window is not registered")
             })?;
+            if approval.is_some_and(|approval| !approval.source.matches(window)) {
+                return Err(SaveAsDocumentError::Superseded);
+            }
 
             if let Some(owner) = documents.owner_of(&final_canonical) {
                 if owner != caller {
@@ -394,6 +501,7 @@ fn save_as_missing_target(
     caller: &str,
     provisional: &Path,
     markdown: &str,
+    approval: Option<&RelativeImageSave>,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
     // Insert the SAME SaveAs/Reserved op before writing: the reservation
     // exists while the file is created, and the op is later updated to the
@@ -402,13 +510,16 @@ fn save_as_missing_target(
     // for the window in this directory (FILE_SAFETY.md §11.3).
     let (op_id, envelope) = {
         let mut documents = lock_documents(state)?;
-        let epoch = documents
+        let window = documents
             .window(&caller.to_owned())
-            .ok_or_else(|| SaveAsDocumentError::recovery_error("caller window is not registered"))?
-            .epoch;
-        let envelope = documents
-            .window(&caller.to_owned())
-            .and_then(|window| window.active.as_ref())
+            .ok_or_else(|| SaveAsDocumentError::recovery_error("caller window is not registered"))?;
+        if approval.is_some_and(|approval| !approval.source.matches(window)) {
+            return Err(SaveAsDocumentError::Superseded);
+        }
+        let epoch = window.epoch;
+        let envelope = window
+            .active
+            .as_ref()
             .map(|session| session.envelope)
             .unwrap_or_else(TextEnvelope::new_default);
 
@@ -934,7 +1045,9 @@ mod tests {
         let old_session_id = attach(&state, "editor-1", &file);
         let old_epoch = epoch_of(&state, "editor-1");
 
-        let result = save_as_flow(&state, "editor-1", None, "# never written\n");
+        let result = save_as_flow(&state, "editor-1", None, "# never written\n", || {
+            panic!("the file picker was canceled")
+        });
 
         assert_eq!(result, Ok(SaveAsDocumentResult::Canceled));
         assert_eq!(epoch_of(&state, "editor-1"), old_epoch);
@@ -965,6 +1078,106 @@ mod tests {
     }
 
     #[test]
+    fn cross_directory_save_as_with_images_can_be_canceled_or_confirmed() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let source_dir = test_dir("image-source");
+        let destination = test_dir("image-destination");
+        let markdown = "![Figure](assets/figure.png)\n";
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        fs::create_dir(source_dir.join("assets")).unwrap();
+        let image = fixture(&source_dir.join("assets"), "figure.png", b"original image");
+        let target = destination.join("copy.md");
+        let session_id = attach(&state, "editor-1", &source);
+        let canceled = save_as_flow(&state, "editor-1", Some(target.clone()), markdown, || {
+            assert!(!target.exists());
+            Ok(false)
+        });
+        assert_eq!(canceled, Ok(SaveAsDocumentResult::Canceled));
+        assert!(!target.exists());
+        assert_eq!(active(&state, "editor-1").unwrap().id, session_id);
+
+        let saved = save_as_flow(&state, "editor-1", Some(target.clone()), markdown, || {
+            assert!(!target.exists());
+            Ok(true)
+        });
+        expect_written(saved.unwrap());
+        assert_eq!(fs::read_to_string(&target).unwrap(), markdown);
+        assert_eq!(fs::read_to_string(&source).unwrap(), markdown);
+        assert_eq!(fs::read(&image).unwrap(), b"original image");
+        assert!(!destination.join("assets").exists());
+    }
+
+    #[test]
+    fn saving_a_copy_beside_its_images_does_not_prompt() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("images-same-folder");
+        let markdown = "![Figure](photo.png)\n";
+        let source = fixture(&dir, "original.md", markdown.as_bytes());
+        attach(&state, "editor-1", &source);
+        let result = save_as_flow(&state, "editor-1", Some(dir.join("copy.md")), markdown, || {
+            panic!("relative paths are unchanged in the same folder")
+        });
+        expect_written(result.unwrap());
+    }
+
+    #[test]
+    fn image_confirmation_cannot_overwrite_a_destination_created_while_waiting() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let source_dir = test_dir("images-stale-source");
+        let destination = test_dir("images-stale-destination");
+        let markdown = "![Figure](photo.png)\n";
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        attach(&state, "editor-1", &source);
+        let target = destination.join("copy.md");
+        let result = save_as_flow(&state, "editor-1", Some(target.clone()), markdown, || {
+            fs::write(&target, "Created by another app").unwrap();
+            Ok(true)
+        });
+        assert_eq!(result, Err(image_save_target_changed()));
+        assert_eq!(fs::read_to_string(target).unwrap(), "Created by another app");
+    }
+
+    #[test]
+    fn image_confirmation_cannot_overwrite_an_existing_destination_that_changed() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let source_dir = test_dir("images-revised-source");
+        let destination = test_dir("images-revised-destination");
+        let markdown = "![Figure](photo.png)\n";
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        attach(&state, "editor-1", &source);
+        let target = fixture(&destination, "copy.md", b"Old target");
+        let result = save_as_flow(&state, "editor-1", Some(target.clone()), markdown, || {
+            fs::write(&target, "Saved by another app").unwrap();
+            Ok(true)
+        });
+        assert_eq!(result, Err(image_save_target_changed()));
+        assert_eq!(fs::read_to_string(target).unwrap(), "Saved by another app");
+    }
+
+    #[test]
+    fn image_confirmation_expires_if_the_active_document_changes() {
+        let state = AppState::new();
+        let caller = "editor-1".to_owned();
+        register(&state, &caller);
+        let source_dir = test_dir("images-stale-document");
+        let destination = test_dir("images-stale-document-target");
+        let markdown = "![Figure](photo.png)\n";
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        attach(&state, &caller, &source);
+        let target = destination.join("copy.md");
+        let result = save_as_flow(&state, &caller, Some(target.clone()), markdown, || {
+            state.lock_documents().unwrap().window_mut(&caller).unwrap().epoch += 1;
+            Ok(true)
+        });
+        assert_eq!(result, Err(SaveAsDocumentError::Superseded));
+        assert!(!target.exists());
+    }
+
+    #[test]
     fn save_as_flow_delegates_the_dialog_selection_to_the_core() {
         let state = AppState::new();
         register(&state, "editor-1");
@@ -973,7 +1186,9 @@ mod tests {
 
         // The seam receives the dialog selection exactly like the command
         // layer would and must hand it to the unchanged R4D1 core.
-        let result = save_as_flow(&state, "editor-1", Some(target.clone()), "# new\n");
+        let result = save_as_flow(&state, "editor-1", Some(target.clone()), "# new\n", || {
+            panic!("the document has no relative images")
+        });
         let (op_id, display_path) = expect_written(result.expect("written"));
 
         assert_eq!(display_path, "new.md");

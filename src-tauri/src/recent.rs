@@ -510,7 +510,7 @@ mod tests {
         assert_eq!(list[1].display_name, "doc1.md");
 
         // Execute Save As with the currently active file path (doc1.md)
-        let save_as_res = save_as_flow(&state, "editor-1", Some(canonical_1.clone()), "# doc1 modified\n")
+        let save_as_res = save_as_flow(&state, "editor-1", Some(canonical_1.clone()), "# doc1 modified\n", || Ok(true))
             .expect("save_as_flow must succeed");
         assert_eq!(
             save_as_res,

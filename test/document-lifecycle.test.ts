@@ -5656,7 +5656,37 @@ describe('DocumentLifecycleController — R8B2 Files rename/move identity lane',
       editRevision: before.editRevision,
     })
     expect(port.replaceMarkdown).not.toHaveBeenCalled()
-    expect(mockedMoveEntry).toHaveBeenCalledWith('Original.md', 'archive')
+    expect(mockedMoveEntry).toHaveBeenCalledWith('Original.md', 'archive', {
+      sessionId: 'session-files-1',
+      markdown: '# Dirty edit\n',
+    })
+  })
+
+  it('restores editor focus and draft after the native Move warning is canceled', async () => {
+    const { controller, port } = makeFilesController()
+    const before = controller.getState()
+    mockedMoveEntry.mockResolvedValue({ kind: 'canceled' })
+
+    await expect(controller.moveFilesEntry('Original.md', 'archive')).resolves.toEqual({
+      kind: 'canceled',
+    })
+
+    expect(controller.getState()).toEqual(before)
+    expect(port.getMarkdown()).toEqual({ ok: true, markdown: '# Dirty edit\n' })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+  })
+
+  it('lets Rust inspect the saved file when the active draft is clean', async () => {
+    const { controller, port } = makeFilesController()
+    controller.applyCommittedFileIdentity('session-files-1', 'Original.md')
+    mockedMoveEntry.mockResolvedValue({ kind: 'canceled' })
+
+    await controller.moveFilesEntry('Original.md', 'archive')
+
+    expect(mockedMoveEntry).toHaveBeenCalledWith('Original.md', 'archive', null)
+    expect(port.getMarkdown).not.toHaveBeenCalled()
   })
 
   it('enters existing recovery-error when Rust active session does not match the controller session', async () => {
