@@ -40,8 +40,8 @@ function Enable-WindowsHostedPinyinProfile {
         foreach ($language in $registeredLanguages) {
             Write-Host "Hosted profile $($language.LanguageTag) uses $($language.InputMethodTips -join ',')."
         }
-        $activeChinese = $registeredLanguages | Where-Object LanguageTag -eq 'zh-CN'
-        if ($activeChinese.InputMethodTips.Count -ne 1 -or $activeChinese.InputMethodTips[0] -ne $pinyinTip) {
+        $pinyinProfile = $registeredLanguages | Where-Object { $_.InputMethodTips -contains $pinyinTip }
+        if (-not $pinyinProfile) {
             throw 'Pinyin unavailable: Windows did not register Microsoft Pinyin for this hosted account.'
         }
     } catch {
