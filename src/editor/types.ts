@@ -40,6 +40,7 @@ export type ImageLinkEdit = {
 
 export interface DocumentPort {
   getImageLinkSources?(): string[] | null
+  /** Apply the committed relocation's image rewrites and retire the old undo history. */
   applyImageLinkEdits?(expectedMarkdown: string, edits: ImageLinkEdit[]): EditorResult
   captureImageAnchor?(point?: import('./image-import').InsertionPoint): import('./image-import').ImageAnchor | null
   /**

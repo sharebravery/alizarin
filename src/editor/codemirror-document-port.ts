@@ -24,10 +24,10 @@
  *   explicitly.
  */
 
-import { isolateHistory } from '@codemirror/commands'
+import { history, isolateHistory } from '@codemirror/commands'
 import { imageRangeTouched, type ImageAnchor, type ImageInsertionRange, type InsertionPoint } from './image-import'
 import type { Extension } from '@codemirror/state'
-import { Compartment, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state'
+import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import type { DocumentPort, EditorReadResult, EditorResult, ImageLinkEdit, Unsubscribe } from './types'
 
@@ -60,6 +60,7 @@ const imageTargets = StateField.define<ReadonlyMap<symbol, ImageInsertionRange>>
 export class CodeMirrorDocumentPort implements DocumentPort {
   private view: EditorView | null = null
   private readonly editableCompartment = new Compartment()
+  private readonly historyCompartment = new Compartment()
   private extensionsFactory: ExtensionsFactory | null = null
 
   private readonly listeners = new Set<() => void>()
@@ -134,6 +135,10 @@ export class CodeMirrorDocumentPort implements DocumentPort {
     return this.editableCompartment
   }
 
+  historyExtension(): Extension {
+    return this.historyCompartment.of(history())
+  }
+
   /**
    * Extension that listens for document changes and dispatches `onUserEdit()`
    * synchronously, while respecting suppression.
@@ -199,7 +204,7 @@ export class CodeMirrorDocumentPort implements DocumentPort {
     const view = this.view
     if (!view || this.destroyed || view.composing || !view.state.readOnly ||
         view.state.doc.toString() !== expectedMarkdown) {
-      return { ok: false, message: 'editor changed during Move' }
+      return { ok: false, message: 'editor changed during document relocation' }
     }
     let previousEnd = 0
     for (const { fromUtf16, toUtf16 } of edits) {
@@ -211,12 +216,25 @@ export class CodeMirrorDocumentPort implements DocumentPort {
 
     this.suppressing = true
     try {
-      view.dispatch({
-        changes: edits.map(({ fromUtf16, toUtf16, insert }) => ({
-          from: fromUtf16, to: toUtf16, insert,
-        })),
-        annotations: Transaction.addToHistory.of(false),
+      const changes = view.state.changes(edits.map(({ fromUtf16, toUtf16, insert }) => ({
+        from: fromUtf16, to: toUtf16, insert,
+      })))
+      // Undo ranges from the old parent can recreate broken image references.
+      // Drop that history while letting CodeMirror map the current selection.
+      const enabled = this.historyCompartment.get(view.state)
+      if (!enabled) return { ok: false, message: 'source history extension unavailable' }
+      const disabled: Extension = []
+      const rewrite = view.state.update({
+        changes,
+        effects: this.historyCompartment.reconfigure(disabled),
       })
+      const restoreHistory = rewrite.state.update({ effects: this.historyCompartment.reconfigure(enabled) })
+      if (!rewrite.newDoc.eq(changes.apply(view.state.doc)) || restoreHistory.docChanged ||
+          this.historyCompartment.get(rewrite.state) !== disabled ||
+          this.historyCompartment.get(restoreHistory.state) !== enabled) {
+        return { ok: false, message: 'source image link update was rejected' }
+      }
+      view.dispatch([rewrite, restoreHistory])
       return { ok: true }
     } catch {
       return { ok: false, message: 'could not update source image links' }

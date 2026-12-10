@@ -31,7 +31,9 @@ local `.md` or `.markdown` file.
 - Link to a local image with a relative path, an absolute path, or a local
   `file://` URL. Saving a copy or moving a Markdown file to another folder
   within Alizarin updates its relative image links when possible. The image files
-  stay where they are.
+  stay where they are. If a move cannot safely update the links while preserving
+  file properties, you can cancel or move the file with its existing links.
+  Undo and redo start fresh after a successful change of document folder.
 - Use **File → Export as HTML…** for standalone HTML. **Print…** and **Export as
   PDF…** open the system print flow. Supported local raster images are embedded
   in the output. Unavailable images are shown with their alternative text.

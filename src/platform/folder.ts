@@ -138,7 +138,13 @@ export type CreateOutcome = { kind: 'created'; entryId: string }
 export type MutationOutcome =
   | { kind: 'canceled' }
   | { kind: 'unchanged'; entryId: string }
-  | { kind: 'moved'; entryId: string; sessionId: string | null; imageEdits?: ImageLinkEdit[] }
+  | {
+      kind: 'moved'
+      entryId: string
+      sessionId: string | null
+      imageBaseChanged?: true
+      imageEdits?: ImageLinkEdit[]
+    }
   | { kind: 'already-open'; window: string; displayPath: string }
   | { kind: 'busy'; displayPath: string }
 

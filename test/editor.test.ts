@@ -16,7 +16,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { editorViewCtx } from '@milkdown/kit/core'
 import { replaceAll } from '@milkdown/kit/utils'
-import { undo, undoDepth } from '@milkdown/kit/prose/history'
+import { redo, undo, undoDepth } from '@milkdown/kit/prose/history'
 import { AllSelection, TextSelection } from '@milkdown/kit/prose/state'
 import {
   commonmark,
@@ -167,14 +167,21 @@ describe('DocumentPort adapter', () => {
     }
   })
 
-  it('updates readonly visual image nodes and preserves the preceding edit in undo', () => {
+  it('updates readonly visual image nodes without reviving a deleted image from the old folder', () => {
     const oldSource = 'assets/photo.png'
     const newSource = '../assets/photo.png'
-    port.replaceMarkdown(`A photo ![image](${oldSource})`)
+    port.replaceMarkdown(`A photo ![first](${oldSource}) and ![second](${oldSource})`)
     const view = viewOf(handle)
     const onUserEdit = vi.fn()
     port.onUserEdit(onUserEdit)
-    view.dispatch(view.state.tr.insertText('Draft ', 1))
+    let firstImagePosition = -1
+    view.state.doc.descendants((node, position) => {
+      if (node.type.name === 'image' && firstImagePosition < 0) firstImagePosition = position
+    })
+    expect(firstImagePosition).toBeGreaterThan(0)
+    const deletion = view.state.tr.delete(firstImagePosition, firstImagePosition + 1)
+    view.dispatch(deletion.setSelection(TextSelection.create(deletion.doc, 1, 5)))
+    const selection = view.state.selection
     const current = md(port)
     const from = current.indexOf(oldSource)
     expect(port.getImageLinkSources?.()).toEqual([oldSource])
@@ -184,13 +191,17 @@ describe('DocumentPort adapter', () => {
       fromUtf16: from, toUtf16: from + oldSource.length,
       insert: newSource, oldSource, newSource,
     }])).toEqual({ ok: true })
-    expect(md(port)).toBe(current.replace(oldSource, newSource))
+    const rewritten = current.replace(oldSource, newSource)
+    expect(md(port)).toBe(rewritten)
+    expect(view.state.selection.eq(selection)).toBe(true)
     expect(onUserEdit).toHaveBeenCalledTimes(1)
 
     port.setEditable(true)
+    expect(undo(view.state, view.dispatch)).toBe(false)
+    expect(redo(view.state, view.dispatch)).toBe(false)
+    view.dispatch(view.state.tr.insertText('Draft ', 1))
     expect(undo(view.state, view.dispatch)).toBe(true)
-    expect(md(port)).toContain(`A photo ![image](${newSource})`)
-    expect(md(port)).not.toContain('Draft ')
+    expect(md(port)).toBe(rewritten)
   })
 
   it('inserts a waiting image before intervening typing and preserves the visual caret', () => {

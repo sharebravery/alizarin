@@ -1,11 +1,16 @@
 // Files below an already-authorized canonical directory. Every component is
 // opened relative to a directory handle and links/reparse points are rejected.
 use std::ffi::OsStr;
-use std::fs::{File, Permissions};
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
 
 use super::DiskSnapshot;
 use std::path::{Component, Path};
+
+#[cfg(windows)]
+mod windows_move_metadata;
+#[cfg(windows)]
+use windows_move_metadata::copy_move_metadata;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileKey(u64, u64);
@@ -39,14 +44,89 @@ fn file_matches(file: &File, expected_key: FileKey, bytes: &[u8]) -> io::Result<
 fn write_staging_file(
     file: &mut File,
     bytes: &[u8],
-    permissions: Permissions,
+    source: &File,
     validate: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<(FileKey, DiskSnapshot)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if source.metadata()?.nlink() != 1 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+    }
+    #[cfg(windows)]
+    windows_move_metadata::check_move_access(source, file)?;
     file.write_all(bytes)?;
-    file.set_permissions(permissions)?;
+    copy_move_metadata(source, file)?;
     file.sync_all()?;
     validate()?;
     Ok((key(file)?, DiskSnapshot::from_metadata_and_raw(&file.metadata()?, bytes)))
+}
+
+#[cfg(target_os = "macos")]
+fn copy_move_metadata(source: &File, stage: &File) -> io::Result<()> {
+    use rustix::fs::{copyfile_state_alloc, copyfile_state_free, fcopyfile, CopyfileFlags};
+
+    let state = copyfile_state_alloc()?;
+    // SAFETY: Both handles and the newly allocated copy state are live.
+    let result = unsafe { fcopyfile(source, stage, state, CopyfileFlags::METADATA) };
+    let released = unsafe { copyfile_state_free(state) };
+    Ok(result.and(released)?)
+}
+
+#[cfg(target_os = "linux")]
+fn copy_move_metadata(source: &File, stage: &File) -> io::Result<()> {
+    use rustix::fs::{fchown, fgetxattr, flistxattr, fsetxattr, Gid, Uid, XattrFlags};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = source.metadata()?;
+    let stage_metadata = stage.metadata()?;
+    if metadata.uid() != stage_metadata.uid() || metadata.gid() != stage_metadata.gid() {
+        fchown(stage, Some(Uid::from_raw(metadata.uid())), Some(Gid::from_raw(metadata.gid())))?;
+    }
+    stage.set_permissions(metadata.permissions())?;
+
+    let names_len = match flistxattr(source, &mut [] as &mut [u8]) {
+        Ok(size) => size,
+        Err(rustix::io::Errno::OPNOTSUPP) => 0,
+        Err(error) => return Err(error.into()),
+    };
+    if names_len != 0 {
+        let mut names = vec![0; names_len];
+        let names_len = flistxattr(source, names.as_mut_slice())?;
+        for name in names[..names_len].split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+            let name = OsStr::from_bytes(name);
+            let len = fgetxattr(source, name, &mut [] as &mut [u8])?;
+            let mut value = vec![0; len];
+            let actual = fgetxattr(source, name, value.as_mut_slice())?;
+            let value = value.get(..actual).ok_or(io::ErrorKind::InvalidData)?;
+            fsetxattr(stage, name, value, XattrFlags::empty())?;
+        }
+    }
+    stage.set_times(
+        std::fs::FileTimes::new()
+            .set_accessed(metadata.accessed()?)
+            .set_modified(metadata.modified()?),
+    )
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn copy_move_metadata(_source: &File, _stage: &File) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(unix)]
+pub(crate) fn same_move_metadata(left: &Metadata, right: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (left.ctime(), left.ctime_nsec()) == (right.ctime(), right.ctime_nsec())
+}
+
+#[cfg(windows)]
+pub(crate) fn same_move_metadata(left: &Metadata, right: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    left.file_attributes() == right.file_attributes()
+        && left.last_write_time() == right.last_write_time()
 }
 
 
@@ -114,7 +194,7 @@ mod platform {
         dir: &File,
         target_name: &OsStr,
         bytes: &[u8],
-        permissions: Permissions,
+        source: &File,
         validate: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<(FileKey, DiskSnapshot)> {
         use rustix::fs::{unlinkat, AtFlags};
@@ -123,13 +203,16 @@ mod platform {
         let mut file = File::from(openat(
             dir,
             stage,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_raw_mode(0o600),
         )?);
         let stage_key = key(&file)?;
-        let stage_current = || child_file(dir, stage).and_then(|file| key(&file)).ok() == Some(stage_key);
+        let stage_current = || {
+            rustix::fs::statat(dir, stage, AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|stat| FileKey(stat.st_dev as u64, stat.st_ino as u64) == stage_key)
+        };
         let result = (|| {
-            let result = write_staging_file(&mut file, bytes, permissions, validate)?;
+            let result = write_staging_file(&mut file, bytes, source, validate)?;
             if !stage_current() {
                 return Err(io::ErrorKind::NotFound.into());
             }
@@ -150,11 +233,38 @@ mod platform {
         name: &OsStr,
         expected_key: FileKey,
         bytes: &[u8],
+        expected_metadata: &Metadata,
     ) -> io::Result<()> {
-        if !published_file_matches(dir, name, expected_key, bytes) {
+        let file = child_file(dir, name)?;
+        if !file_matches(&file, expected_key, bytes)?
+            || !same_move_metadata(&file.metadata()?, expected_metadata)
+        {
             return Err(io::ErrorKind::NotFound.into());
         }
         Ok(rustix::fs::unlinkat(dir, name, rustix::fs::AtFlags::empty())?)
+    }
+
+    pub(crate) fn rename_file_noreplace(
+        source_dir: &File,
+        source_name: &OsStr,
+        target_dir: &File,
+        target_name: &OsStr,
+        expected_key: FileKey,
+    ) -> io::Result<()> {
+        let source = child_file(source_dir, source_name)?;
+        if key(&source)? != expected_key {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        return Ok(rustix::fs::renameat_with(
+            source_dir,
+            source_name,
+            target_dir,
+            target_name,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     pub(crate) fn move_entry_key(path: &Path, is_dir: bool) -> io::Result<FileKey> {
@@ -167,14 +277,15 @@ mod platform {
     }
 
     pub(crate) fn names(dir: &mut File, limit: usize) -> io::Result<Vec<std::ffi::OsString>> {
-        Ok(Dir::read_from(dir)?
-            .flatten()
-            .take(limit)
-            .filter_map(|entry| {
-                let name = entry.file_name().to_bytes();
-                (name != b"." && name != b"..").then(|| std::ffi::OsString::from_vec(name.to_vec()))
-            })
-            .collect())
+        let mut names = Vec::new();
+        for entry in Dir::read_from(dir)?.take(limit) {
+            let entry = entry?;
+            let name = entry.file_name().to_bytes();
+            if name != b"." && name != b".." {
+                names.push(std::ffi::OsString::from_vec(name.to_vec()));
+            }
+        }
+        Ok(names)
     }
 
     pub(crate) fn key(handle: &File) -> io::Result<FileKey> {
@@ -255,7 +366,7 @@ mod platform {
         dir: &File,
         target_name: &OsStr,
         bytes: &[u8],
-        permissions: Permissions,
+        source: &File,
         validate: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<(FileKey, DiskSnapshot)> {
         use fs_at::os::windows::{FileExt as _, OpenOptionsExt as _};
@@ -269,7 +380,7 @@ mod platform {
         options.desired_access(FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE);
         let mut file = options.open_at(dir, stage)?;
         let result = (|| {
-            let result = write_staging_file(&mut file, bytes, permissions, validate)?;
+            let result = write_staging_file(&mut file, bytes, source, validate)?;
             rename_handle_noreplace(&file, dir, target_name)?;
             Ok(result)
         })();
@@ -284,6 +395,7 @@ mod platform {
         name: &OsStr,
         expected_key: FileKey,
         bytes: &[u8],
+        expected_metadata: &Metadata,
     ) -> io::Result<()> {
         use fs_at::os::windows::{FileExt as _, OpenOptionsExt as _};
         use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ};
@@ -292,10 +404,32 @@ mod platform {
         options.read(true).follow(false);
         options.desired_access(FILE_GENERIC_READ | DELETE);
         let file = checked(options.open_at(dir, name)?, false)?;
-        if !file_matches(&file, expected_key, bytes)? {
+        if !file_matches(&file, expected_key, bytes)?
+            || !same_move_metadata(&file.metadata()?, expected_metadata)
+        {
             return Err(io::ErrorKind::NotFound.into());
         }
         file.delete_by_handle().map_err(|(_, error)| error)
+    }
+
+    pub(crate) fn rename_file_noreplace(
+        source_dir: &File,
+        source_name: &OsStr,
+        target_dir: &File,
+        target_name: &OsStr,
+        expected_key: FileKey,
+    ) -> io::Result<()> {
+        use fs_at::os::windows::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_READ_ATTRIBUTES};
+
+        let mut options = fs_at::OpenOptions::default();
+        options.read(true).follow(false);
+        options.desired_access(FILE_READ_ATTRIBUTES | DELETE);
+        let source = checked(options.open_at(source_dir, source_name)?, false)?;
+        if key(&source)? != expected_key {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        rename_handle_noreplace(&source, target_dir, target_name)
     }
 
     pub(crate) fn rename_handle_noreplace(file: &File, dir: &File, target: &OsStr) -> io::Result<()> {
@@ -365,14 +499,15 @@ mod platform {
     }
 
     pub(crate) fn names(dir: &mut File, limit: usize) -> io::Result<Vec<std::ffi::OsString>> {
-        Ok(fs_at::read_dir(dir)?
-            .flatten()
-            .take(limit)
-            .filter_map(|entry| {
-                let name = entry.name();
-                (name != OsStr::new(".") && name != OsStr::new("..")).then(|| name.to_owned())
-            })
-            .collect())
+        let mut names = Vec::new();
+        for entry in fs_at::read_dir(dir)?.take(limit) {
+            let entry = entry?;
+            let name = entry.name();
+            if name != OsStr::new(".") && name != OsStr::new("..") {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(names)
     }
 
     pub(crate) fn key(handle: &File) -> io::Result<FileKey> {
@@ -386,7 +521,10 @@ mod platform {
 }
 
 use platform::volume;
-pub(crate) use platform::{child_dir, child_file, key, names, publish_new_file, remove_file_if_current};
+pub(crate) use platform::{
+    child_dir, child_file, key, names, publish_new_file, remove_file_if_current,
+    rename_file_noreplace,
+};
 #[cfg(windows)]
 pub(crate) use platform::rename_handle_noreplace;
 

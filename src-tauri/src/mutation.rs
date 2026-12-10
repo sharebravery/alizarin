@@ -119,6 +119,8 @@ pub enum MutationOutcome {
     Moved {
         entry_id: String,
         session_id: Option<Uuid>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        image_base_changed: bool,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         image_edits: Vec<ImageLinkEdit>,
     },
@@ -164,12 +166,19 @@ pub(crate) enum MoveAttempt {
 /// window, folder, source and destination. It never crosses the IPC boundary.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct MoveImageApproval {
+    pub(crate) reason: MoveImageWarning,
     scope: MoveScope,
     source: PathBuf,
     source_key: scoped::FileKey,
     source_fingerprint: Option<String>,
     destination_parent: PathBuf,
     destination_key: scoped::FileKey,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MoveImageWarning {
+    UnresolvedLinks,
+    PreserveMetadata,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -822,11 +831,11 @@ fn rename_move_attempt(
 
     let mut image_edits = Vec::new();
     let mut rewritten_file = None;
-    if let Some((guard, scope)) = image_guard.zip(scope) {
+    if let Some((guard, scope)) = image_guard.as_ref().zip(scope) {
         if source_is_markdown && source_canonical.parent() != Some(dest_parent.as_path()) {
             match plan_image_move(
                 state,
-                &guard,
+                guard,
                 scope,
                 &source_canonical,
                 &dest_parent,
@@ -838,7 +847,7 @@ fn rename_move_attempt(
                 ImageMovePlan::Ready { rewrite, active_edits } => {
                     image_edits = active_edits;
                     if let Some(rewrite) = rewrite {
-                        rewritten_file = Some(publish_rewritten_move(
+                        match publish_rewritten_move(
                             state,
                             guard.instance,
                             &source_canonical,
@@ -846,7 +855,14 @@ fn rename_move_attempt(
                             &basename,
                             &root,
                             rewrite,
-                        )?);
+                        )? {
+                            RewrittenMoveOutcome::Published(key, baseline) => {
+                                rewritten_file = Some((key, baseline));
+                            }
+                            RewrittenMoveOutcome::PreserveMetadata(approval) => {
+                                return Ok(MoveAttempt::ConfirmImages(approval));
+                            }
+                        }
                     }
                 }
             }
@@ -860,8 +876,28 @@ fn rename_move_attempt(
 
     // Ordinary renames and moves keep their OS rename behavior.
     if rewritten_file.is_none() {
-        fs::rename(&source_canonical, &destination_path)
+        if let Some(approval) = image_guard.and_then(|guard| guard.approved) {
+            let source = source_canonical.parent().expect("the source has a parent");
+            let source_name = source_canonical.file_name().expect("the source has a name");
+            let source_dir = scoped::directory(source)
+                .map_err(|error| move_io_error(&error, &root, &destination_path))?;
+            let target_dir = scoped::directory(&dest_parent)
+                .map_err(|error| move_io_error(&error, &root, &destination_path))?;
+            if scoped::key(&target_dir).ok() != Some(approval.destination_key) {
+                return Err(expired_move_confirmation());
+            }
+            scoped::rename_file_noreplace(
+                &source_dir,
+                source_name,
+                &target_dir,
+                std::ffi::OsStr::new(&basename),
+                approval.source_key,
+            )
             .map_err(|error| move_io_error(&error, &root, &destination_path))?;
+        } else {
+            fs::rename(&source_canonical, &destination_path)
+                .map_err(|error| move_io_error(&error, &root, &destination_path))?;
+        }
     }
 
     // Canonicalize the resulting target.
@@ -903,6 +939,8 @@ fn rename_move_attempt(
     Ok(MoveAttempt::Completed(MutationOutcome::Moved {
         entry_id: crate::folder::relative_id(&root, &new_canonical),
         session_id,
+        image_base_changed: session_id.is_some()
+            && source_canonical.parent() != new_canonical.parent(),
         image_edits,
     }))
 }
@@ -939,6 +977,7 @@ fn move_window_is_current(state: &AppState, instance: &WindowInstanceId) -> bool
 }
 
 struct MoveVersion {
+    file: File,
     key: scoped::FileKey,
     bytes: Vec<u8>,
     metadata: fs::Metadata,
@@ -956,11 +995,11 @@ impl MoveVersion {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut bytes = Vec::new();
-        file.take(MAX_SCAN_BYTES + 1).read_to_end(&mut bytes)?;
+        (&file).take(MAX_SCAN_BYTES + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_SCAN_BYTES || bytes.len() as u64 != metadata.len() {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(Self { key, bytes, metadata })
+        Ok(Self { file, key, bytes, metadata })
     }
 }
 
@@ -1055,6 +1094,11 @@ fn plan_image_move(
 
     if unresolved || guard.approved.is_some() {
         let approval = MoveImageApproval {
+            reason: if unresolved {
+                MoveImageWarning::UnresolvedLinks
+            } else {
+                MoveImageWarning::PreserveMetadata
+            },
             scope,
             source: source.to_owned(),
             source_key: scoped::move_entry_key(source, false)
@@ -1066,7 +1110,7 @@ fn plan_image_move(
         };
         return match guard.approved {
             None => Ok(ImageMovePlan::Confirm(approval)),
-            Some(approved) if unresolved && *approved == approval => Ok(ImageMovePlan::Ready {
+            Some(approved) if *approved == approval => Ok(ImageMovePlan::Ready {
                 rewrite: None,
                 active_edits: Vec::new(),
             }),
@@ -1116,6 +1160,11 @@ fn move_io_error(error: &io::Error, root: &Path, destination: &Path) -> FilesMut
     mapped
 }
 
+enum RewrittenMoveOutcome {
+    Published(scoped::FileKey, DiskSnapshot),
+    PreserveMetadata(MoveImageApproval),
+}
+
 fn publish_rewritten_move(
     state: &AppState,
     instance: &WindowInstanceId,
@@ -1124,7 +1173,7 @@ fn publish_rewritten_move(
     basename: &str,
     root: &Path,
     move_data: RewrittenMove,
-) -> Result<(scoped::FileKey, DiskSnapshot), FilesMutationError> {
+) -> Result<RewrittenMoveOutcome, FilesMutationError> {
     let target = target_parent.join(basename);
     let source_name = source.file_name().expect("resolved Markdown has a name");
     let target_name = std::ffi::OsStr::new(basename);
@@ -1150,6 +1199,7 @@ fn publish_rewritten_move(
         if scoped::move_entry_key(source, false).ok() != Some(move_data.source.key)
             || current.key != move_data.source.key
             || current.bytes != move_data.source.bytes
+            || !scoped::same_move_metadata(&current.metadata, &move_data.source.metadata)
         {
             return Err(FilesMutationError::MoveSourceChanged);
         }
@@ -1157,17 +1207,34 @@ fn publish_rewritten_move(
     };
     validate()?;
     let mut validation_error = None;
-    let (published, snapshot) = scoped::publish_new_file(
+    let publication = scoped::publish_new_file(
         &move_data.target_parent,
         target_name,
         &move_data.bytes,
-        move_data.source.metadata.permissions(),
+        &move_data.source.file,
         || validate().map_err(|error| {
             validation_error = Some(error);
             io::ErrorKind::NotFound.into()
         }),
-    )
-    .map_err(|error| validation_error.unwrap_or_else(|| move_io_error(&error, root, &target)))?;
+    );
+    if let Some(error) = validation_error {
+        return Err(error);
+    }
+    let (published, snapshot) = match publication {
+        Ok(published) => published,
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            return Ok(RewrittenMoveOutcome::PreserveMetadata(MoveImageApproval {
+                reason: MoveImageWarning::PreserveMetadata,
+                scope: move_data.scope,
+                source: source.to_owned(),
+                source_key: move_data.source.key,
+                source_fingerprint: Some(DiskSnapshot::raw_fingerprint(&move_data.source.bytes)),
+                destination_parent: target_parent.to_owned(),
+                destination_key: move_data.target_parent_key,
+            }));
+        }
+        Err(error) => return Err(move_io_error(&error, root, &target)),
+    };
 
     #[cfg(unix)]
     if move_data.target_parent.sync_all().is_err() {
@@ -1178,11 +1245,18 @@ fn publish_rewritten_move(
     // whose destination stopped pointing at the published file.
     if validate().is_err()
         || !scoped::published_file_matches(&move_data.target_parent, target_name, published, &move_data.bytes)
-        || scoped::remove_file_if_current(&move_data.source_parent, source_name, move_data.source.key, &move_data.source.bytes).is_err()
+        || scoped::remove_file_if_current(
+            &move_data.source_parent,
+            source_name,
+            move_data.source.key,
+            &move_data.source.bytes,
+            &move_data.source.metadata,
+        )
+        .is_err()
     {
         return Err(FilesMutationError::MoveCopyRetained);
     }
-    Ok((published, snapshot))
+    Ok(RewrittenMoveOutcome::Published(published, snapshot))
 }
 
 /// Mandatory post-move Documents revalidation for every rename/move
@@ -1907,13 +1981,13 @@ mod tests {
         let dir = scoped::directory(&root).unwrap();
         let source = root.join("source.md");
         fs::write(&source, b"source").unwrap();
-        let permissions = fs::metadata(&source).unwrap().permissions();
+        let source_file = scoped::child_file(&dir, std::ffi::OsStr::new("source.md")).unwrap();
 
         let error = scoped::publish_new_file(
             &dir,
             std::ffi::OsStr::new("draft.md"),
             b"updated",
-            permissions,
+            &source_file,
             || fs::write(&target, b"existing"),
         )
         .unwrap_err();
@@ -1925,6 +1999,67 @@ mod tests {
         );
         assert_eq!(fs::read(&source).unwrap(), b"source");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn guarded_move_preserves_filesystem_attributes_when_image_links_change() {
+        use rustix::fs::{fgetxattr, fsetxattr, XattrFlags};
+
+        #[cfg(target_os = "macos")]
+        let attribute = "com.alizarin.review-tag";
+        #[cfg(target_os = "linux")]
+        let attribute = "user.alizarin.review-tag";
+
+        let state = AppState::new();
+        let caller = WindowInstanceId { label: "main".into(), generation: None };
+        let root = register_with_folder(&state, &caller.label, &test_dir("move-xattr"));
+        fs::create_dir(root.join("archive")).unwrap();
+        let source = root.join("draft.md");
+        fs::write(&source, "![Photo](assets/photo.png)").unwrap();
+        let original = File::open(&source).unwrap();
+        fsetxattr(&original, attribute, b"keep me", XattrFlags::empty()).unwrap();
+
+        assert!(matches!(
+            move_entry_with_image_warning(&state, &caller, "draft.md", Some("archive"), None, None),
+            Ok(MoveAttempt::Completed(MutationOutcome::Moved { .. }))
+        ));
+        assert!(!source.exists());
+        let target = root.join("archive/draft.md");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "![Photo](../assets/photo.png)");
+        let mut value = [0; 8];
+        let length = fgetxattr(File::open(target).unwrap(), attribute, &mut value[..]).unwrap();
+        assert_eq!(&value[..length], b"keep me");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn guarded_move_can_keep_windows_streams_and_existing_links() {
+        let state = AppState::new();
+        let caller = WindowInstanceId { label: "main".into(), generation: None };
+        let root = register_with_folder(&state, &caller.label, &test_dir("move-stream"));
+        fs::create_dir(root.join("archive")).unwrap();
+        let original = "![Photo](assets/photo.png)";
+        let source = root.join("draft.md");
+        fs::write(&source, original).unwrap();
+        fs::write(root.join("draft.md:AlizarinTag"), b"keep me").unwrap();
+
+        let MoveAttempt::ConfirmImages(approval) = move_entry_with_image_warning(
+            &state, &caller, "draft.md", Some("archive"), None, None,
+        ).unwrap() else {
+            panic!("the named stream must survive the move");
+        };
+        assert_eq!(approval.reason, MoveImageWarning::PreserveMetadata);
+        assert_eq!(fs::read_to_string(&source).unwrap(), original);
+        assert_eq!(fs::read_dir(root.join("archive")).unwrap().count(), 0);
+
+        assert!(matches!(
+            move_entry_with_image_warning(&state, &caller, "draft.md", Some("archive"), None, Some(&approval)),
+            Ok(MoveAttempt::Completed(MutationOutcome::Moved { .. }))
+        ));
+        assert!(!source.exists());
+        assert_eq!(fs::read_to_string(root.join("archive/draft.md")).unwrap(), original);
+        assert_eq!(fs::read(root.join("archive/draft.md:AlizarinTag")).unwrap(), b"keep me");
     }
 
     #[test]
@@ -2106,6 +2241,7 @@ mod tests {
             MutationOutcome::Moved {
                 entry_id: ["sub", "inner", "b.md"].join(MAIN_SEPARATOR_STR),
                 session_id: None,
+                image_base_changed: false,
                 image_edits: Vec::new(),
             }
         );
@@ -3231,6 +3367,7 @@ mod tests {
             serde_json::to_string(&MutationOutcome::Moved {
                 entry_id: "sub/b.md".to_owned(),
                 session_id: None,
+                image_base_changed: false,
                 image_edits: Vec::new(),
             })
             .unwrap(),

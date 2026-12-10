@@ -975,10 +975,10 @@ export class DocumentLifecycleController {
             }
           }
           const result = await platform.folders.moveEntry(entryId, destinationParentEntryId, active)
-          if (result.kind === 'moved' && result.imageEdits?.length) {
+          if (result.kind === 'moved' && (result.imageBaseChanged || result.imageEdits?.length)) {
             if (result.sessionId !== sessionId || this.state.sessionId !== sessionId ||
                 this.port !== port || active?.markdown == null ||
-                !port.applyImageLinkEdits?.(active.markdown, result.imageEdits).ok) {
+                !port.applyImageLinkEdits?.(active.markdown, result.imageEdits ?? []).ok) {
               throw { kind: 'recovery-error', message: 'active image link update could not be applied' }
             }
           }
@@ -2171,9 +2171,10 @@ export class DocumentLifecycleController {
 
   /**
    * Commit a Written Save As. On success the Rust-issued session/display
-   * identity is applied together with any rewritten image references. The
-   * previous editor stays intact on a failed or superseded commit, and the
-   * already-written target remains a valid saved copy.
+   * identity is applied together with any rewritten image references, and a
+   * new image base closes the old undo history. The previous editor stays
+   * intact on a failed or superseded commit, and the already-written target
+   * remains a valid saved copy.
    */
   private async runSaveAsCommit(
     port: DocumentPort,
@@ -2181,11 +2182,12 @@ export class DocumentLifecycleController {
     written: Extract<SaveAsDocumentResult, { kind: 'written' }>,
     capture: { sessionId: string | null; revision: number },
   ): Promise<SaveAsDocumentOutcome> {
+    const changesImageBase = written.imageBaseChanged === true || written.rewrittenMarkdown !== undefined
     const canApplyRewrite = () =>
       this.port === port &&
       this.state.sessionId === capture.sessionId &&
       this.state.editRevision === capture.revision
-    if (written.rewrittenMarkdown !== undefined && !canApplyRewrite()) {
+    if (changesImageBase && !canApplyRewrite()) {
       try {
         // Release this reservation while keeping the already-written copy.
         await platform.documents.abortSaveAs(written.opId)
@@ -2203,16 +2205,21 @@ export class DocumentLifecycleController {
     }
 
     if (committed.kind === 'committed') {
-      if (written.rewrittenMarkdown !== undefined) {
+      if (changesImageBase) {
         if (!canApplyRewrite()) {
           this.enterRecoveryError()
           return { kind: 'recovery-error' }
         }
         try {
-          const updated = written.imageEdits
-            ? port.applyImageLinkEdits?.(originalMarkdown, written.imageEdits)
+          const current = port.getMarkdown()
+          if (!current.ok || current.markdown !== originalMarkdown || port.isComposing()) {
+            this.enterRecoveryError()
+            return { kind: 'recovery-error' }
+          }
+          const updated = written.imageEdits !== undefined || written.rewrittenMarkdown === undefined
+            ? port.applyImageLinkEdits?.(originalMarkdown, written.imageEdits ?? [])
             : undefined
-          if (!updated?.ok && !port.replaceMarkdown(written.rewrittenMarkdown).ok) {
+          if (!updated?.ok && !port.replaceMarkdown(written.rewrittenMarkdown ?? originalMarkdown).ok) {
             this.enterRecoveryError()
             return { kind: 'recovery-error' }
           }
