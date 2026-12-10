@@ -54,7 +54,7 @@ use crate::materialize::{
 use crate::mutation::{
     create_folder_core, create_markdown_file_core, move_entry_with_image_warning, rename_entry_core,
     reveal_entry_core, trash_entry_core, ActiveMoveMarkdown, CreateOutcome, FilesMutationError,
-    MoveAttempt, MutationOutcome, RevealOutcome, TrashOutcome,
+    MoveAttempt, MoveImageWarning, MutationOutcome, RevealOutcome, TrashOutcome,
 };
 use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
 use crate::open::{
@@ -889,7 +889,11 @@ pub async fn move_entry(
     let attempt = match run_move(None)? {
         MoveAttempt::ConfirmImages(approval) => {
             let language = state.preferences().get().language.effective();
-            if !confirm_relative_image_effect(&window, &app, language, RelativeImageAction::Move) {
+            let action = match approval.reason {
+                MoveImageWarning::UnresolvedLinks => RelativeImageAction::Move,
+                MoveImageWarning::PreserveMetadata => RelativeImageAction::MoveKeepingMetadata,
+            };
+            if !confirm_relative_image_effect(&window, &app, language, action) {
                 return Ok(MutationOutcome::Canceled);
             }
             run_move(Some(&approval))?
@@ -1253,6 +1257,7 @@ pub async fn save_as_document(
 enum RelativeImageAction {
     SaveAs,
     Move,
+    MoveKeepingMetadata,
 }
 
 fn confirm_relative_image_effect(
@@ -1268,6 +1273,10 @@ fn confirm_relative_image_effect(
         ),
         RelativeImageAction::Move => (
             "Some image links cannot be updated for the chosen folder. Choose Cancel to leave the document in place, or move it with the existing links.",
+            "Move Anyway",
+        ),
+        RelativeImageAction::MoveKeepingMetadata => (
+            "Updating the image links would change file properties the system cannot preserve. Choose Cancel to leave the document in place, or move it with its existing links and file properties.",
             "Move Anyway",
         ),
     };

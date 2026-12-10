@@ -197,8 +197,37 @@ fn rebase_destination(
     if resolve_local_image_path(new_parent, path).as_ref() == Some(&old_target) {
         return Ok(None);
     }
-    let mut target = old_target.components().peekable();
-    let mut parent = new_parent.components().peekable();
+    #[cfg(unix)]
+    if old_target
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        // Preserve the original walk after reaching the old document's
+        // directory. An intermediate symlink can change what ".." means.
+        let route = relative_path(old_parent, new_parent)?;
+        let route = format!("{route}/{decoded}");
+        let relative = utf8_percent_encode(&route, PATH_BYTES).to_string();
+        return resolve_local_image_path(new_parent, &relative)
+            .map(|_| Some(format!("{relative}{suffix}")))
+            .ok_or(());
+    }
+    let path = relative_path(&old_target, new_parent)?;
+    let relative = utf8_percent_encode(&path, PATH_BYTES).to_string();
+    if resolve_local_image_path(new_parent, &relative).as_ref() == Some(&old_target) {
+        return Ok(Some(format!("{relative}{suffix}")));
+    }
+    // A first component containing a colon can look like a URI scheme when
+    // decoded. The explicit current-directory prefix preserves its meaning.
+    let relative = format!("./{relative}");
+    if resolve_local_image_path(new_parent, &relative).as_ref() == Some(&old_target) {
+        return Ok(Some(format!("{relative}{suffix}")));
+    }
+    Err(())
+}
+
+fn relative_path(to: &Path, from: &Path) -> Result<String, ()> {
+    let mut target = to.components().peekable();
+    let mut parent = from.components().peekable();
     // A Windows volume cannot be represented in a relative path on another
     // volume. Keep the source portable instead of generating a file URL.
     if target.peek() != parent.peek() {
@@ -215,19 +244,7 @@ fn rebase_destination(
     if parts.is_empty() {
         return Err(());
     }
-    let path = parts.join("/");
-    let encoded = utf8_percent_encode(&path, PATH_BYTES);
-    let relative = encoded.to_string();
-    if resolve_local_image_path(new_parent, &relative).as_ref() == Some(&old_target) {
-        return Ok(Some(format!("{relative}{suffix}")));
-    }
-    // A first component containing a colon can look like a URI scheme when
-    // decoded. The explicit current-directory prefix preserves its meaning.
-    let relative = format!("./{relative}");
-    if resolve_local_image_path(new_parent, &relative).as_ref() == Some(&old_target) {
-        return Ok(Some(format!("{relative}{suffix}")));
-    }
-    Err(())
+    Ok(parts.join("/"))
 }
 
 fn absolute_or_url(path: &str) -> bool {
@@ -483,6 +500,39 @@ mod tests {
             result.markdown.as_deref(),
             Some("![picture](./c%3Acover.png)")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rebasing_keeps_the_native_walk_through_alias_then_parent() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let root =
+            std::env::temp_dir().join(format!("alizarin-image-rebase-{}", uuid::Uuid::new_v4()));
+        let draft = root.join("draft");
+        let archive = root.join("archive");
+        let media = root.join("media");
+        fs::create_dir_all(&draft).unwrap();
+        fs::create_dir_all(&archive).unwrap();
+        fs::create_dir_all(media.join("album")).unwrap();
+        symlink(media.join("album"), draft.join("album")).unwrap();
+        fs::write(media.join("image.png"), b"linked image").unwrap();
+        fs::write(draft.join("image.png"), b"other image").unwrap();
+
+        let image = "album/../image.png";
+        let result = rebase_image_links(&format!("![]({image})"), &draft, &archive);
+        assert!(!result.unresolved);
+        assert_eq!(
+            result.markdown.as_deref(),
+            Some("![](../draft/album/../image.png)"),
+        );
+        let destination = resolve_local_image_path(&archive, &result.edits[0].new_source).unwrap();
+        assert_eq!(
+            fs::read(draft.join(image)).unwrap(),
+            fs::read(destination).unwrap()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(windows)]

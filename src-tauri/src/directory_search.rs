@@ -285,9 +285,13 @@ fn scan(
             return (hits, true);
         }
         let Some(mut dir) = open_relative_directory(&root, &relative) else {
+            limited = true;
             continue;
         };
-        let mut names = scoped::names(&mut dir, MAX_ENTRIES + 3 - visited).unwrap_or_default();
+        let Ok(mut names) = scoped::names(&mut dir, MAX_ENTRIES + 3 - visited) else {
+            limited = true;
+            continue;
+        };
         names.sort_unstable();
         for name in names {
             if stop.load(Ordering::Relaxed) || hits.len() == MAX_RESULTS || visited == MAX_ENTRIES {
@@ -316,10 +320,19 @@ fn scan(
             {
                 continue;
             }
-            let Ok(file) = scoped::child_file(&dir, &name) else {
-                continue;
+            let file = match scoped::child_file(&dir, &name) {
+                Ok(file) => file,
+                Err(error) => {
+                    // Unix reports a deliberate no-follow refusal separately.
+                    // Windows uses PermissionDenied for reparse points too.
+                    if cfg!(unix) && error.kind() == std::io::ErrorKind::PermissionDenied {
+                        limited = true;
+                    }
+                    continue;
+                }
             };
             let Ok(key) = scoped::key(&file) else {
+                limited = true;
                 continue;
             };
             if mode == SearchMode::Files {
@@ -329,7 +342,10 @@ fn scan(
                 continue;
             }
 
-            let Ok(meta) = file.metadata() else { continue };
+            let Ok(meta) = file.metadata() else {
+                limited = true;
+                continue;
+            };
             if meta.len() > MAX_FILE_BYTES || read_bytes + meta.len() > MAX_TOTAL_BYTES {
                 limited = true;
                 continue;
@@ -337,6 +353,7 @@ fn scan(
             let mut bytes = Vec::new();
             let allowance = MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - read_bytes);
             if file.take(allowance + 1).read_to_end(&mut bytes).is_err() {
+                limited = true;
                 continue;
             }
             read_bytes += bytes.len() as u64;
@@ -344,17 +361,18 @@ fn scan(
                 return (hits, true);
             }
             let envelope = TextEnvelope::detect(&bytes);
-            if let Some(markdown) = envelope.decode(&bytes) {
-                for hint in
-                    content_matches(&markdown, query, &folded, MAX_RESULTS - hits.len(), stop)
-                {
-                    if let Some(hit) = row_for(&path, key, Some(hint)) {
-                        hits.push(hit);
-                    }
+            let Some(markdown) = envelope.decode(&bytes) else {
+                limited = true;
+                continue;
+            };
+            for hint in content_matches(&markdown, query, &folded, MAX_RESULTS - hits.len(), stop) {
+                if let Some(hit) = row_for(&path, key, Some(hint)) {
+                    hits.push(hit);
                 }
             }
         }
     }
+    limited |= hits.len() == MAX_RESULTS;
     (hits, limited)
 }
 
@@ -957,6 +975,44 @@ mod tests {
     }
 
     #[test]
+    fn scan_reports_an_eligible_markdown_file_it_could_not_decode() {
+        let root = scratch();
+        fs::write(root.join("draft.md"), b"needle \xff").unwrap();
+        let search = |mode, query| {
+            scan(
+                scoped::directory(&root).unwrap(),
+                query,
+                mode,
+                &[],
+                &AtomicBool::new(false),
+            )
+        };
+        let (hits, limited) = search(SearchMode::Contents, "needle");
+        assert!(hits.is_empty());
+        assert!(limited);
+        let (hits, limited) = search(SearchMode::Files, "draft");
+        assert_eq!(hits.len(), 1);
+        assert!(!limited);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scan_reports_a_result_limit_reached_in_its_last_file() {
+        let root = scratch();
+        fs::write(root.join("draft.md"), "needle\n".repeat(MAX_RESULTS + 1)).unwrap();
+        let (hits, limited) = scan(
+            scoped::directory(&root).unwrap(),
+            "needle",
+            SearchMode::Contents,
+            &[],
+            &AtomicBool::new(false),
+        );
+        assert_eq!(hits.len(), MAX_RESULTS);
+        assert!(limited);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn same_path_replacement_cannot_be_read_under_an_old_proof() {
         let root = scratch();
         let target = root.join("draft.md");
@@ -1055,7 +1111,7 @@ mod tests {
         fs::write(external.join("Private.md"), "unique needle").unwrap();
         std::os::unix::fs::symlink(&external, root.join("other")).unwrap();
         std::os::unix::fs::symlink(external.join("Private.md"), root.join("alias.md")).unwrap();
-        let (hits, _) = scan(
+        let (hits, limited) = scan(
             scoped::directory(&root).unwrap(),
             "unique",
             SearchMode::Contents,
@@ -1063,6 +1119,7 @@ mod tests {
             &AtomicBool::new(false),
         );
         assert!(hits.is_empty());
+        assert!(!limited);
         fs::remove_dir_all(root).unwrap();
         fs::remove_dir_all(external).unwrap();
     }

@@ -14,7 +14,7 @@
  * - Synchronous user edit and composition end observers
  */
 
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
 import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { search } from '@codemirror/search'
@@ -110,7 +110,7 @@ export function createSourceEditor(
   const extensionsFactory: ExtensionsFactory = (editable: boolean): Extension[] => [
     markdown(),
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-    history(),
+    port.historyExtension(),
     keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
     EditorView.lineWrapping,
     sourceTheme,

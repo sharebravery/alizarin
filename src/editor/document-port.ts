@@ -30,6 +30,7 @@ import type { Editor } from '@milkdown/kit/core'
 import { EditorStatus, editorViewCtx } from '@milkdown/kit/core'
 import { $prose, getMarkdown, replaceAll } from '@milkdown/kit/utils'
 import { Fragment, Slice } from '@milkdown/kit/prose/model'
+import { historyProviderPlugin } from '@milkdown/kit/plugin/history'
 import { Plugin, PluginKey, Selection } from '@milkdown/kit/prose/state'
 import { closeHistory } from '@milkdown/kit/prose/history'
 import type { ImageAnchor, InsertionPoint } from './image-import'
@@ -184,14 +185,14 @@ export class MilkdownDocumentPort implements DocumentPort {
     }
     const read = this.getMarkdown()
     if (!read.ok || read.markdown !== expectedMarkdown) {
-      return { ok: false, message: 'editor changed during Move' }
+      return { ok: false, message: 'editor changed during document relocation' }
     }
 
     this.suppressing = true
     try {
       return this.editor.action((ctx) => {
         const view = ctx.get(editorViewCtx)
-        if (view.composing) return { ok: false, message: 'composition changed during Move' }
+        if (view.composing) return { ok: false, message: 'composition changed during document relocation' }
         const destinations = new Map(edits.map(({ oldSource, newSource }) => [oldSource, newSource]))
         const seen = new Set<string>()
         const tr = view.state.tr
@@ -204,9 +205,23 @@ export class MilkdownDocumentPort implements DocumentPort {
           tr.setNodeAttribute(position, 'src', destination)
         })
         if (seen.size !== destinations.size) {
-          return { ok: false, message: 'image link changed during Move' }
+          return { ok: false, message: 'image link changed during document relocation' }
         }
-        view.dispatch(tr.setMeta('addToHistory', false))
+        if (tr.docChanged) {
+          view.dispatch(tr.setMeta('addToHistory', false))
+          if (!view.state.doc.eq(tr.doc)) {
+            return { ok: false, message: 'visual image link update was rejected' }
+          }
+        }
+        // Older undo steps can contain removed image nodes with the old base.
+        // Reset history separately from the content change so the view keeps
+        // its current selection and does not reset its scroll position.
+        const state = view.state
+        const history = historyProviderPlugin.key()?.get(state)
+        if (history) {
+          const withoutHistory = state.reconfigure({ plugins: state.plugins.filter((plugin) => plugin !== history) })
+          view.updateState(withoutHistory.reconfigure({ plugins: state.plugins }))
+        }
         return { ok: true }
       })
     } catch {

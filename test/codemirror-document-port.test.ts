@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { undo } from '@codemirror/commands'
+import { redo, undo } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import {
   CodeMirrorDocumentPort,
@@ -126,15 +126,19 @@ describe('CodeMirrorDocumentPort', () => {
     })
   })
 
-  it('updates only the readonly image destination, preserving source undo', () => {
+  it('updates the readonly image destination without leaving it in the old source undo stack', () => {
     const oldSource = 'assets/旧.png'
     const newSource = '../assets/旧.png'
-    const markdown = `🙂 ![Image](${oldSource})`
+    const markdown = '🙂 '
     handle = createSourceEditor(container, { defaultValue: markdown })
     const onUserEdit = vi.fn()
     handle.port.onUserEdit(onUserEdit)
-    handle.view.dispatch({ changes: { from: 0, insert: 'Draft ' } })
-    const current = `Draft ${markdown}`
+    const image = `![Image](${oldSource}) tail`
+    const current = markdown + image
+    handle.view.dispatch({
+      changes: { from: markdown.length, insert: image },
+      selection: { anchor: current.length - 4, head: current.length },
+    })
     const from = current.indexOf(oldSource)
     handle.port.setEditable(false)
 
@@ -142,12 +146,31 @@ describe('CodeMirrorDocumentPort', () => {
       fromUtf16: from, toUtf16: from + oldSource.length,
       insert: newSource, oldSource, newSource,
     }])).toEqual({ ok: true })
-    expect(handle.view.state.doc.toString()).toBe(current.replace(oldSource, newSource))
+    const rewritten = current.replace(oldSource, newSource)
+    expect(handle.view.state.doc.toString()).toBe(rewritten)
+    expect(handle.view.state.selection.main).toMatchObject({ from: rewritten.length - 4, to: rewritten.length })
     expect(onUserEdit).toHaveBeenCalledTimes(1)
 
     handle.port.setEditable(true)
+    expect(undo(handle.view)).toBe(false)
+    expect(redo(handle.view)).toBe(false)
+    handle.view.dispatch({ changes: { from: 0, insert: 'More ' } })
     expect(undo(handle.view)).toBe(true)
-    expect(handle.view.state.doc.toString()).toBe(markdown.replace(oldSource, newSource))
+    expect(handle.view.state.doc.toString()).toBe(rewritten)
+  })
+
+  it('closes the old redo stack even when the relocated source has no remaining images', () => {
+    const markdown = '# Draft'
+    handle = createSourceEditor(container, { defaultValue: markdown })
+    handle.view.dispatch({ changes: { from: markdown.length, insert: '\n\n![](assets/photo.png)' } })
+    expect(undo(handle.view)).toBe(true)
+    handle.port.setEditable(false)
+
+    expect(handle.port.applyImageLinkEdits?.(markdown, [])).toEqual({ ok: true })
+    handle.port.setEditable(true)
+
+    expect(redo(handle.view)).toBe(false)
+    expect(handle.view.state.doc.toString()).toBe(markdown)
   })
 
   it('replaceMarkdown() resets history so undo cannot revert to pre-replacement content', () => {

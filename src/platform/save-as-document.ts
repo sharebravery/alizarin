@@ -28,6 +28,7 @@ export type SaveAsDocumentResult =
       kind: 'written'
       opId: string
       displayPath: string
+      imageBaseChanged?: true
       rewrittenMarkdown?: string
       imageEdits?: ImageLinkEdit[]
     }

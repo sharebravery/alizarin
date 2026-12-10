@@ -1355,7 +1355,7 @@ function App() {
         if (outcome.kind === 'moved' && outcome.sessionId !== null
           && controller.getState().sessionId === outcome.sessionId) {
           // A successful active move can change the image base while
-          // retaining the same FileSession and editor history.
+          // retaining the same FileSession.
           imageLocationRevisionRef.current += 1
           setImageLocationRevision(imageLocationRevisionRef.current)
         }

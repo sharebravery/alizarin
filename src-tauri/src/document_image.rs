@@ -33,7 +33,7 @@ pub(crate) fn read_document_image(
     (active_path().as_ref() == Some(&path)).then_some(raster)
 }
 
-/// Parse and lexically resolve a local image reference without opening it.
+/// Parse and resolve a local image reference without opening it.
 /// The caller still owns the preview or rewrite operation, and must not
 /// treat the resulting path as authority to follow links or open a network host.
 pub(crate) fn resolve_local_image_path(parent: &Path, source: &str) -> Option<PathBuf> {
@@ -82,12 +82,43 @@ pub(crate) fn resolve_local_image_path(parent: &Path, source: &str) -> Option<Pa
     {
         return None;
     }
+    if !path.is_absolute()
+        && (path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))))
+    {
+        return None;
+    }
+    resolve_validated_path(parent, path)
+}
+
+#[cfg(unix)]
+fn resolve_validated_path(parent: &Path, path: PathBuf) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return Some(path);
+    }
+    // The document parent is canonical. Leading dot segments can be applied
+    // there, but Unix resolves an image path's own directory before its "..".
+    let mut resolved = parent.to_path_buf();
+    let mut parts = path.components();
+    loop {
+        let remaining = parts.as_path();
+        match parts.next() {
+            Some(Component::CurDir) => {}
+            Some(Component::ParentDir) => {
+                resolved.pop();
+            }
+            _ => {
+                resolved.push(remaining);
+                return resolved.is_absolute().then_some(resolved);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn resolve_validated_path(parent: &Path, path: PathBuf) -> Option<PathBuf> {
     let absolute = if path.is_absolute() {
         path
     } else {
-        if path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))) {
-            return None;
-        }
         parent.join(path)
     };
     let mut resolved = PathBuf::new();
@@ -107,11 +138,9 @@ pub(crate) fn resolve_local_image_path(parent: &Path, source: &str) -> Option<Pa
             }
             Component::RootDir => resolved.push(component.as_os_str()),
             Component::Normal(name) => {
-                if cfg!(windows) {
-                    let filename = name.to_str()?;
-                    if filename.ends_with([' ', '.']) || filename.contains(':') {
-                        return None;
-                    }
+                let filename = name.to_str()?;
+                if filename.ends_with([' ', '.']) || filename.contains(':') {
+                    return None;
                 }
                 resolved.push(name);
             }
@@ -334,5 +363,24 @@ mod tests {
         assert!(read_raster(&root.join("wrong.jpg")).is_none());
         fs::remove_dir_all(root).unwrap();
         fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_segment_after_an_alias_uses_the_linked_directory() {
+        use std::os::unix::fs::symlink;
+        let root = scratch();
+        let notes = root.join("notes");
+        let media = root.join("media");
+        fs::create_dir(&notes).unwrap();
+        fs::create_dir_all(media.join("album")).unwrap();
+        symlink(media.join("album"), notes.join("album")).unwrap();
+        fs::write(notes.join("image.png"), b"not the linked raster").unwrap();
+        fs::write(media.join("image.png"), PNG).unwrap();
+
+        let reference = resolve_local_image_path(&notes, "album/../image.png").unwrap();
+        let expected = format!("data:image/png;base64,{}", STANDARD.encode(PNG));
+        assert_eq!(read_raster(&reference).as_deref(), Some(expected.as_str()));
+        fs::remove_dir_all(root).unwrap();
     }
 }
