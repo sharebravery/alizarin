@@ -72,6 +72,7 @@ and publishes an Actions artifact for repository members. Open the run and
 download `alizarin-ubuntu-24.04-x64-attempt-*` before the 90-day retention
 period ends. The archive includes `Alizarin-vX.Y.Z-ubuntu-24.04-amd64.deb`,
 `SHA256SUMS` and the package, installation and desktop verification logs.
+The run also retains a separate WebdriverIO log artifact.
 The Ubuntu preview runs independently of the tag release workflow.
 [Ubuntu preview runs](https://github.com/sharebravery/alizarin/actions/workflows/ubuntu-preview.yml)
 

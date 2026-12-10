@@ -25,7 +25,7 @@ local `.md` or `.markdown` file.
 
 ## Download
 
-The desktop preview is available for **Apple Silicon**. It targets macOS 14
+The macOS preview is available for **Apple Silicon**. It targets macOS 14
 or later. Desktop testing has been on macOS 26.6.
 Download the macOS arm64 ZIP and `SHA256SUMS` from the same release, run
 `shasum -a 256 -c SHA256SUMS`, then extract `Alizarin.app` from the ZIP.
@@ -49,13 +49,18 @@ sudo apt install ./Alizarin-v0.1.0-ubuntu-24.04-amd64.deb
 
 Use **Open With → Alizarin** for local Markdown files. The default Workspace is
 `Alizarin` inside your Documents folder when available, or `~/Alizarin` otherwise.
-**Settings → Workspace Folder** shows the active path and lets you choose a
-different folder for the next launch. To uninstall the app, run
+Use **Settings → Workspace Folder** to choose a different folder for the
+next launch. To uninstall the app, run
 `sudo apt remove alizarin`.
 
 Desktop verification uses real Ubuntu 24.04 packages and WebKitGTK 4.1 on an
-Xvfb X11 display with D-Bus. See the run's attached logs for verified behavior.
-GNOME Wayland and IME acceptance remain pending.
+Xvfb X11 display with D-Bus. The preview verifies installation, first writing
+and text paste, Workspace fallback, and cold and warm Markdown opens through
+the installed desktop entry. The run's logs record the rest of the desktop checks.
+
+Image clipboard import failed on Ubuntu's WebKitGTK 2.52.6. Upstream released
+an in-memory image clipboard fix in WebKitGTK 2.54.1. GNOME Wayland and IME
+acceptance remain pending. [WebKitGTK 2.54.1 release notes](https://webkitgtk.org/2026/10/02/webkitgtk2.54.1-released.html)
 
 ## Preview or run locally
 

@@ -47,7 +47,10 @@ binary="$stage/stock/usr/bin/alizarin"
 objdump -p "$binary" | awk '$1 == "NEEDED" { print $2 }' > "$stage/needed"
 ldd "$binary" > "$stage/ldd"
 cat "$stage/ldd"
-! grep -F 'not found' "$stage/ldd"
+if grep -Fq 'not found' "$stage/ldd"; then
+  echo "The production binary has unresolved shared libraries." >&2
+  exit 1
+fi
 # The deb uses Ubuntu's shared libraries. Include the copyright notices of the
 # directly linked packages and record their build-runner versions.
 while IFS= read -r library; do

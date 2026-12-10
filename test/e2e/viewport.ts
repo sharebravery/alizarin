@@ -42,7 +42,8 @@ export async function readViewport(): Promise<{ width: number; height: number }>
  * macOS host - the confirmed broken embedded-WebDriver path where Set Window
  * Rect is interpreted in physical pixels - does a driver-compatibility
  * fallback scale the request by `devicePixelRatio` and verify again.
- * Windows/WebView2 must never multiply by DPR.
+ * Linux/WebKitGTK includes the native menubar in Set Window Rect, so adjust
+ * by the measured viewport difference. Windows/WebView2 uses the request as is.
  */
 export async function setLogicalViewport(
   width: number,
@@ -50,7 +51,8 @@ export async function setLogicalViewport(
 ): Promise<void> {
   // 1) Standard WebDriver semantics: logical/CSS px.
   await browser.setWindowSize(width, height)
-  const reached = await viewportMatches(width, height)
+  const viewport = await readViewport()
+  const reached = viewport.width === width && viewport.height === height
 
   // 2) macOS embedded WebDriver compatibility fallback (confirmed broken path):
   //    the driver applies the rect in physical pixels, so scale by DPR. This
@@ -58,6 +60,11 @@ export async function setLogicalViewport(
   if (!reached && process.platform === 'darwin') {
     const dpr = await browser.execute(() => window.devicePixelRatio)
     await browser.setWindowSize(Math.round(width * dpr), Math.round(height * dpr))
+  } else if (!reached && process.platform === 'linux') {
+    await browser.setWindowSize(
+      width + (width - viewport.width),
+      height + (height - viewport.height),
+    )
   }
 
   // 3) Verify the final CSS viewport; fail loudly if it cannot be reached.

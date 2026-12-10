@@ -176,9 +176,9 @@ fn resolve_linux_default_workspace(
     home: Option<&Path>,
 ) -> Result<PathBuf, WorkspaceError> {
     let conventional_documents = home.map(|path| path.join("Documents"));
-    let documents = documents.filter(|path| path.is_absolute()).or_else(|| {
-        conventional_documents.as_deref().filter(|path| path.is_dir())
-    });
+    let documents = documents
+        .filter(|path| path.is_absolute())
+        .or_else(|| conventional_documents.as_deref().filter(|path| path.is_dir()));
     let mut documents_error = None;
     if let Some(path) = documents {
         match resolve_writable_workspace_under(path) {
@@ -187,7 +187,9 @@ fn resolve_linux_default_workspace(
         }
     }
     let home = home.filter(|path| path.is_absolute()).ok_or_else(|| {
-        documents_error.unwrap_or_else(|| WorkspaceError::resolution_failed("cannot resolve home directory"))
+        documents_error.unwrap_or_else(|| {
+            WorkspaceError::resolution_failed("cannot resolve home directory")
+        })
     })?;
     resolve_writable_workspace_under(home)
 }
@@ -208,8 +210,13 @@ fn resolve_writable_workspace_under(base: &Path) -> Result<PathBuf, WorkspaceErr
 #[cfg(target_os = "linux")]
 fn linux_workspace_is_accessible(path: &Path) -> bool {
     use rustix::fs::{accessat, Access, AtFlags, CWD};
-    accessat(CWD, path, Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK, AtFlags::EACCESS)
-        .is_ok()
+    accessat(
+        CWD,
+        path,
+        Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK,
+        AtFlags::EACCESS,
+    )
+    .is_ok()
 }
 
 /// Core directory creation and canonicalization given a base documents directory.
@@ -240,7 +247,9 @@ pub fn resolve_workspace_runtime_at(
     base_documents_dir: &Path,
     configured_folder: Option<&Path>,
 ) -> Result<WorkspaceRuntime, WorkspaceError> {
-    resolve_workspace(configured_folder, || resolve_default_workspace_dir_at(base_documents_dir))
+    resolve_workspace(configured_folder, || {
+        resolve_default_workspace_dir_at(base_documents_dir)
+    })
 }
 
 fn resolve_workspace(
@@ -279,7 +288,11 @@ mod tests {
     fn linux_default_uses_documents_when_available_and_home_when_missing() {
         let home = std::env::temp_dir().join(format!("alizarin-home-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&home).unwrap();
-        assert_eq!(resolve_linux_default_workspace(None, Some(&home)).unwrap(), home.join("Alizarin"));
+        let home = canonicalize_existing(&home).unwrap();
+        assert_eq!(
+            resolve_linux_default_workspace(None, Some(&home)).unwrap(),
+            home.join("Alizarin")
+        );
         assert!(!home.join("Documents").exists());
         let documents = home.join("文档");
         assert_eq!(

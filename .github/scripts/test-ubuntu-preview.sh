@@ -14,7 +14,7 @@ if [[ -z "${2:-}" ]]; then
   test -x /usr/bin/alizarin
   test -r /usr/share/doc/alizarin/Third-Party-Notices/native-licenses.md
   failures=0
-  for group in ingress workspace editor file-manager; do
+  for group in ingress workspace editor drag print file-manager; do
     dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash "$script" "$output" "$group" ||
       failures=$((failures + 1))
   done
@@ -48,13 +48,24 @@ gsettings set org.gnome.desktop.interface toolkit-accessibility true
 app_log="$output/app-$group.log"
 touch "$app_log"
 openbox > "$output/window-manager-$group.log" 2>&1 &
-trap 'status=$?; if (( status )); then scrot -o "$output/desktop-failure-$group.png" || true; visible_windows="$(xdotool search --onlyvisible --name . 2>/dev/null || true)"; printf "Visible X11 windows: %s\n" "$visible_windows"; cat "$app_log"; fi; jobs -pr | xargs -r kill; rm -rf "$fixture"' EXIT
+cleanup() {
+  local status=$?
+  if (( status )); then
+    scrot -o "$output/desktop-failure-$group.png" || true
+    /usr/bin/timeout 5s /usr/bin/python3 "$script_dir/find-desktop-control.py" '.*' '.*' --list \
+      > "$output/desktop-controls-$group.txt" || true
+    cat "$app_log"
+  fi
+  jobs -pr | xargs -r kill 2>/dev/null || true
+  rm -rf "$fixture"
+}
+trap cleanup EXIT
 echo "Testing $group with the installed production binary on $(. /etc/os-release && printf '%s' "$PRETTY_NAME"), $(uname -m), Xvfb X11 with Openbox and a dedicated D-Bus session."
 
 wait_for() {
-  local description="$1"
+  local description="$1" deadline=$((SECONDS + 30))
   shift
-  for ((i = 0; i < 120; i++)); do
+  while (( SECONDS < deadline )); do
     if "$@"; then
       echo "$description"
       return
@@ -124,10 +135,31 @@ editor)
   doc="$(grep -rlFx 'First writing on Ubuntu' "$HOME/Alizarin")"
   xclip -selection clipboard -i -t image/png < "$script_dir/../../build/icon.png"
   xdotool key End Return ctrl+v
-  wait_for "The native clipboard absorbed a PNG and saved its Markdown reference." \
-    grep -Eq '^!\[.*\]\(.*\.png\)' "$doc"
+  if ! wait_for "The native clipboard absorbed a PNG and saved its Markdown reference." \
+    grep -Eq '!\[.*\]\(.*\.png\)' "$doc"; then
+    cp "$doc" "$output/image-clipboard-result.md"
+    scrot -o "$output/image-clipboard-result.png"
+    webkit="$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+    # The Ubuntu build below reproduces upstream WebKitGTK bug 325114.
+    # Keep the positive assertion for packages with the clipboard fix.
+    if [[ "$webkit" != 2.52.6-0ubuntu0.24.04.2 ]] ||
+       ! control alizarin '^Image unavailable$'; then
+      exit 1
+    fi
+    echo "Known preview limitation: WebKitGTK $webkit did not import the PNG from the clipboard (WebKit bug 325114)."
+  fi
 
-  # Drag a second real image from Thunar into the production WebKit canvas.
+  close_active
+  wait_for "The edited document closed normally." app_stopped
+  ;;
+drag)
+  launch
+  wait_for "The editor opened for external drag." app_window
+  xdotool windowactivate --sync "$(app_window)" type 'Drag destination'
+  doc="$HOME/Alizarin/Untitled.md"
+  wait_for "The drag destination was saved." grep -Fx 'Drag destination' "$doc"
+
+  # Drag a real file from Thunar's first icon into the saved document.
   mkdir "$fixture/drop source"
   cp "$script_dir/../../build/icon.png" "$fixture/drop source/drag sample.png"
   window="$(app_window)"
@@ -136,24 +168,30 @@ editor)
   wait_for "Thunar opened the external image folder." thunar_window
   manager="$(thunar_window)"
   xdotool windowsize "$manager" 500 630 windowmove "$manager" 20 80 windowactivate --sync "$manager"
-  wait_for "Thunar exposed the external image icon." control thunar 'drag sample' 'icon|table cell|list item'
-  read -r image_x image_y <<< "$(control thunar 'drag sample' 'icon|table cell|list item')"
-  xdotool mousemove --sync "$image_x" "$image_y" mousedown 1 \
-    mousemove --sync "$((image_x + 40))" "$image_y" sleep 0.6 \
-    mousemove --sync 940 310 sleep 0.6 mouseup 1
-  two_images() {
-    [[ "$(grep -Ec '!\[.*\]\(.*\.png\)' "$doc")" -ge 2 ]]
-  }
-  wait_for "A real external file-manager drop saved a second image reference." two_images
-
-  xdotool windowactivate --sync "$window" key ctrl+p
+  # Thunar defaults to icon view in this fresh profile. The folder contains
+  # one item and the fixed window size places its icon at this client position.
+  xdotool mousemove --sync --window "$manager" 230 110 mousedown 1 \
+    mousemove --sync --window "$manager" 274 110 sleep 0.6 \
+    mousemove --sync 800 250 sleep 0.6 mouseup 1
+  wait_for "A real external file-manager drop saved an image reference." \
+    grep -Eq '!\[.*\]\(.*\.png\)' "$doc"
+  xdotool windowactivate --sync "$window" key alt+F4
+  wait_for "The external-drop session exited normally." app_stopped
+  ;;
+print)
+  launch
+  wait_for "The editor opened for PDF printing." app_window
+  window="$(app_window)"
+  xdotool windowactivate --sync "$window" type 'Printed from Alizarin on Ubuntu'
+  wait_for "The print fixture was saved." grep -Fx 'Printed from Alizarin on Ubuntu' "$HOME/Alizarin/Untitled.md"
+  xdotool key ctrl+p
   wait_for "Ctrl+P opened GTK Print to File." control alizarin '^Print to File$' 'table cell|label'
   click_control alizarin '^Print to File$' 'table cell|label' 1
   wait_for "The system print dialog offered Print." click_control alizarin '^Print$' 'push button' 1
   pdf_contains_text() {
     local pdf
     while IFS= read -r -d '' pdf; do
-      if pdftotext "$pdf" - 2>/dev/null | grep -Fq 'First writing on Ubuntu'; then
+      if pdftotext "$pdf" - 2>/dev/null | grep -F 'Printed from Alizarin on Ubuntu' >/dev/null; then
         cp "$pdf" "$output/printed-preview.pdf"
         return 0
       fi
@@ -233,7 +271,7 @@ workspace)
   scrot -o "$output/linux-reveal-menu.png"
   click_control alizarin '^在文件管理器中显示$' 'menu item' 1
   wait_for "Reveal opened the configured directory in Thunar." \
-    xdotool search --onlyvisible --all --class '^Thunar$' --name 'Chosen'
+    xdotool search --onlyvisible --name '^Chosen - Thunar$'
   xdotool windowactivate --sync "$(app_window)"
   click_control alizarin 'trash fixture\.md' 'push button' 3
   wait_for "The file was sent to the XDG Trash using the Files menu." \
@@ -254,17 +292,21 @@ file-manager)
   wait_for "The Thunar file manager opened the fixture folder." thunar_window
 
   open_with_alizarin() {
+    local uri
+    uri="$(/usr/bin/python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).as_uri())' "$1")"
+    gdbus call --session --dest org.freedesktop.FileManager1 --object-path /org/freedesktop/FileManager1 \
+      --method org.freedesktop.FileManager1.ShowItems "['$uri']" ''
     xdotool windowactivate --sync "$(thunar_window)"
-    wait_for "The Markdown icon was visible in Thunar." click_control thunar "$1" 'icon|table cell|list item' 3
+    xdotool key Menu
     if ! click_control thunar 'Alizarin' 'menu item' 1; then
       wait_for "Thunar exposed the Open With submenu." click_control thunar '^Open With$' 'menu item' 1
       wait_for "Alizarin was offered as a Markdown handler." click_control thunar 'Alizarin' 'menu item' 1
     fi
   }
-  open_with_alizarin '^Cold File\.md$'
+  open_with_alizarin "$cold"
   wait_for "Thunar Open With opened the cold file in Alizarin." opened "$cold"
   instance="$(owner)"
-  open_with_alizarin '^Warm File\.markdown$'
+  open_with_alizarin "$warm"
   wait_for "Thunar Open With forwarded the warm file into the same process." opened "$warm"
   test "$(owner)" = "$instance"
   test "$association" = "$(gio mime text/markdown | sed -n '/Default application/p')"

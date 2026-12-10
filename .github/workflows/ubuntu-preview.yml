@@ -7,11 +7,19 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   ubuntu-preview:
     if: github.repository == 'sharebravery/alizarin' && github.event.repository.private
     runs-on: ubuntu-24.04
     timeout-minutes: 55
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,7 +56,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             src-tauri/target
-          key: ubuntu-24.04-x64-rust-1.99.1-preview-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ubuntu-24.04-x64-rust-1.99.1-preview-v2-${{ hashFiles('src-tauri/Cargo.lock') }}
 
       - name: Install native license reporter
         run: |
@@ -76,6 +84,16 @@ jobs:
           bash .github/scripts/test-ubuntu-preview.sh "$RUNNER_TEMP/alizarin-preview" \
             2>&1 | tee "$RUNNER_TEMP/alizarin-preview/desktop.log"
 
+      - name: Retain the deb, checksum and installed-app logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: alizarin-ubuntu-24.04-x64-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alizarin-preview/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
       - name: Run frontend checks
         if: ${{ !cancelled() }}
         run: pnpm typecheck && pnpm test
@@ -91,17 +109,18 @@ jobs:
       - name: Run focused WebKitGTK WebdriverIO coverage
         if: ${{ !cancelled() }}
         run: |
-          pnpm tauri build --debug --no-bundle --features e2e --config src-tauri/tauri.e2e.conf.json -- --locked
+          pnpm tauri build --debug --no-bundle --features e2e --config src-tauri/tauri.e2e.conf.json -- --locked \
+            2>&1 | tee "$RUNNER_TEMP/alizarin-preview/wdio-build.log"
           dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' \
             pnpm exec wdio run ./wdio.conf.ts --spec test/e2e/linux-preview.spec.ts \
             2>&1 | tee "$RUNNER_TEMP/alizarin-preview/wdio.log"
 
-      - name: Retain the deb, checksum and verification logs
+      - name: Retain the WebdriverIO logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: alizarin-ubuntu-24.04-x64-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/alizarin-preview/
+          name: alizarin-ubuntu-24.04-x64-wdio-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alizarin-preview/wdio*.log
           if-no-files-found: error
           compression-level: 0
           retention-days: 90
