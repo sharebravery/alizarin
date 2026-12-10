@@ -101,7 +101,8 @@ The release job runs `cargo check --locked --all-targets` for
 frozen pnpm and Cargo locks. It downloads its own release ZIP and silently
 installs it in a temporary directory. The job verifies the NSIS setup
 version, current-user registration, WebView2 Runtime registration, and
-the installed x64 executable's version and hash. When the runner has an
+the installed x64 executable's version and hash against the NSIS payload.
+When the runner has an
 interactive desktop, it checks the installed WebView2 editor window and
 normal process exit. See the Windows job log for the recorded outcome.
 Hosted Windows Server 2025 coverage leaves physical Windows 11 acceptance

@@ -1,7 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Tag,
-    [Parameter(Mandatory)][string]$Archive,
-    [Parameter(Mandatory)][string]$BuiltExecutable
+    [Parameter(Mandatory)][string]$Archive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,7 +22,7 @@ function Assert-PE($Path, $Machine) {
     if ($version.ProductName -ne 'Alizarin' -or $version.ProductVersion -ne $Tag.Substring(1)) {
         throw "Unexpected product name or version in ${Path}: $($version.ProductName) $($version.ProductVersion)."
     }
-    Write-Host ('Verified PE machine 0x{0:X4}, {1} {2}: {3}' -f $Machine, $version.ProductName, $version.ProductVersion, $Path)
+    Write-Host ('Verified PE machine 0x{0:X4}, {1} {2}: {3}' -f $actualMachine, $version.ProductName, $version.ProductVersion, $Path)
 }
 
 $stage = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))).FullName
@@ -64,9 +63,15 @@ try {
 
     $installed = Join-Path $install 'alizarin.exe'
     Assert-PE $installed 0x8664
-    if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $BuiltExecutable).Hash) {
-        throw 'The installer payload differs from the production executable.'
+    # Tauri adds NSIS metadata to the bundled binary and restores the Cargo output.
+    $payload = Join-Path $stage 'payload'
+    & (Join-Path $env:ProgramFiles '7-Zip/7z.exe') e $setup "-o$payload" alizarin.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the NSIS payload for comparison.' }
+    $installedHash = (Get-FileHash -LiteralPath $installed).Hash
+    if ($installedHash -ne (Get-FileHash -LiteralPath (Join-Path $payload 'alizarin.exe')).Hash) {
+        throw 'The installed executable differs from the NSIS payload.'
     }
+    Write-Host "Installed executable SHA-256 matches the NSIS payload: $installedHash"
 
     $webviewVersions = foreach ($key in @(
         'HKLM:/SOFTWARE/WOW6432Node/Microsoft/EdgeUpdate/Clients/{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'

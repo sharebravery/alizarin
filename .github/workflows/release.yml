@@ -178,8 +178,7 @@ jobs:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: |
           .github/scripts/verify-windows-package.ps1 -Tag $env:RELEASE_TAG `
-            -Archive "$env:RUNNER_TEMP/alizarin-download/Alizarin-$env:RELEASE_TAG-windows-x64.zip" `
-            -BuiltExecutable "$env:GITHUB_WORKSPACE/src-tauri/target/x86_64-pc-windows-msvc/release/alizarin.exe"
+            -Archive "$env:RUNNER_TEMP/alizarin-download/Alizarin-$env:RELEASE_TAG-windows-x64.zip"
 
   assemble:
     name: Verify and assemble both release downloads
