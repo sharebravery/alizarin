@@ -48,6 +48,7 @@ let root: Root
 let onRecoveryError: ReturnType<typeof vi.fn>
 
 type SidebarCallbacks = {
+  refreshOnFocus?: boolean
   onRenameEntry?: ReturnType<typeof vi.fn>
   onMoveEntry?: ReturnType<typeof vi.fn>
   onTrashActiveDocument?: ReturnType<typeof vi.fn>
@@ -80,6 +81,7 @@ function renderSidebar(
     root.render(
       <SidebarProvider>
         <FilesSidebar
+          refreshOnFocus={callbacks.refreshOnFocus}
           sessionId={sessionId}
           revealPlan={callbacks.revealPlan}
           onRevealHandled={callbacks.onRevealHandled}
@@ -692,6 +694,75 @@ describe('FilesSidebar', () => {
     }))
     expect(fileRow('sub/nested.md')).toBe(nested)
     expect(folderRow('sub/Archive')).not.toBeNull()
+  })
+
+  it('discards a delayed focus listing after a rename has begun', async () => {
+    const listing = deferred<ListFolderChildrenResult>()
+    let refresh = false
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        return refresh ? listing.promise : Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, { refreshOnFocus: true })
+    await flush()
+    refresh = true
+    act(() => window.dispatchEvent(new FocusEvent('focus')))
+    expect(mockedInvoke.mock.calls.filter(([command]) => command === 'list_folder_children')).toHaveLength(2)
+
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    act(() => menuItem('Rename')!.click())
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    expect(document.activeElement).toBe(input)
+    act(() => setInputValue(input, 'selected name'))
+
+    await act(async () => listing.resolve({ kind: 'children', children: [ROOT_A_CHILDREN[0]] }))
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('selected name')
+  })
+
+  it.each([true, false])('hands focus to the parent only if the removed row is still focused (%s)', async (recoverFocus) => {
+    const listing = deferred<ListFolderChildrenResult>()
+    let refresh = false
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        if (args?.parentEntryId === 'sub') return refresh ? listing.promise : Promise.resolve(SUB_CHILDREN)
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, { refreshOnFocus: true })
+    await flush()
+    const parent = folderRow('sub')!
+    act(() => parent.click())
+    await flush()
+    const outside = document.createElement('button')
+    container.appendChild(outside)
+    const windowFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const parentBounds = vi.spyOn(parent, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 80, 20))
+    try {
+      act(() => fileRow('sub/nested.md')!.focus())
+      refresh = true
+      act(() => window.dispatchEvent(new FocusEvent('focus')))
+      await flush()
+      if (!recoverFocus) act(() => outside.focus())
+
+      await act(async () => listing.resolve({ kind: 'children', children: [SUB_CHILDREN.children[1]] }))
+      expect(fileRow('sub/nested.md')).toBeNull()
+      expect(document.activeElement).toBe(recoverFocus ? parent : outside)
+    } finally {
+      parentBounds.mockRestore()
+      windowFocus.mockRestore()
+    }
   })
 
   it('cancels inline create on Escape or blur and keeps invalid extensions inline', async () => {

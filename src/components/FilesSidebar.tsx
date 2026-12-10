@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -146,7 +147,6 @@ type PointerDropCandidate = {
   kind: 'folder' | 'file' | 'root'
 }
 
-const ROOT_BRANCH = '__root__'
 const POINTER_DRAG_THRESHOLD_PX = 4
 
 function compactFolderCopy(kind: string): string {
@@ -293,8 +293,11 @@ export function FilesSidebar({
 
   const generationRef = useRef(0)
   const snapshotRequestRef = useRef(0)
-  const branchRequestRef = useRef(new Map<string, symbol>())
+  const branchRequestRef = useRef(new Map<string | null, symbol>())
   const focusRefreshRef = useRef(false)
+  const treeRef = useRef<HTMLUListElement>(null)
+  const treeInteractionRef = useRef(0)
+  const quietFocusRef = useRef<(RemovedTreeRowFocus & { canPublish: () => boolean }) | null>(null)
   const inlineEditRef = useRef<InlineEdit | null>(null)
   const inlineCommitRef = useRef(false)
   const pointerGestureRef = useRef<PointerDragGesture | null>(null)
@@ -304,6 +307,16 @@ export function FilesSidebar({
   } | null>(null)
 
   inlineEditRef.current = inlineEdit
+
+  useLayoutEffect(() => {
+    const restore = quietFocusRef.current
+    quietFocusRef.current = null
+    if (!restore || !restore.canPublish() || restore.previous.isConnected) return
+    const doc = restore.previous.ownerDocument
+    if (!doc.hasFocus() || doc.activeElement !== doc.body) return
+    const target = [...restore.fallbacks, rootMenuFocusRef?.current].find(visibleFocusTarget)
+    target?.focus({ preventScroll: true })
+  }, [childrenByParent, folder, rootMenuFocusRef])
 
   const refreshActiveEntry = useCallback(async (): Promise<
     Extract<FolderSnapshot, { kind: 'ready' }> | null
@@ -339,12 +352,13 @@ export function FilesSidebar({
     async (
       parentId: string | null,
       generation = generationRef.current,
-      quiet = false,
+      canPublishQuietly?: () => boolean,
     ): Promise<FolderChild[] | null> => {
-      const key = parentId ?? ROOT_BRANCH
       const request = Symbol()
-      branchRequestRef.current.set(key, request)
-      if (parentId !== null && !quiet) {
+      branchRequestRef.current.set(parentId, request)
+      const ownsRequest = () => generationRef.current === generation && branchRequestRef.current.get(parentId) === request
+      const canPublish = () => ownsRequest() && (canPublishQuietly?.() ?? true)
+      if (parentId !== null && !canPublishQuietly) {
         setLoadingParents((previous) => new Set(previous).add(parentId))
         setParentErrors((previous) => {
           const next = new Map(previous)
@@ -357,11 +371,10 @@ export function FilesSidebar({
         const result = await platform.folders.listFolderChildren(
           parentId ?? undefined,
         )
-        if (
-          generationRef.current !== generation ||
-          branchRequestRef.current.get(key) !== request
-        ) {
-          return null
+        if (!canPublish()) return null
+        if (canPublishQuietly) {
+          const restore = removedTreeRowFocus(treeRef.current, parentId, result.children)
+          if (restore) quietFocusRef.current = { ...restore, canPublish: canPublishQuietly }
         }
         if (parentId === null) {
           const current = folderRef.current
@@ -377,7 +390,7 @@ export function FilesSidebar({
               ? previous
               : new Map(previous).set(parentId, result.children),
           )
-          if (quiet) {
+          if (canPublishQuietly) {
             setParentErrors((previous) => {
               if (!previous.has(parentId)) return previous
               const next = new Map(previous)
@@ -388,17 +401,12 @@ export function FilesSidebar({
         }
         return result.children
       } catch (error) {
-        if (
-          generationRef.current !== generation ||
-          branchRequestRef.current.get(key) !== request
-        ) {
-          return null
-        }
+        if (!canPublish()) return null
         if (isRecoveryError(error)) {
           onRecoveryError()
           return null
         }
-        if (quiet) return null
+        if (canPublishQuietly) return null
         const copy = compactFolderCopy(errorKind(error, 'read-failed'))
         if (parentId === null) {
           setFolderError(copy)
@@ -407,12 +415,9 @@ export function FilesSidebar({
         }
         return null
       } finally {
-        if (
-          generationRef.current === generation &&
-          branchRequestRef.current.get(key) === request
-        ) {
-          branchRequestRef.current.delete(key)
-          if (parentId !== null) {
+        if (ownsRequest()) {
+          branchRequestRef.current.delete(parentId)
+          if (parentId !== null && !canPublishQuietly) {
             setLoadingParents((previous) => {
               if (!previous.has(parentId)) return previous
               const next = new Set(previous)
@@ -432,12 +437,8 @@ export function FilesSidebar({
       generation: number,
     ): Promise<void> => {
       if (generationRef.current !== generation) return
-      const unique = new Map<string, string | null>()
-      for (const parentId of parentIds) {
-        unique.set(parentId ?? ROOT_BRANCH, parentId)
-      }
       await Promise.all(
-        [...unique.values()].map((parentId) =>
+        [...new Set(parentIds)].map((parentId) =>
           refreshParent(parentId, generation),
         ),
       )
@@ -463,10 +464,12 @@ export function FilesSidebar({
           branchRequestRef.current.size > 0) return
 
       const generation = generationRef.current
-      const isCurrent = () => active && generationRef.current === generation && canRefreshTree()
+      const interaction = treeInteractionRef.current
+      const isCurrent = () => active && generationRef.current === generation &&
+        treeInteractionRef.current === interaction && canRefreshTree()
       focusRefreshRef.current = true
       try {
-        const rootChildren = await refreshParent(null, generation, true)
+        const rootChildren = await refreshParent(null, generation, isCurrent)
         if (!rootChildren || !isCurrent()) return
 
         // Follow only expanded folders still present in the latest listing.
@@ -475,7 +478,7 @@ export function FilesSidebar({
         for (const entry of queue) {
           if (!isCurrent()) return
           if (getExpandedChildren([entry]).length === 0 || branchRequestRef.current.has(entry.id)) continue
-          const children = await refreshParent(entry.id, generation, true)
+          const children = await refreshParent(entry.id, generation, isCurrent)
           if (children && isCurrent()) queue.push(...getExpandedChildren(children))
         }
         if (isCurrent()) await refreshActiveEntry()
@@ -694,6 +697,7 @@ export function FilesSidebar({
 
   const beginCreate = useCallback(
     (kind: 'create-file' | 'create-folder', parentId: string | null) => {
+      treeInteractionRef.current += 1
       inlineCommitRef.current = false
       setEntryError(null)
       setInlineEdit({
@@ -714,6 +718,7 @@ export function FilesSidebar({
   )
 
   const beginRename = useCallback((entry: FolderChild, parentId: string | null) => {
+    treeInteractionRef.current += 1
     inlineCommitRef.current = false
     setEntryError(null)
     setInlineEdit({
@@ -983,6 +988,7 @@ export function FilesSidebar({
       sourceParent: string | null,
     ) => {
       if (event.button !== 0 || !event.isPrimary || isMacContextClick(event)) return
+      treeInteractionRef.current += 1
       const source: DragSource = {
         entryId: entry.id,
         kind: entry.kind,
@@ -1246,7 +1252,7 @@ export function FilesSidebar({
             {folderError !== null ? (
               <InlineError testId="files-error">{folderError}</InlineError>
             ) : null}
-            <SidebarMenu data-testid="files-tree">
+            <SidebarMenu ref={treeRef} data-testid="files-tree">
               {folder.children.map((child) => (
                 <SidebarMenuItem key={child.id}>
                   <FileTreeNode
@@ -1593,6 +1599,43 @@ function InlineEditorRow({
       {content}
     </SidebarMenuButton>
   )
+}
+
+type RemovedTreeRowFocus = {
+  previous: HTMLElement
+  fallbacks: Array<HTMLElement | null>
+}
+
+function removedTreeRowFocus(
+  tree: HTMLElement | null,
+  parentId: string | null,
+  children: readonly FolderChild[],
+): RemovedTreeRowFocus | null {
+  const rowSelector = '[data-entry-id]'
+  const focused = tree?.ownerDocument.activeElement
+  if (!(focused instanceof HTMLElement) || !tree?.contains(focused) || !focused.matches(rowSelector)) return null
+
+  const rowOf = (item: Element | null) => item?.querySelector<HTMLElement>(rowSelector) ?? null
+  for (let item = focused.closest('li'); item && tree.contains(item);) {
+    const parentItem = item.parentElement === tree ? null : item.parentElement?.closest('li') ?? null
+    const parent = rowOf(parentItem)
+    if ((parent?.dataset.entryId ?? null) === parentId) {
+      const survivors = new Set(children.map(({ id }) => id))
+      const row = rowOf(item)
+      if (!row?.dataset.entryId || survivors.has(row.dataset.entryId)) return null
+
+      function adjacent(direction: 'nextElementSibling' | 'previousElementSibling') {
+        for (let sibling = item?.[direction]; sibling; sibling = sibling[direction]) {
+          const candidate = rowOf(sibling)
+          if (candidate?.dataset.entryId && survivors.has(candidate.dataset.entryId)) return candidate
+        }
+        return null
+      }
+      return { previous: focused, fallbacks: [parent, adjacent('nextElementSibling'), adjacent('previousElementSibling')] }
+    }
+    item = parentItem
+  }
+  return null
 }
 
 function visibleFocusTarget(target: HTMLElement | null | undefined): target is HTMLElement {

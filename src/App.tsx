@@ -1031,29 +1031,44 @@ function App() {
   }, [searchPanel])
 
   const [imageNotice, setImageNotice] = useState<{
-    kind: 'pending' | Exclude<ImageImportOutcome, 'inserted'>
+    kind: 'pending' | 'busy' | Exclude<ImageImportOutcome, 'inserted'>
     input: ImageInput['kind']
     current: () => boolean
   } | null>(null)
-  const imageNoticePending = useRef(false)
+  const imageNoticePending = useRef<(() => boolean) | null>(null)
   const visibleImageNotice = imageNotice?.current() ? imageNotice : null
   const runImageImport = useCallback((anchor: ImageAnchor, input: ImageInput['kind'], load: () => Promise<ImageInput>) => {
     const canInteract = () => isReadyRef.current && !quitAttemptRef.current && !blockingDialogOpenRef.current
     const controller = controllerRef.current
-    if (!controller || !canInteract() || imageNoticePending.current) {
+    if (!controller || !canInteract()) {
       anchor.release?.()
+      return
+    }
+    const pending = imageNoticePending.current
+    if (pending) {
+      anchor.release?.()
+      if (pending()) setImageNotice({ kind: 'busy', input, current: pending })
       return
     }
     const sameDocument = controller.captureImageDocument()
     const current = () => controllerRef.current === controller && sameDocument()
-    imageNoticePending.current = true
+    imageNoticePending.current = current
     setImageNotice({ kind: 'pending', input, current })
-    void controller.importImages(anchor, load, canInteract).then((outcome) => {
-      imageNoticePending.current = false
-      setImageNotice(current() && controller.getState().transitionState === 'idle' && outcome !== 'inserted'
-        ? { kind: outcome, input, current }
-        : null)
-    })
+    const finish = (outcome: ImageImportOutcome) => {
+      if (imageNoticePending.current !== current) return
+      imageNoticePending.current = null
+      if (!current() || controller.getState().transitionState !== 'idle') {
+        setImageNotice(null)
+        return
+      }
+      setImageNotice((notice) => {
+        if (outcome !== 'inserted') return { kind: outcome, input, current }
+        return notice?.current === current && notice.kind === 'busy'
+          ? { ...notice, kind: 'superseded' }
+          : null
+      })
+    }
+    void controller.importImages(anchor, load, canInteract).then(finish, () => finish('write-failed'))
   }, [])
 
   const handlePasteImages = useCallback((anchor: ImageAnchor, files: readonly File[]) => {
@@ -1914,6 +1929,10 @@ function App() {
               <EditorNoticeBanner
                 testId="image-import-notice"
                 message={visibleImageNotice?.kind === 'pending' ? text('Inserting image…')
+                  : visibleImageNotice?.kind === 'busy'
+                    ? text(visibleImageNotice.input === 'clipboard'
+                        ? 'Wait for the current image to finish inserting, then paste again.'
+                        : 'Wait for the current image to finish inserting, then drag it in again.')
                   : visibleImageNotice?.kind === 'invalid-image' ? text('Choose a supported local image under 8 MB.')
                   : visibleImageNotice?.kind === 'write-failed'
                     ? text(visibleImageNotice.input === 'clipboard'

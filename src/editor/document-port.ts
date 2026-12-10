@@ -70,6 +70,8 @@ export class MilkdownDocumentPort implements DocumentPort {
       const view = ctx.get(editorViewCtx)
       if (view.composing) return null
       const { doc, selection } = view.state
+      const unchangedSelection = () => view.state.doc === doc && view.state.selection === selection
+      const requiresOriginalSelection = !point && selection.ranges.length > 1
       let range: ImageInsertionRange = { from: selection.from, to: selection.to }
       if (point) {
         const box = view.dom.getBoundingClientRect()
@@ -84,7 +86,8 @@ export class MilkdownDocumentPort implements DocumentPort {
       const target = () => userEditKey.getState(view.state)?.get(id)
       const remove: ImageTargetUpdate = { id }
       view.dispatch(view.state.tr.setMeta(userEditKey, { id, range } satisfies ImageTargetUpdate))
-      const current = () => !this.destroyed && this.editable && !view.composing && target() !== undefined
+      const current = () => !this.destroyed && this.editable && !view.composing &&
+        target() !== undefined && (!requiresOriginalSelection || unchangedSelection())
       return {
         current,
         insert(sources) {
@@ -94,13 +97,19 @@ export class MilkdownDocumentPort implements DocumentPort {
           const image = state.schema.nodes.image
           if (!image || !destination || !sources.length) return false
           const content = Fragment.fromArray(sources.map((src) => image.create({ src, alt: '', title: '' })))
+          const inserted = new Slice(content, 0, 0)
+          const keepNormalCaret = unchangedSelection() && view.hasFocus()
           const tr = closeHistory(state.tr).setMeta(userEditKey, remove)
-          tr.replaceRange(destination.from, destination.to, new Slice(content, 0, 0))
-          if (!tr.docChanged) return false
-          if (state.doc === doc && state.selection === selection && view.hasFocus()) {
-            tr.setSelection(Selection.near(tr.doc.resolve(tr.mapping.map(destination.to, 1))))
-            tr.scrollIntoView()
+          if (!point && unchangedSelection()) {
+            tr.replaceSelection(inserted)
+          } else {
+            tr.replaceRange(destination.from, destination.to, inserted)
+            if (keepNormalCaret) {
+              tr.setSelection(Selection.near(tr.doc.resolve(tr.mapping.map(destination.to, 1))))
+            }
           }
+          if (!tr.docChanged) return false
+          if (keepNormalCaret) tr.scrollIntoView()
           view.dispatch(tr)
           return target() === undefined && view.state.doc !== state.doc
         },

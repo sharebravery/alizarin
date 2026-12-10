@@ -27,6 +27,8 @@ const simplifiedChinese: Partial<Record<string, string>> = {
   'Could not save the image beside this document. Check the folder and paste it again.': '无法将图片保存到本文档目录。请检查该文件夹后重新粘贴。',
   'Could not save the image beside this document. Check the folder and drag it in again.': '无法将图片保存到本文档目录。请检查该文件夹后重新拖入图片。',
   'Inserting image…': '正在插入图片…',
+  'Wait for the current image to finish inserting, then paste again.': '请等当前图片插入完成后再粘贴。',
+  'Wait for the current image to finish inserting, then drag it in again.': '请等当前图片插入完成后再拖入。',
   'Image insertion was canceled. Paste the image again.': '图片插入已取消。请重新粘贴图片。',
   'Image insertion was canceled. Drag the image in again.': '图片插入已取消。请重新拖入图片。',
   'Toggle sidebar': '显示或隐藏侧栏',

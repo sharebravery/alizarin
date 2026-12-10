@@ -18,6 +18,7 @@ import { editorViewCtx } from '@milkdown/kit/core'
 import { replaceAll } from '@milkdown/kit/utils'
 import { redo, undo, undoDepth } from '@milkdown/kit/prose/history'
 import { AllSelection, TextSelection } from '@milkdown/kit/prose/state'
+import { CellSelection, TableMap } from '@milkdown/kit/prose/tables'
 import {
   commonmark,
   docSchema,
@@ -261,6 +262,43 @@ describe('DocumentPort adapter', () => {
     expect(target?.insert(['assets/photo.png'])).toBe(false)
     expect(md(port)).toBe(markdown)
     target?.release?.()
+  })
+
+  it('pastes into the exact table-cell selection and rejects a changed multi-range selection', () => {
+    const markdown = '| First | Second |\n| --- | --- |\n| Left | Right |\n\nDraft\n'
+    expect(port.replaceMarkdown(markdown).ok).toBe(true)
+    const view = viewOf(handle)
+    const selectRow = () => {
+      const { doc } = view.state
+      const table = doc.firstChild!
+      const [, , left, right] = TableMap.get(table).map
+      view.dispatch(view.state.tr.setSelection(
+        new CellSelection(doc.resolve(1 + left), doc.resolve(1 + right)),
+      ))
+    }
+
+    selectRow()
+    const exactSelection = port.captureImageAnchor?.()
+    expect(exactSelection?.insert(['assets/photo.png'])).toBe(true)
+    const rewritten = md(port)
+    expect(rewritten).toContain('assets/photo.png')
+    expect(rewritten).not.toContain('Left')
+    expect(rewritten).not.toContain('Right')
+
+    expect(port.replaceMarkdown(markdown).ok).toBe(true)
+    selectRow()
+    const oldSelection = port.captureImageAnchor?.()
+    const paragraphEnd = view.state.doc.content.size - 1
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, paragraphEnd)))
+    view.dispatch(view.state.tr.insertText(' continued'))
+    const caret = view.state.selection
+    expect(oldSelection?.insert(['assets/photo.png'])).toBe(false)
+    oldSelection?.release?.()
+    expect(view.state.selection).toEqual(caret)
+    const kept = md(port)
+    expect(kept).toMatch(/Left\s+\|\s+Right/)
+    expect(kept).toContain('Draft continued')
+    expect(kept).not.toContain('assets/photo.png')
   })
 
   it('getMarkdown reads the live document', () => {
