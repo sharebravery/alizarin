@@ -37,9 +37,17 @@ pub(crate) fn read_document_image(
 /// The caller still owns the preview or rewrite operation, and must not
 /// treat the resulting path as authority to follow links or open a network host.
 pub(crate) fn resolve_local_image_path(parent: &Path, source: &str) -> Option<PathBuf> {
+    // Windows canonical paths can start with \\?\. Only the marker's question
+    // mark is part of the native path syntax. Prefix validation below still
+    // accepts only local disk roots.
+    let reference_path = if cfg!(windows) {
+        source.strip_prefix(r"\\?\").unwrap_or(source)
+    } else {
+        source
+    };
     if source.is_empty()
         || source.len() > 4096
-        || source.contains(['?', '#'])
+        || reference_path.contains(['?', '#'])
         || source.chars().any(char::is_control)
     {
         return None;
@@ -234,6 +242,10 @@ mod tests {
 
         let expected = format!("data:image/png;base64,{}", STANDARD.encode(PNG));
         let absolute = external_image.to_str().unwrap();
+        #[cfg(windows)]
+        let drive_absolute = absolute.strip_prefix(r"\\?\").unwrap();
+        #[cfg(windows)]
+        let forward_slash_absolute = drive_absolute.replace('\\', "/");
         let file_url = Url::from_file_path(&external_image).unwrap();
         let localhost_url = file_url.as_str().replacen("file://", "file://localhost", 1);
         for source in [
@@ -243,12 +255,17 @@ mod tests {
             "../other%20photo.png",
             "%2e%2e/other%20photo.png",
             absolute,
+            #[cfg(windows)]
+            drive_absolute,
+            #[cfg(windows)]
+            &forward_slash_absolute,
             file_url.as_str(),
             &localhost_url,
         ] {
-            assert_eq!(
-                read_document_image(&state, "main", id, source).as_deref(),
-                Some(expected.as_str())
+            assert!(
+                read_document_image(&state, "main", id, source).as_deref()
+                    == Some(expected.as_str()),
+                "could not preview {source:?}"
             );
             assert!(read_document_image(&state, "editor-1", id, source).is_none());
             assert!(read_document_image(&state, "main", Uuid::new_v4(), source).is_none());
@@ -263,6 +280,9 @@ mod tests {
             "file:////example.org/share/a.png",
             "//example.org/share/a.png",
             "\\\\example.org\\share\\a.png",
+            r"\\?\UNC\example.org\share\a.png",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\a.png",
+            r"\\?\C:\images\a.png?query",
             "C:a.png",
         ] {
             assert!(

@@ -1911,7 +1911,7 @@ mod tests {
             fs::write(&target, b"existing")
         }).unwrap_err();
 
-        assert!(matches!(map_rename_error(&error), FilesMutationError::Collision { .. }));
+        assert!(matches!(map_rename_error(&error), FilesMutationError::Collision { .. }), "{error:?}");
         assert_eq!(fs::read(&target).unwrap(), b"existing");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     }
@@ -2330,7 +2330,7 @@ mod tests {
             // Child rename won the race: the folder then moved with the
             // renamed child inside.
             Ok(MutationOutcome::Moved { entry_id, .. }) => {
-                assert_eq!(entry_id, "sub/y.md");
+                assert_eq!(entry_id, ["sub", "y.md"].join(MAIN_SEPARATOR_STR));
                 assert!(root.join("moved").join("y.md").is_file());
             }
             // Folder move won the race: the child's source vanished and the

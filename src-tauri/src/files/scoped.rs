@@ -260,12 +260,13 @@ mod platform {
     ) -> io::Result<(FileKey, DiskSnapshot)> {
         use fs_at::os::windows::{FileExt as _, OpenOptionsExt as _};
         use fs_at::OpenOptionsWriteMode;
-        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_WRITE};
+        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES};
 
         let stage = format!(".alizarin-move-{}.tmp", uuid::Uuid::new_v4().simple());
         let mut options = fs_at::OpenOptions::default();
         options.write(OpenOptionsWriteMode::Write).create_new(true).follow(false);
-        options.desired_access(FILE_GENERIC_WRITE | DELETE);
+        // Permissions and the publication snapshot query the staging handle.
+        options.desired_access(FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE);
         let mut file = options.open_at(dir, stage)?;
         let result = (|| {
             let result = write_staging_file(&mut file, bytes, permissions, validate)?;
