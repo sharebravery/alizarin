@@ -1,5 +1,7 @@
 # Alizarin
 
+English · [简体中文](README.zh-CN.md)
+
 Alizarin is a desktop editor for writing in Markdown. Open it and start typing.
 The page shows your formatting as you write, and every document is an ordinary
 local `.md` or `.markdown` file.
