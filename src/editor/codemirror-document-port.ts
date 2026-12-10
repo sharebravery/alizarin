@@ -25,13 +25,37 @@
  */
 
 import { isolateHistory } from '@codemirror/commands'
-import type { ImageAnchor, InsertionPoint } from './image-import'
+import { imageRangeTouched, type ImageAnchor, type ImageInsertionRange, type InsertionPoint } from './image-import'
 import type { Extension } from '@codemirror/state'
-import { Compartment, EditorState, Transaction } from '@codemirror/state'
+import { Compartment, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import type { DocumentPort, EditorReadResult, EditorResult, ImageLinkEdit, Unsubscribe } from './types'
 
 export type ExtensionsFactory = (editable: boolean) => Extension[]
+
+const updateImageTarget = StateEffect.define<{ id: symbol; range?: ImageInsertionRange } | null>()
+const imageTargets = StateField.define<ReadonlyMap<symbol, ImageInsertionRange>>({
+  create: () => new Map(),
+  update(targets, transaction) {
+    const effect = transaction.effects.find((item) => item.is(updateImageTarget))
+    if (effect?.value === null) return new Map()
+    if (!effect && (!transaction.docChanged || !targets.size)) return targets
+    const next = new Map<symbol, ImageInsertionRange>()
+    for (const [id, range] of targets) {
+      if (id === effect?.value.id) continue
+      let touched = false
+      transaction.changes.iterChangedRanges((from, to) => { touched ||= imageRangeTouched(range, from, to) })
+      if (!touched) {
+        next.set(id, {
+          from: transaction.changes.mapPos(range.from, range.from === range.to ? -1 : 1),
+          to: transaction.changes.mapPos(range.to, -1),
+        })
+      }
+    }
+    if (effect?.value.range) next.set(effect.value.id, effect.value.range)
+    return next
+  },
+})
 
 export class CodeMirrorDocumentPort implements DocumentPort {
   private view: EditorView | null = null
@@ -54,23 +78,33 @@ export class CodeMirrorDocumentPort implements DocumentPort {
       if (position === null) return null
       from = to = position
     }
-    const current = () => !this.destroyed && !view.state.readOnly && !view.composing &&
-      view.state.doc === doc && view.state.selection === selection
+    const id = Symbol()
+    const target = () => view.state.field(imageTargets).get(id)
+    const remove = updateImageTarget.of({ id })
+    view.dispatch({ effects: updateImageTarget.of({ id, range: { from, to } }) })
+    const current = () => !this.destroyed && !view.state.readOnly && !view.composing && target() !== undefined
 
     return {
       current,
       insert(sources) {
         if (!current()) return false
+        const destination = target()
+        if (!destination || !sources.length) return false
         const insert = sources.map((source) => `![](${source})`).join(' ')
+        const { state } = view
+        const keepNormalCaret = view.hasFocus && state.doc === doc && state.selection === selection
         view.dispatch({
-          changes: { from, to, insert },
-          selection: { anchor: from + insert.length },
+          changes: { ...destination, insert },
+          selection: keepNormalCaret ? { anchor: destination.from + insert.length } : undefined,
+          effects: remove,
           annotations: isolateHistory.of('full'),
           userEvent: 'input.paste',
-          scrollIntoView: true,
+          scrollIntoView: keepNormalCaret,
         })
-        view.focus()
-        return true
+        return target() === undefined && view.state.doc !== state.doc
+      },
+      release: () => {
+        if (!this.destroyed && target()) view.dispatch({ effects: remove })
       },
     }
   }
@@ -105,12 +139,12 @@ export class CodeMirrorDocumentPort implements DocumentPort {
    * synchronously, while respecting suppression.
    */
   userEditExtension(): Extension {
-    return EditorView.updateListener.of((update) => {
+    return [imageTargets, EditorView.updateListener.of((update) => {
       if (this.destroyed) return
       if (this.suppressing) return
       if (!update.docChanged) return
       this.fireUserEdit()
-    })
+    })]
   }
 
   /**
@@ -224,11 +258,14 @@ export class CodeMirrorDocumentPort implements DocumentPort {
       return { ok: false, message: 'editor unavailable' }
     }
     try {
+      const editability = this.editableCompartment.reconfigure([
+        EditorView.editable.of(editable),
+        EditorState.readOnly.of(!editable),
+      ])
       this.view.dispatch({
-        effects: this.editableCompartment.reconfigure([
-          EditorView.editable.of(editable),
-          EditorState.readOnly.of(!editable),
-        ]),
+        effects: !editable && this.view.state.field(imageTargets).size
+          ? [editability, updateImageTarget.of(null)]
+          : editability,
       })
       return { ok: true }
     } catch (error) {

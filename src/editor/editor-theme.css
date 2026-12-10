@@ -206,7 +206,7 @@
 
 /* ---- Images (DESIGN_HANDOFF §15: standard Markdown rendering only; never
    crop content - full image, no fixed height) ---- */
-.alizarin-editor .milkdown img {
+.alizarin-editor .milkdown :is(img, .alizarin-image-loading) {
   display: block;
   max-width: 100%;
   height: auto;

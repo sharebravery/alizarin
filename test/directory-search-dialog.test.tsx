@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DirectorySearchDialog } from '@/components/DirectorySearchDialog'
 import { UiLanguageContext } from '@/lib/locale'
 import { platform } from '@/platform'
-import type { SearchMode, SearchRow } from '@/platform/directory-search'
+import type { SearchMode, SearchPage, SearchRow } from '@/platform/directory-search'
 import type { UiLanguage } from '@/platform/preferences'
 
 vi.mock('@/platform', () => ({
@@ -23,6 +23,7 @@ describe('DirectorySearchDialog', () => {
   let root: Root
 
   beforeEach(() => {
+    vi.useFakeTimers()
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -32,8 +33,40 @@ describe('DirectorySearchDialog', () => {
 
   afterEach(async () => {
     await act(async () => root.unmount())
+    vi.useRealTimers()
     container.remove()
   })
+
+  async function mount(mode: SearchMode, language: UiLanguage) {
+    const onSelect = vi.fn()
+    let sequence = 0
+
+    await act(async () => {
+      root.render(
+        <UiLanguageContext.Provider value={language}>
+          <DirectorySearchDialog
+            mode={mode}
+            returnFocus={null}
+            nextSequence={() => ++sequence}
+            onDismiss={vi.fn()}
+            onSelect={onSelect}
+          />
+        </UiLanguageContext.Provider>,
+      )
+    })
+    return {
+      onSelect,
+      input: document.querySelector<HTMLInputElement>('[data-testid="directory-search-input"]')!,
+      status: document.querySelector('[data-testid="directory-search-status"]')!,
+    }
+  }
+
+  async function type(input: HTMLInputElement, value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
 
   async function search(mode: SearchMode, language: UiLanguage, limited: boolean, rows: SearchRow[] = []) {
     mockedQuery.mockImplementation(async (_sequence, _mode, query) => ({
@@ -42,31 +75,11 @@ describe('DirectorySearchDialog', () => {
       limited: query !== '' && limited,
       rows: query === '' ? [] : rows,
     }))
-    const onSelect = vi.fn()
-    const nextSequence = vi.fn().mockReturnValueOnce(1).mockReturnValue(2)
-
-    await act(async () => {
-      root.render(
-        <UiLanguageContext.Provider value={language}>
-          <DirectorySearchDialog
-            mode={mode}
-            returnFocus={null}
-            nextSequence={nextSequence}
-            onDismiss={vi.fn()}
-            onSelect={onSelect}
-          />
-        </UiLanguageContext.Provider>,
-      )
-    })
-
-    const input = document.querySelector<HTMLInputElement>('[data-testid="directory-search-input"]')!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'atlas')
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    const status = document.querySelector('[data-testid="directory-search-status"]')!
+    const dialog = await mount(mode, language)
+    await type(dialog.input, 'atlas')
+    await act(async () => vi.advanceTimersByTimeAsync(100))
     expect(mockedQuery).toHaveBeenCalledWith(2, mode, 'atlas')
-    return { onSelect, status }
+    return dialog
   }
 
   it.each([
@@ -95,5 +108,95 @@ describe('DirectorySearchDialog', () => {
     const { status } = await search('contents', 'en', false)
 
     expect(status.textContent).toBe('No results')
+  })
+
+  it('preserves the previous rows but blocks clicks and Enter until the latest result resolves', async () => {
+    mockedQuery.mockResolvedValueOnce({
+      generation: 'old',
+      scopeName: 'Workspace',
+      limited: false,
+      rows: [{ id: 'old', name: 'Atlas.md', parent: '', match: null }],
+    })
+    let resolveSearch!: (page: SearchPage) => void
+    mockedQuery.mockReturnValueOnce(new Promise((resolve) => { resolveSearch = resolve }))
+    const { input, onSelect, status } = await mount('files', 'en')
+    const old = document.querySelector<HTMLElement>('[data-testid="directory-search-result"]')!
+
+    await type(input, 'a')
+    await type(input, 'arc')
+    expect(status.textContent).toBe('Searching…')
+    expect(document.querySelector('[data-testid="directory-search-result"]')).toBe(old)
+    expect(old.getAttribute('aria-disabled')).toBe('true')
+    expect(document.querySelector('[data-testid="directory-search"]')?.textContent).toContain('Workspace')
+    await act(async () => {
+      old.click()
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(mockedQuery.mock.calls).toEqual([[1, 'files', ''], [2, 'files', 'arc']])
+    expect(onSelect).not.toHaveBeenCalled()
+
+    await act(async () => resolveSearch({
+      generation: 'new',
+      scopeName: 'Workspace',
+      limited: false,
+      rows: [{ id: 'new', name: 'Archive.md', parent: '', match: null }],
+    }))
+    const latest = document.querySelector<HTMLElement>('[data-testid="directory-search-result"]')!
+    expect(latest.textContent).toBe('Archive.md')
+    await act(async () => latest.click())
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('new', 'new')
+  })
+
+  it('does not search or act on Enter during IME composition', async () => {
+    mockedQuery.mockResolvedValue({ generation: 'g', scopeName: 'Workspace', limited: false, rows: [] })
+    const { input, onSelect } = await mount('contents', 'zh-CN')
+    await act(async () => input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
+    await type(input, 'zhong')
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(mockedQuery).toHaveBeenCalledTimes(1)
+
+    await type(input, '中文')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' }))
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(mockedQuery.mock.calls).toEqual([[1, 'contents', ''], [2, 'contents', '中文']])
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('removes previous folder names and ignores a delayed result after the scope changes', async () => {
+    let changeScope!: () => void
+    mockedOnScopeChanged.mockImplementationOnce(async (callback) => {
+      changeScope = callback
+      return () => {}
+    })
+    const old = {
+      generation: 'old',
+      scopeName: 'Original folder',
+      limited: false,
+      rows: [{ id: 'old', name: 'Original.md', parent: '', match: null }],
+    }
+    let resolveOld!: (page: SearchPage) => void
+    mockedQuery
+      .mockResolvedValueOnce(old)
+      .mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve }))
+      .mockResolvedValueOnce({
+        generation: 'new',
+        scopeName: 'New folder',
+        limited: false,
+        rows: [{ id: 'new', name: 'New.md', parent: '', match: null }],
+      })
+    const { input } = await mount('files', 'en')
+    await type(input, 'notes')
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    await act(async () => changeScope())
+    await act(async () => resolveOld(old))
+    const dialog = document.querySelector('[data-testid="directory-search"]')!
+    expect(dialog.textContent).not.toContain('Original')
+    await act(async () => vi.advanceTimersByTimeAsync(100))
+    expect(dialog.textContent).toContain('New folder')
+    expect(dialog.textContent).toContain('New.md')
   })
 })

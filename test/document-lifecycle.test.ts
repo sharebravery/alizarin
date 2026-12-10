@@ -5834,12 +5834,43 @@ describe('Local image import lifecycle', () => {
     expect(anchor.insert).toHaveBeenCalledWith(['assets/photo.png'])
   })
 
-  it('does not insert a published asset after a competing edit or move of the insertion anchor', async () => {
+  it('keeps a mapped image paste active while typing and releases its anchor once', async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = new DocumentLifecycleController()
+      const { port, setMarkdown, emitUserEdit } = makePort('Existing draft')
+      controller.bindDocumentPort(port)
+      controller.applyCommittedFileIdentity('original', '/workspace/Current.md')
+      const anchor = { current: () => true, insert: vi.fn(() => true), release: vi.fn() }
+      const publication = deferred<string[]>()
+      const entered = deferred<void>()
+      publish.mockImplementation(() => {
+        entered.resolve()
+        return publication.promise
+      })
+
+      const result = controller.importImages(anchor, input, () => true)
+      await entered.promise
+      setMarkdown('Existing draft, still typing')
+      emitUserEdit()
+      expect(controller.getState().editRevision).toBe(1)
+      publication.resolve(['assets/photo.png'])
+
+      await expect(result).resolves.toBe('inserted')
+      expect(publish).toHaveBeenCalledTimes(1)
+      expect(anchor.insert).toHaveBeenCalledExactlyOnceWith(['assets/photo.png'])
+      expect(anchor.release).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not insert a published asset after the captured insertion anchor is invalidated', async () => {
     const controller = new DocumentLifecycleController()
     controller.bindDocumentPort(makePort('Existing draft').port)
     controller.applyCommittedFileIdentity('original', '/workspace/Current.md')
     let current = true
-    const anchor = { current: () => current, insert: vi.fn(() => true) }
+    const anchor = { current: () => current, insert: vi.fn(() => true), release: vi.fn() }
     const publication = deferred<string[]>()
     const entered = deferred<void>()
     publish.mockImplementation(() => {
@@ -5853,6 +5884,7 @@ describe('Local image import lifecycle', () => {
     publication.resolve(['assets/photo.png'])
     await expect(result).resolves.toBe('superseded')
     expect(anchor.insert).not.toHaveBeenCalled()
+    expect(anchor.release).toHaveBeenCalledTimes(1)
     expect(discard).not.toHaveBeenCalled()
     expect(controller.getState().sessionId).toBe('original')
   })

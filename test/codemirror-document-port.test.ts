@@ -150,6 +150,47 @@ describe('CodeMirrorDocumentPort', () => {
     expect(handle.view.state.doc.toString()).toBe(markdown.replace(oldSource, newSource))
   })
 
+  it('maps a pending image through typing without moving the source caret back', () => {
+    handle = createSourceEditor(container, { defaultValue: 'Original' })
+    const { view, port } = handle
+    const image = port.captureImageAnchor?.()
+    expect(image?.current()).toBe(true)
+    const typed = '继续 '
+    view.dispatch({ changes: { from: 0, insert: typed }, selection: { anchor: typed.length } })
+
+    const link = '![](assets/photo.png)'
+    const focus = vi.spyOn(view, 'focus')
+    expect(image?.insert(['assets/photo.png'])).toBe(true)
+    expect(focus).not.toHaveBeenCalled()
+    focus.mockRestore()
+    expect(view.state.doc.toString()).toBe(link + typed + 'Original')
+    expect(view.state.selection.main.head).toBe(link.length + typed.length)
+    expect(image?.insert(['assets/other.png'])).toBe(false)
+
+    expect(undo(view)).toBe(true)
+    expect(view.state.doc.toString()).toBe(typed + 'Original')
+  })
+
+  it('rejects a changed source selection and releases a canceled image anchor', () => {
+    handle = createSourceEditor(container, { defaultValue: 'Original' })
+    const { view, port } = handle
+    view.dispatch({ selection: { anchor: 0, head: 4 } })
+    const selected = port.captureImageAnchor?.()
+    view.dispatch({ changes: { from: 1, to: 2, insert: 'x' } })
+    expect(selected?.insert(['assets/photo.png'])).toBe(false)
+
+    view.dispatch({ selection: { anchor: 3 } })
+    const deleted = port.captureImageAnchor?.()
+    view.dispatch({ changes: { from: 2, to: 4 } })
+    expect(deleted?.insert(['assets/photo.png'])).toBe(false)
+
+    const canceled = port.captureImageAnchor?.()
+    expect(canceled?.current()).toBe(true)
+    canceled?.release?.()
+    expect(canceled?.insert(['assets/photo.png'])).toBe(false)
+    expect(view.state.doc.toString()).toBe('Oxinal')
+  })
+
   it('replaceMarkdown() resets history so undo cannot revert to pre-replacement content', () => {
     handle = createSourceEditor(container, { defaultValue: '# Initial Doc' })
 

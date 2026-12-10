@@ -17,7 +17,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { editorViewCtx } from '@milkdown/kit/core'
 import { replaceAll } from '@milkdown/kit/utils'
 import { undo, undoDepth } from '@milkdown/kit/prose/history'
-import { TextSelection } from '@milkdown/kit/prose/state'
+import { AllSelection, TextSelection } from '@milkdown/kit/prose/state'
 import {
   commonmark,
   docSchema,
@@ -191,6 +191,65 @@ describe('DocumentPort adapter', () => {
     expect(undo(view.state, view.dispatch)).toBe(true)
     expect(md(port)).toContain(`A photo ![image](${newSource})`)
     expect(md(port)).not.toContain('Draft ')
+  })
+
+  it('inserts a waiting image before intervening typing and preserves the visual caret', () => {
+    port.replaceMarkdown('Original')
+    const view = viewOf(handle)
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)))
+    const image = port.captureImageAnchor?.()
+    expect(image?.current()).toBe(true)
+
+    view.dispatch(view.state.tr.insertText('继续 '))
+    const typedCaret = view.state.selection.from
+    const focus = vi.spyOn(view, 'focus')
+    expect(image?.insert(['assets/photo.png'])).toBe(true)
+    expect(focus).not.toHaveBeenCalled()
+    focus.mockRestore()
+    expect(view.state.doc.firstChild?.firstChild?.attrs.src).toBe('assets/photo.png')
+    expect(view.state.doc.textContent).toBe('继续 Original')
+    expect(view.state.selection.from).toBe(typedCaret + 1)
+    expect(image?.insert(['assets/other.png'])).toBe(false)
+
+    expect(undo(view.state, view.dispatch)).toBe(true)
+    expect(view.state.doc.textContent).toBe('继续 Original')
+    expect(md(port)).not.toContain('photo.png')
+  })
+
+  it('abandons image insertion when its selection is edited or the editor becomes readonly', () => {
+    port.replaceMarkdown('Original')
+    const view = viewOf(handle)
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, 5)))
+    const selected = port.captureImageAnchor?.()
+    view.dispatch(view.state.tr.insertText('x', 2, 3))
+    expect(selected?.insert(['assets/photo.png'])).toBe(false)
+
+    const formatted = port.captureImageAnchor?.()
+    view.dispatch(view.state.tr.addMark(2, 3, view.state.schema.marks.strong.create()))
+    expect(formatted?.insert(['assets/photo.png'])).toBe(false)
+
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 4)))
+    const deleted = port.captureImageAnchor?.()
+    view.dispatch(view.state.tr.delete(3, 5))
+    expect(deleted?.insert(['assets/photo.png'])).toBe(false)
+
+    const preempted = port.captureImageAnchor?.()
+    expect(preempted?.current()).toBe(true)
+    port.setEditable(false)
+    port.setEditable(true)
+    expect(preempted?.insert(['assets/photo.png'])).toBe(false)
+    expect(view.state.doc.textContent).toBe('Oxinal')
+  })
+
+  it('reports a refused image insertion when the selection includes protected frontmatter', () => {
+    const markdown = '---\ntitle: Notes\n---\n\nOriginal\n'
+    expect(port.replaceMarkdown(markdown).ok).toBe(true)
+    const view = viewOf(handle)
+    view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)))
+    const target = port.captureImageAnchor?.()
+    expect(target?.insert(['assets/photo.png'])).toBe(false)
+    expect(md(port)).toBe(markdown)
+    target?.release?.()
   })
 
   it('getMarkdown reads the live document', () => {

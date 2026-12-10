@@ -57,6 +57,61 @@ describe('Document image previews', () => {
     }
   })
 
+  it('holds rendered images still while Save As pauses and resumes local reads', async () => {
+    const root = document.createElement('div')
+    const handle = createEditor(root, {
+      defaultValue: '![Photo](photo.png)\n',
+      autoFocus: false,
+    })
+    const read = vi.fn().mockResolvedValue(raster)
+    handle.setImageReader(read)
+    await handle.editor.create()
+
+    try {
+      const image = await vi.waitFor(() => {
+        const rendered = root.querySelector('img')
+        expect(rendered).not.toBeNull()
+        return rendered
+      })
+
+      handle.setImageReader(read, true)
+      expect(root.querySelector('img')).toBe(image)
+      handle.setImageReader(read, false)
+      expect(root.querySelector('img')).toBe(image)
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally {
+      await handle.editor.destroy()
+    }
+  })
+
+  it('clears pixels from the old document before a replacement can reuse its relative image node', async () => {
+    const root = document.createElement('div')
+    let port: DocumentPort | undefined
+    const handle = createEditor(root, {
+      defaultValue: '# Draft\n\n![Photo](photo.png)\n',
+      autoFocus: false,
+      onReady: (ready) => { port = ready },
+    })
+    const firstReader = vi.fn().mockResolvedValue(raster)
+    handle.setImageReader(firstReader)
+    await handle.editor.create()
+
+    try {
+      await vi.waitFor(() => expect(root.querySelector('.alizarin-image-preview img')).not.toBeNull())
+      handle.setImageReader(firstReader, true)
+      expect(port?.replaceMarkdown('# Another draft\n\n![Photo](photo.png)\n')).toEqual({ ok: true })
+      expect(root.querySelector('.alizarin-image-preview img')).toBeNull()
+
+      const nextReader = vi.fn().mockResolvedValue(otherRaster)
+      handle.setImageReader(nextReader, true)
+      expect(root.querySelector('.alizarin-image-preview img')).toBeNull()
+      handle.setImageReader(nextReader, false)
+      await vi.waitFor(() => expect(root.querySelector('.alizarin-image-preview img')?.getAttribute('src')).toBe(otherRaster))
+    } finally {
+      await handle.editor.destroy()
+    }
+  })
+
   it('embeds resolved and inline rasters with readable fallbacks in standalone HTML', async () => {
     const read = vi.fn(async (path: string) => path === 'missing.png' ? null : raster)
     const html = await renderMarkdownToHtml([

@@ -6,6 +6,9 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EditorView as CodeMirrorView } from '@codemirror/view'
+import { editorViewCtx } from '@milkdown/kit/core'
+import { TextSelection } from '@milkdown/kit/prose/state'
 import {
   EditorDocumentHost,
   createEditor,
@@ -274,6 +277,97 @@ describe('performModeHandoff', () => {
 
       // Teardown new engine
       await outcome.newEngine.handle.editor.destroy()
+    }
+  })
+
+  it('preserves a reversed selection in the same repeated paragraph across both modes', async () => {
+    const root = document.createElement('div')
+    container.appendChild(root)
+    const markdown = '# Start\n\nRead **中文文字** here.\n\n## Later\n\nRead **中文文字** here.\n'
+    const source = createSourceEditor(root, { defaultValue: markdown })
+    const from = markdown.lastIndexOf('中文文字') + 1
+    const to = from + 2
+    source.view.dispatch({ selection: { anchor: to, head: from } })
+    host.setActiveDelegate(source.port)
+    const onUserEdit = vi.fn()
+    host.onUserEdit(onUserEdit)
+
+    const visual = await performModeHandoff({
+      host,
+      currentEngine: { kind: 'source', handle: source, root },
+      mountContainer: container,
+    })
+    if (!visual.ok || visual.newEngine.kind !== 'wysiwyg') throw new Error('Visual handoff failed')
+    visual.newEngine.handle.editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx)
+      let lastOccurrence = 0
+      view.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '中文文字') lastOccurrence = pos
+      })
+      expect(lastOccurrence).toBeGreaterThan(0)
+      expect(view.state.selection.anchor).toBe(lastOccurrence + 3)
+      expect(view.state.selection.head).toBe(lastOccurrence + 1)
+    })
+    const roundTrip = await performModeHandoff({
+      host,
+      currentEngine: visual.newEngine,
+      mountContainer: container,
+    })
+    if (!roundTrip.ok || roundTrip.newEngine.kind !== 'source') throw new Error('Source handoff failed')
+    expect(roundTrip.newEngine.handle.view.state.selection.main).toMatchObject({ anchor: to, head: from })
+    expect(host.getMarkdown()).toEqual({ ok: true, markdown })
+    expect(onUserEdit).not.toHaveBeenCalled()
+    roundTrip.newEngine.handle.destroy()
+  })
+
+  it.each([
+    { caretTop: 80, anchorPhrase: 'Caret elsewhere', anchorOffset: 3, yMargin: 80 },
+    { caretTop: 400, anchorPhrase: 'Reading position', anchorOffset: 0, yMargin: 6 },
+  ])('uses the right viewport anchor for a caret at $caretTop', async ({ caretTop, anchorPhrase, anchorOffset, yMargin }) => {
+    const scroll = document.createElement('div')
+    scroll.append(container)
+    document.body.append(scroll)
+    Object.defineProperties(scroll, { scrollHeight: { value: 1200 }, clientHeight: { value: 300 } })
+    vi.spyOn(scroll, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 720, 300))
+    scroll.scrollTop = 100
+    const root = document.createElement('div')
+    container.appendChild(root)
+    const markdown = '# Start\n\nReading position\n\nCaret elsewhere\n'
+    const handle = createEditor(root, {
+      defaultValue: markdown,
+      autoFocus: false,
+      onReady: (port) => host.setActiveDelegate(port),
+    })
+    await handle.editor.create()
+    handle.editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx)
+      let reading = 0
+      let caret = 0
+      view.state.doc.descendants((node, pos) => {
+        if (node.text === 'Reading position') reading = pos
+        if (node.text === 'Caret elsewhere') caret = pos + 3
+      })
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)))
+      vi.spyOn(view, 'posAtCoords').mockReturnValue({ pos: reading, inside: reading - 1 })
+      vi.spyOn(view, 'coordsAtPos').mockImplementation((position) =>
+        new DOMRect(0, position === caret ? caretTop : 6, 1, 1),
+      )
+    })
+    const scrollIntoView = vi.spyOn(CodeMirrorView, 'scrollIntoView')
+
+    const outcome = await performModeHandoff({
+      host,
+      currentEngine: { kind: 'wysiwyg', handle, root },
+      mountContainer: container,
+      scrollContainer: scroll,
+    })
+    try {
+      if (!outcome.ok || outcome.newEngine.kind !== 'source') throw new Error('Source handoff failed')
+      expect(outcome.newEngine.handle.view.state.selection.main.head).toBe(markdown.indexOf('Caret elsewhere') + 3)
+      expect(scrollIntoView).toHaveBeenCalledWith(markdown.indexOf(anchorPhrase) + anchorOffset, { y: 'start', yMargin })
+    } finally {
+      if (outcome.ok && outcome.newEngine.kind === 'source') outcome.newEngine.handle.destroy()
+      scroll.remove()
     }
   })
 

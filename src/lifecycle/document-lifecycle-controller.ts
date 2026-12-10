@@ -472,21 +472,31 @@ export class DocumentLifecycleController {
     })
   }
 
+  /** A completion can report to its original draft after first materialization. */
+  captureImageDocument(): () => boolean {
+    const port = this.port
+    const generation = this.documentGeneration
+    const { sessionId, displayPath } = this.state
+    return () => this.port === port && this.documentGeneration === generation &&
+      (sessionId === null || (this.state.sessionId === sessionId && this.state.displayPath === displayPath))
+  }
+
   importImages(
     anchor: ImageAnchor,
     loadInput: () => Promise<ImageInput>,
     canInteract: () => boolean,
   ): Promise<ImageImportOutcome> {
     if (!this.port || this.activeImageImport !== null || this.identityActive ||
-        this.state.transitionState !== 'idle' || !canInteract()) return Promise.resolve('superseded')
+        this.state.transitionState !== 'idle' || !canInteract()) {
+      anchor.release?.()
+      return Promise.resolve('superseded')
+    }
 
     const operation = ++this.imageImportSequence
     this.activeImageImport = operation
-    const generation = this.documentGeneration
-    const { sessionId, displayPath, editRevision } = this.state
-    const current = () => this.activeImageImport === operation && this.documentGeneration === generation &&
-      this.state.editRevision === editRevision && this.state.transitionState === 'idle' &&
-      (sessionId === null || (this.state.sessionId === sessionId && this.state.displayPath === displayPath)) &&
+    const sameDocument = this.captureImageDocument()
+    const current = () => this.activeImageImport === operation && sameDocument() &&
+      this.state.transitionState === 'idle' &&
       canInteract() && anchor.current()
 
     return this.enqueueIdentity(async () => {
@@ -528,6 +538,7 @@ export class DocumentLifecycleController {
         return error === 'invalid-image' ? 'invalid-image' : 'write-failed'
       } finally {
         if (this.activeImageImport === operation) this.activeImageImport = null
+        anchor.release?.()
       }
     })
   }
@@ -1351,6 +1362,7 @@ export class DocumentLifecycleController {
       return { kind: 'recovery-error' }
     }
 
+    this.documentGeneration += 1
     this.patchState({
       sessionId: null,
       displayPath: `Recovered — ${readResult.displayName}`,

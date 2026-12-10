@@ -54,7 +54,7 @@ export interface EditorHandle {
   readonly editor: Editor
   /** The FindReplacePort for WYSIWYG search/replace operations (R7C). */
   readonly findReplace?: FindReplacePort
-  setImageReader: (read: ReadLocalImage | undefined) => void
+  setImageReader: (read: ReadLocalImage | undefined, pause?: boolean) => void
   updateLinkTooltipLanguage: () => void
 }
 
@@ -65,6 +65,7 @@ export interface CreateEditorOptions {
   editable?: boolean
   /** Whether to focus on mount. Defaults to true. */
   autoFocus?: boolean
+  getScrollContainer?: () => HTMLElement | null
   /**
    * Called exactly once, after the editor is Created/mounted, with the only
    * externally-usable `DocumentPort` for this instance. This is the single
@@ -99,10 +100,10 @@ export function createEditor(
   root: HTMLElement,
   options: CreateEditorOptions = {},
 ): EditorHandle {
-  const port = new MilkdownDocumentPort()
+  const imagePreviews = createImagePreviews(options.getScrollContainer)
+  const port = new MilkdownDocumentPort(imagePreviews.reset)
   const outlinePort = new MilkdownOutlinePort()
   const findReplacePort = new ProseMirrorFindReplacePort()
-  const imagePreviews = createImagePreviews()
   const initialEditable = options.editable ?? true
   const autoFocus = options.autoFocus ?? true
 

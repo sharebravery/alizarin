@@ -1,5 +1,5 @@
 import { useText, useUiLanguage } from '@/lib/locale'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { SearchMode } from '@/platform/directory-search'
 import { Ellipsis, PanelLeftClose, PanelLeftOpen, TriangleAlert } from 'lucide-react'
 import { useUiStore } from '@/stores/ui-store'
@@ -124,6 +124,16 @@ export function Titlebar({
     ? (displayPath.split(/[\\/]/).pop() ?? lifecycleCopy.untitled)
     : lifecycleCopy.untitled
   const saving = state?.saveState === 'saving'
+  const [showSaving, setShowSaving] = useState(false)
+  useEffect(() => {
+    if (!saving) {
+      setShowSaving(false)
+      return
+    }
+    const timer = window.setTimeout(() => setShowSaving(true), 250)
+    return () => window.clearTimeout(timer)
+  }, [saving])
+  const savingVisible = saving && showSaving
   const conflictOrError =
     (state?.saveState === 'conflict' || state?.saveState === 'error') &&
     state?.transitionState !== 'recovery-error'
@@ -189,27 +199,28 @@ export function Titlebar({
       </div>
 
       <div
-        className="flex min-w-0 max-w-full items-center justify-self-center truncate text-[11px] font-[520] tracking-[0.002em] text-muted-foreground"
+        className="relative grid min-w-0 place-items-center px-12 text-[11px] font-[520] tracking-[0.002em] text-muted-foreground"
         data-tauri-drag-region
       >
-        {!saving && !conflictOrError && dirty && (
-          <span
-            className="mr-1.5 size-1 shrink-0 rounded-full bg-faint"
-            data-tauri-drag-region
-            data-testid="titlebar-dirty-dot"
-            aria-label={lifecycleCopy.titlebarStatus.dirty}
-          />
-        )}
         <span
-          className="min-w-0 truncate"
+          className="relative min-w-0 max-w-full"
           data-tauri-drag-region
-          data-testid="titlebar-doc-name"
         >
-          {fileName}
+          {!savingVisible && !conflictOrError && dirty && (
+            <span
+              className="absolute top-1/2 -left-2.5 size-1 -translate-y-1/2 rounded-full bg-faint"
+              data-tauri-drag-region
+              data-testid="titlebar-dirty-dot"
+              aria-label={lifecycleCopy.titlebarStatus.dirty}
+            />
+          )}
+          <span className="block truncate" data-tauri-drag-region data-testid="titlebar-doc-name">
+            {fileName}
+          </span>
         </span>
-        {saving && (
+        {savingVisible && (
           <span
-            className="ml-[7px] font-[450] text-faint"
+            className="absolute top-1/2 right-0 -translate-y-1/2 whitespace-nowrap font-[450] text-faint"
             data-tauri-drag-region
             data-testid="titlebar-saving"
           >
@@ -226,7 +237,7 @@ export function Titlebar({
                   size="icon-sm"
                   data-testid="titlebar-warning"
                   aria-label={warningLabel}
-                  className="ml-1.5 shrink-0 text-accent-strong hover:bg-accent"
+                  className="absolute top-1/2 right-0 -translate-y-1/2 text-accent-strong hover:bg-accent"
                   onClick={onOpenError}
                 >
                   <TriangleAlert aria-hidden="true" className="size-3.5" />

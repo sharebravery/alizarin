@@ -650,6 +650,50 @@ describe('FilesSidebar', () => {
     expect(onOpenFolderEntry).not.toHaveBeenCalled()
   })
 
+  it('keeps the mounted children when refreshing an expanded folder after a mutation', async () => {
+    const listing = deferred<ListFolderChildrenResult>()
+    let created = false
+    mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'folder_snapshot') {
+        return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
+      }
+      if (cmd === 'list_folder_children') {
+        if (args?.parentEntryId === 'sub') return created ? listing.promise : Promise.resolve(SUB_CHILDREN)
+        return Promise.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
+      }
+      if (cmd === 'create_folder') {
+        created = true
+        return Promise.resolve({ kind: 'created', entryId: 'sub/Archive' })
+      }
+      return Promise.resolve({ kind: 'none' })
+    })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }))
+    await flush()
+    act(() => folderRow('sub')!.click())
+    await flush()
+    const nested = fileRow('sub/nested.md')
+    expect(nested).not.toBeNull()
+
+    act(() => contextMenu(folderRow('sub')!))
+    await flush()
+    act(() => menuItem('New Folder')!.click())
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+    act(() => setInputValue(input, 'Archive'))
+    act(() => key(input, 'Enter'))
+    await flush()
+    expect(created).toBe(true)
+    expect(fileRow('sub/nested.md')).toBe(nested)
+    expect(document.querySelector('[data-testid="files-tree"]')?.textContent).not.toContain('Loading…')
+
+    await act(async () => listing.resolve({
+      kind: 'children',
+      children: [...SUB_CHILDREN.children, { id: 'sub/Archive', name: 'Archive', kind: 'folder' }],
+    }))
+    expect(fileRow('sub/nested.md')).toBe(nested)
+    expect(folderRow('sub/Archive')).not.toBeNull()
+  })
+
   it('cancels inline create on Escape or blur and keeps invalid extensions inline', async () => {
     mockedInvoke.mockImplementation((cmd: string) => {
       if (cmd === 'folder_snapshot') {

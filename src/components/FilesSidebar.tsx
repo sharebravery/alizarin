@@ -2,6 +2,7 @@ import { useText } from '@/lib/locale'
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
   type ComponentProps,
@@ -88,6 +89,11 @@ export type FilesSidebarProps = {
   /** B2-only typed seam. C1 supplies the production owner-first router. */
   onOpenInNewWindow?: OpenInNewWindowSeam
   onRecoveryError: () => void
+}
+
+function sameFolderChildren(previous: readonly FolderChild[] | undefined, next: readonly FolderChild[]): boolean {
+  return previous?.length === next.length && previous.every((child, index) =>
+    child.id === next[index].id && child.kind === next[index].kind && child.name === next[index].name)
 }
 
 type InlineEdit =
@@ -252,6 +258,7 @@ function normalizeMarkdownName(
 
 export function FilesSidebar({
   rootMenuFocusRef,
+  refreshOnFocus = false,
   sessionId,
   isWorkspace = false,
   onNewDocument,
@@ -263,7 +270,7 @@ export function FilesSidebar({
   onTrashActiveDocument,
   onOpenInNewWindow,
   onRecoveryError,
-}: FilesSidebarProps & { rootMenuFocusRef?: RefObject<HTMLElement | null> }) {
+}: FilesSidebarProps & { rootMenuFocusRef?: RefObject<HTMLElement | null>; refreshOnFocus?: boolean }) {
   const text = useText()
   const rootMenuFocus = useFilesMenuFocus(rootMenuFocusRef)
   const [folder, setFolder] = useState<OpenedFolder | null>(null)
@@ -286,7 +293,8 @@ export function FilesSidebar({
 
   const generationRef = useRef(0)
   const snapshotRequestRef = useRef(0)
-  const branchRequestRef = useRef(new Map<string, number>())
+  const branchRequestRef = useRef(new Map<string, symbol>())
+  const focusRefreshRef = useRef(false)
   const inlineEditRef = useRef<InlineEdit | null>(null)
   const inlineCommitRef = useRef(false)
   const pointerGestureRef = useRef<PointerDragGesture | null>(null)
@@ -331,11 +339,12 @@ export function FilesSidebar({
     async (
       parentId: string | null,
       generation = generationRef.current,
+      quiet = false,
     ): Promise<FolderChild[] | null> => {
       const key = parentId ?? ROOT_BRANCH
-      const requestToken = (branchRequestRef.current.get(key) ?? 0) + 1
-      branchRequestRef.current.set(key, requestToken)
-      if (parentId !== null) {
+      const request = Symbol()
+      branchRequestRef.current.set(key, request)
+      if (parentId !== null && !quiet) {
         setLoadingParents((previous) => new Set(previous).add(parentId))
         setParentErrors((previous) => {
           const next = new Map(previous)
@@ -350,13 +359,13 @@ export function FilesSidebar({
         )
         if (
           generationRef.current !== generation ||
-          branchRequestRef.current.get(key) !== requestToken
+          branchRequestRef.current.get(key) !== request
         ) {
           return null
         }
         if (parentId === null) {
           const current = folderRef.current
-          if (current !== null) {
+          if (current !== null && !sameFolderChildren(current.children, result.children)) {
             const next = { ...current, children: result.children }
             folderRef.current = next
             setFolder(next)
@@ -364,14 +373,24 @@ export function FilesSidebar({
           setFolderError(null)
         } else {
           setChildrenByParent((previous) =>
-            new Map(previous).set(parentId, result.children),
+            sameFolderChildren(previous.get(parentId), result.children)
+              ? previous
+              : new Map(previous).set(parentId, result.children),
           )
+          if (quiet) {
+            setParentErrors((previous) => {
+              if (!previous.has(parentId)) return previous
+              const next = new Map(previous)
+              next.delete(parentId)
+              return next
+            })
+          }
         }
         return result.children
       } catch (error) {
         if (
           generationRef.current !== generation ||
-          branchRequestRef.current.get(key) !== requestToken
+          branchRequestRef.current.get(key) !== request
         ) {
           return null
         }
@@ -379,6 +398,7 @@ export function FilesSidebar({
           onRecoveryError()
           return null
         }
+        if (quiet) return null
         const copy = compactFolderCopy(errorKind(error, 'read-failed'))
         if (parentId === null) {
           setFolderError(copy)
@@ -388,15 +408,18 @@ export function FilesSidebar({
         return null
       } finally {
         if (
-          parentId !== null &&
           generationRef.current === generation &&
-          branchRequestRef.current.get(key) === requestToken
+          branchRequestRef.current.get(key) === request
         ) {
-          setLoadingParents((previous) => {
-            const next = new Set(previous)
-            next.delete(parentId)
-            return next
-          })
+          branchRequestRef.current.delete(key)
+          if (parentId !== null) {
+            setLoadingParents((previous) => {
+              if (!previous.has(parentId)) return previous
+              const next = new Set(previous)
+              next.delete(parentId)
+              return next
+            })
+          }
         }
       }
     },
@@ -425,6 +448,65 @@ export function FilesSidebar({
     [refreshActiveEntry, refreshParent],
   )
 
+  const getExpandedChildren = useEffectEvent((children: readonly FolderChild[]) => children.filter((child) =>
+    child.kind === 'folder' && expanded.has(child.id) && childrenByParent.has(child.id)))
+  const canRefreshTree = useEffectEvent(() =>
+    refreshOnFocus && folderRef.current !== null &&
+    !inlineEditRef.current && !pointerGestureRef.current)
+
+  useEffect(() => {
+    if (!refreshOnFocus) return
+    let active = true
+
+    async function refreshOnWindowFocus(event: FocusEvent) {
+      if (event.target !== event.currentTarget || focusRefreshRef.current || !canRefreshTree() ||
+          branchRequestRef.current.size > 0) return
+
+      const generation = generationRef.current
+      const isCurrent = () => active && generationRef.current === generation && canRefreshTree()
+      focusRefreshRef.current = true
+      try {
+        const rootChildren = await refreshParent(null, generation, true)
+        if (!rootChildren || !isCurrent()) return
+
+        // Follow only expanded folders still present in the latest listing.
+        // Read them one at a time so window activation never fans out into a scan.
+        const queue = getExpandedChildren(rootChildren)
+        for (const entry of queue) {
+          if (!isCurrent()) return
+          if (getExpandedChildren([entry]).length === 0 || branchRequestRef.current.has(entry.id)) continue
+          const children = await refreshParent(entry.id, generation, true)
+          if (children && isCurrent()) queue.push(...getExpandedChildren(children))
+        }
+        if (isCurrent()) await refreshActiveEntry()
+      } finally {
+        focusRefreshRef.current = false
+      }
+    }
+
+    window.addEventListener('focus', refreshOnWindowFocus)
+    return () => {
+      active = false
+      window.removeEventListener('focus', refreshOnWindowFocus)
+    }
+  }, [refreshActiveEntry, refreshOnFocus, refreshParent])
+
+  const removeListedEntry = useCallback((parentId: string | null, entryId: string) => {
+    if (parentId === null) {
+      const current = folderRef.current
+      if (current === null) return
+      const next = { ...current, children: current.children.filter((child) => child.id !== entryId) }
+      folderRef.current = next
+      setFolder(next)
+    } else {
+      setChildrenByParent((previous) => {
+        const children = previous.get(parentId)
+        if (!children) return previous
+        return new Map(previous).set(parentId, children.filter((child) => child.id !== entryId))
+      })
+    }
+  }, [])
+
   const clearMovedSubtreePresentation = useCallback((entryId: string) => {
     const movedFolderIds = new Set<string>([entryId])
     const pending = [entryId]
@@ -441,10 +523,7 @@ export function FilesSidebar({
     // clearing its presentation cache. A late result from the old identity
     // must not repopulate stale relative IDs after rename/move/trash.
     for (const folderId of movedFolderIds) {
-      branchRequestRef.current.set(
-        folderId,
-        (branchRequestRef.current.get(folderId) ?? 0) + 1,
-      )
+      branchRequestRef.current.delete(folderId)
     }
     setExpanded((previous) =>
       new Set([...previous].filter((candidate) => !movedFolderIds.has(candidate))),
@@ -467,6 +546,7 @@ export function FilesSidebar({
   const adoptFolder = useCallback(
     (next: OpenedFolder) => {
       generationRef.current += 1
+      branchRequestRef.current.clear()
       folderRef.current = next
       setFolder(next)
       setActiveEntryId(null)
@@ -796,8 +876,9 @@ export function FilesSidebar({
           void platform.windows.focusByLabel(outcome.window).catch(() => {})
         } else if (outcome.kind !== 'trashed') {
           setEntryError(compactFolderCopy(outcome.kind))
-        } else if (entry.kind === 'folder') {
-          clearMovedSubtreePresentation(entry.id)
+        } else {
+          removeListedEntry(sourceParent, entry.id)
+          if (entry.kind === 'folder') clearMovedSubtreePresentation(entry.id)
         }
       } catch (error) {
         if (generationRef.current !== generation) return
@@ -817,6 +898,7 @@ export function FilesSidebar({
       onRecoveryError,
       onTrashActiveDocument,
       refreshAfterMutation,
+      removeListedEntry,
     ],
   )
 
@@ -867,8 +949,9 @@ export function FilesSidebar({
         ) {
           setEntryError(compactFolderCopy(outcome.kind))
         }
-        if (source.kind === 'folder' && outcome.kind === 'moved') {
-          clearMovedSubtreePresentation(source.entryId)
+        if (outcome.kind === 'moved') {
+          removeListedEntry(source.sourceParent, source.entryId)
+          if (source.kind === 'folder') clearMovedSubtreePresentation(source.entryId)
         }
       } catch (error) {
         if (generationRef.current !== generation) return
@@ -889,6 +972,7 @@ export function FilesSidebar({
       onMoveEntry,
       onRecoveryError,
       refreshAfterMutation,
+      removeListedEntry,
     ],
   )
 
@@ -1350,9 +1434,9 @@ function FileTreeNode({
           </ContextMenuTrigger>
           <CollapsibleContent>
             <SidebarMenuSub className="ml-3 gap-0">
-              {isLoading ? (
+              {isLoading && children === undefined ? (
                 <SidebarMenuSubItem>
-                  <span className="block px-2 py-0.5 text-[10px] leading-[1.5] text-faint">
+                  <span role="status" className="block px-2 py-0.5 text-[10px] leading-[1.5] text-faint">
                     {text('Loading…')}
                   </span>
                 </SidebarMenuSubItem>
@@ -1362,7 +1446,7 @@ function FileTreeNode({
                   <InlineError testId="folder-load-error">{error}</InlineError>
                 </SidebarMenuSubItem>
               ) : null}
-              {children !== undefined && !isLoading
+              {children !== undefined
                 ? children.map((nested) => (
                     <SidebarMenuSubItem key={nested.id}>
                       <FileTreeNode

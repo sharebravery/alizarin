@@ -8,6 +8,20 @@ export interface InsertionPoint {
 export interface ImageAnchor {
   current(): boolean
   insert(sources: readonly string[]): boolean
+  release?(): void
+}
+
+export interface ImageInsertionRange {
+  from: number
+  to: number
+}
+
+/**
+ * A change outside the selected contents can be mapped. A change through the
+ * caret, or inside a selection the paste would replace, invalidates the target.
+ */
+export function imageRangeTouched(range: ImageInsertionRange, from: number, to: number): boolean {
+  return from < range.to && to > range.from
 }
 
 const MAX_IMAGES = 4

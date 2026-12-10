@@ -18,6 +18,7 @@ import type { EditorDocumentHost } from './document-host'
 import type { DocumentPort, OutlinePort } from './types'
 import { createEditor, type EditorHandle } from './create-editor'
 import { createSourceEditor, type SourceEditorHandle } from './create-source-editor'
+import { captureModePosition, prepareModePosition } from './mode-position'
 import { isSafeModeHandoff } from './safety-gate'
 import { lifecycleCopy } from '@/lifecycle/copy'
 
@@ -37,6 +38,7 @@ export interface PerformModeHandoffOptions {
   host: EditorDocumentHost
   currentEngine: ActiveEngine
   mountContainer: HTMLElement
+  scrollContainer?: HTMLElement
   onOutlineReady?: (port: OutlinePort) => void
   onUnsafeNotice?: (message: string) => void
 }
@@ -60,6 +62,7 @@ export async function performModeHandoff({
   host,
   currentEngine,
   mountContainer,
+  scrollContainer,
   onOutlineReady,
   onUnsafeNotice,
 }: PerformModeHandoffOptions): Promise<ModeHandoffOutcome> {
@@ -166,6 +169,10 @@ export async function performModeHandoff({
         return { ok: false, reason: 'cancelled', message: 'Handoff preempted' }
       }
 
+      const newEngine = { kind: 'source', handle: candidateHandle, root: candidateRoot } as const
+      const restorePosition = prepareModePosition(currentEngine.handle.editor, newEngine, markdown,
+        captureModePosition(currentEngine, scrollContainer), scrollContainer)
+
       // Step 9: Atomically promote candidate
       host.setActiveDelegate(candidateHandle.port)
 
@@ -184,6 +191,7 @@ export async function performModeHandoff({
       if (host.getExternalEditable()) {
         candidateHandle.port.focus()
       }
+      restorePosition?.()
 
       // Step 13: Destroy old engine
       try {
@@ -195,11 +203,7 @@ export async function performModeHandoff({
       return {
         ok: true,
         mode: 'source',
-        newEngine: {
-          kind: 'source',
-          handle: candidateHandle,
-          root: candidateRoot,
-        },
+        newEngine,
       }
     } catch (error) {
       if (candidateHandle) {
@@ -239,6 +243,7 @@ export async function performModeHandoff({
         defaultValue: markdown,
         editable: false,
         autoFocus: false,
+        getScrollContainer: () => scrollContainer ?? null,
         onReady: (port) => {
           candidatePort = port
         },
@@ -315,6 +320,12 @@ export async function performModeHandoff({
         return { ok: false, reason: 'cancelled', message: 'Handoff preempted' }
       }
 
+      // Sample the old view at promotion time so scrolling while the
+      // destination was being constructed is carried across as well.
+      const newEngine = { kind: 'wysiwyg', handle: candidateHandle, root: candidateRoot } as const
+      const restorePosition = prepareModePosition(candidateHandle.editor, newEngine, markdown,
+        captureModePosition(currentEngine, scrollContainer), scrollContainer)
+
       // Step 9: Atomically promote candidate
       host.setActiveDelegate(readyCandidatePort)
 
@@ -330,6 +341,7 @@ export async function performModeHandoff({
       if (host.getExternalEditable()) {
         readyCandidatePort.focus()
       }
+      restorePosition?.()
 
       // Step 13: Destroy old Source engine
       currentEngine.handle.destroy()
@@ -337,11 +349,7 @@ export async function performModeHandoff({
       return {
         ok: true,
         mode: 'wysiwyg',
-        newEngine: {
-          kind: 'wysiwyg',
-          handle: candidateHandle,
-          root: candidateRoot,
-        },
+        newEngine,
       }
     } catch (error) {
       if (candidateHandle) {

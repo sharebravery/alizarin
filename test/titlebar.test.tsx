@@ -130,6 +130,7 @@ afterEach(() => {
   })
   container.remove()
   mockedInvoke.mockClear()
+  vi.useRealTimers()
 })
 
 describe('Titlebar document identity and status', () => {
@@ -164,16 +165,25 @@ describe('Titlebar document identity and status', () => {
     expect(warningIndicator()).toBeNull()
   })
 
-  it('shows the transient Saving… label while saving', () => {
+  it('shows Saving… only if the write lasts long enough to need feedback', () => {
+    vi.useFakeTimers()
     renderTitlebar(state({ saveState: 'saving' }))
+    expect(savingLabel()).toBeNull()
+    renderTitlebar(state())
+    act(() => vi.advanceTimersByTime(250))
+    expect(savingLabel()).toBeNull()
 
+    renderTitlebar(state({ saveState: 'saving' }))
+    act(() => vi.advanceTimersByTime(250))
     expect(savingLabel()?.textContent).toBe('Saving…')
     expect(warningIndicator()).toBeNull()
   })
 
   it('Saving… takes priority over the dirty dot and the warning indicator', () => {
+    vi.useFakeTimers()
     renderTitlebar(state({ dirty: true, saveState: 'saving' }))
 
+    act(() => vi.advanceTimersByTime(250))
     expect(savingLabel()).not.toBeNull()
     expect(dirtyDot()).toBeNull()
     expect(warningIndicator()).toBeNull()
