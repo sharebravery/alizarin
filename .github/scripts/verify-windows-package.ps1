@@ -94,7 +94,7 @@ try {
     . (Join-Path $PSScriptRoot 'verify-windows-relocation.ps1')
     . (Join-Path $PSScriptRoot 'verify-windows-writing-flow.ps1')
     $relocationFixture = New-RelocationFixture -Stage $stage
-    $app = Start-Process -FilePath $installed -PassThru
+    $app = Start-Process -FilePath $installed -ArgumentList ('"' + $relocationFixture.Source + '"') -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
         $app.Refresh()
@@ -116,10 +116,31 @@ try {
         throw 'The installed application did not exit normally after closing the editor window.'
     }
     Write-Host 'The installed Alizarin process exited normally (exit code 0).'
+} catch {
+    Write-Host ('Installed acceptance failure: ' + $_.Exception.Message)
+    throw
 } finally {
-    if ($app -and -not $app.HasExited) {
-        Stop-Process -Id $app.Id -Force
+    $exited = $true
+    try {
+        if ($app) {
+            $app.Refresh()
+            if (-not $app.HasExited) {
+                Stop-Process -Id $app.Id -Force -ErrorAction Stop
+                $exited = $app.WaitForExit(15000)
+            }
+        }
+    } catch {
+        $exited = $false
+        Write-Warning 'Could not wait for the isolated verification process.'
     }
-    if ($relocationFixture) { Remove-Item -LiteralPath $relocationFixture.State -Recurse -Force }
-    Remove-Item -LiteralPath $stage -Recurse -Force
+    if ($exited) {
+        $paths = @($stage)
+        if ($relocationFixture) { $paths += $relocationFixture.State }
+        foreach ($path in $paths) {
+            if (Test-Path -LiteralPath $path) {
+                try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop }
+                catch { Write-Warning ('The disposable runner will remove leftover verification files: ' + $_.Exception.Message) }
+            }
+        }
+    }
 }
