@@ -24,9 +24,11 @@ try {
     '--manifest-path', 'src-tauri/Cargo.toml',
   ], { encoding: 'utf8' }));
   const cargoVersion = metadata.packages.find(({ name }) => name === 'alizarin')?.version;
+  const lockedVersion = /^\[\[package\]\]\r?\nname = "alizarin"\r?\nversion = "([^"]+)"$/m
+    .exec(readFileSync('src-tauri/Cargo.lock', 'utf8'))?.[1];
   const version = tag.slice(1);
-  if ([npmVersion, tauriVersion, cargoVersion].some((value) => value !== version)) {
-    throw new Error(`Version mismatch for ${tag}: package.json=${npmVersion}, tauri.conf.json=${tauriVersion}, Cargo.toml=${cargoVersion}.`);
+  if ([npmVersion, tauriVersion, cargoVersion, lockedVersion].some((value) => value !== version)) {
+    throw new Error(`Version mismatch for ${tag}: package.json=${npmVersion}, tauri.conf.json=${tauriVersion}, Cargo.toml=${cargoVersion}, Cargo.lock=${lockedVersion}.`);
   }
 
   const commit = git('rev-parse', 'HEAD^{commit}');

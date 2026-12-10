@@ -105,10 +105,125 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  windows:
+    name: Package and verify Windows x64
+    needs: validate
+    runs-on: windows-2025
+    outputs:
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.34.5
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rust-docs
+
+      - name: Install native license reporter
+        run: |
+          $directory = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/cargo-about"
+          $name = 'cargo-about-0.9.3-x86_64-pc-windows-msvc'
+          $archive = Join-Path $directory.FullName "$name.tar.gz"
+          Invoke-WebRequest "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$name.tar.gz" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02') {
+            throw 'cargo-about download checksum mismatch.'
+          }
+          tar -xzf $archive -C $directory.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract cargo-about.' }
+          Join-Path $directory.FullName $name | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Check native targets
+        working-directory: src-tauri
+        run: cargo check --locked --all-targets --target x86_64-pc-windows-msvc
+
+      - name: Build production NSIS ZIP
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: .github/scripts/package-windows.ps1 $env:RELEASE_TAG "$env:RUNNER_TEMP/alizarin-release"
+
+      - name: Retain Windows ZIP
+        id: artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-x64-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alizarin-release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Download the Windows release ZIP for installation
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.artifact.outputs.artifact-id }}
+          path: ${{ runner.temp }}/alizarin-download
+
+      - name: Verify installed x64 app and WebView2 window
+        shell: powershell
+        timeout-minutes: 4
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          .github/scripts/verify-windows-package.ps1 -Tag $env:RELEASE_TAG `
+            -Archive "$env:RUNNER_TEMP/alizarin-download/Alizarin-$env:RELEASE_TAG-windows-x64.zip"
+
+  assemble:
+    name: Verify and assemble both release downloads
+    needs: [validate, macos, windows]
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.macos.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-input/macos
+
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.windows.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-input/windows
+
+      - name: Generate the shared SHA256SUMS
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          mac="Alizarin-$RELEASE_TAG-macos-arm64-adhoc.zip"
+          windows="Alizarin-$RELEASE_TAG-windows-x64.zip"
+          mkdir "$RUNNER_TEMP/alizarin-release"
+          cd "$RUNNER_TEMP/alizarin-release"
+          cp "$RUNNER_TEMP/release-input/macos/$mac" "$mac"
+          cp "$RUNNER_TEMP/release-input/windows/$windows" "$windows"
+          sha256sum "$mac" "$windows" > SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
+
+      - name: Retain complete release files
+        id: artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-files-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alizarin-release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   publish:
     name: Publish GitHub Release
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'sharebravery/alizarin'
-    needs: [validate, macos]
+    needs: [validate, assemble]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -122,7 +237,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          artifact-ids: ${{ needs.macos.outputs.artifact-id }}
+          artifact-ids: ${{ needs.assemble.outputs.artifact-id }}
           path: ${{ runner.temp }}/alizarin-release
 
       - name: Stage assets and publish
