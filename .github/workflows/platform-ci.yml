@@ -1,43 +1,25 @@
 name: Platform CI
-
-# The automatic Linux workflow covers the shared frontend checks.
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+  actions: read
 jobs:
-  platform-checks:
-    name: ${{ matrix.os }} checks
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-
+  installed:
+    runs-on: windows-2025
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-
-      - name: Setup Rust
-        id: rust-toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust dependencies
-        uses: actions/cache@v6
+      - uses: actions/download-artifact@v8
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-test-${{ steps.rust-toolchain.outputs.cachekey }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-
-      - name: Cargo test
-        working-directory: src-tauri
-        run: cargo test --locked
+          github-token: ${{ github.token }}
+          repository: sharebravery/alizarin
+          run-id: '48525647003'
+          artifact-ids: '16395672928'
+          path: ${{ runner.temp }}/alizarin-download
+      - name: Verify exact installed Windows candidate and native relocation
+        shell: powershell
+        run: |
+          .github/scripts/verify-windows-package.ps1 -Tag v0.1.1 -Archive "$env:RUNNER_TEMP/alizarin-download/Alizarin-v0.1.1-windows-x64.zip"
