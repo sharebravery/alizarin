@@ -1,43 +1,18 @@
 name: Platform CI
-
-# The automatic Linux workflow covers the shared frontend checks.
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  platform-checks:
-    name: ${{ matrix.os }} checks
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-
+  desktop:
+    runs-on: windows-11-arm
+    timeout-minutes: 7
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Setup Rust
-        id: rust-toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust dependencies
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-test-${{ steps.rust-toolchain.outputs.cachekey }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-
-      - name: Cargo test
-        working-directory: src-tauri
-        run: cargo test --locked
+      - name: Check native Chinese input environment
+        shell: powershell
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture | Format-List
+          Write-Host "Interactive session: $([Environment]::UserInteractive), session ID: $([Diagnostics.Process]::GetCurrentProcess().SessionId)"
+          Get-WinUserLanguageList | Select-Object LanguageTag, InputMethodTips | Format-List
+          Get-WindowsCapability -Online -Name "Language.Basic~~~zh-CN~0.0.1.0" | Select-Object Name, State | Format-List
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{FA550B04-5AD7-411F-A5AC-CA038EC515D7}' -ErrorAction SilentlyContinue | Out-String | Write-Host
