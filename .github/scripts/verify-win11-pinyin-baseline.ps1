@@ -28,7 +28,7 @@ try {
         if ($app.HasExited) { throw "Alizarin process exited before validation with $($app.ExitCode)." }
         if ($app.MainWindowHandle -ne [IntPtr]::Zero) { return $app.MainWindowHandle }
     } | Out-Null
-    Invoke-InstalledPinyinProbe -App $app -Fixture $fixture
+    Invoke-InstalledPinyinProbe -App $app -Fixture $fixture -InstalledPath $installed
     if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
         throw 'The installed app did not close normally.'
     }

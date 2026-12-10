@@ -8,7 +8,7 @@ function Assert-WindowsHostedPinyinDesktop {
         throw 'Pinyin unavailable: the runner has no interactive desktop.'
     }
     $os = Get-CimInstance Win32_OperatingSystem
-    if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000) {
+    if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000 -or $os.OSArchitecture -notmatch 'ARM') {
         throw 'Pinyin unavailable: the runner is not a Windows 11 desktop client.'
     }
     $capability = Get-WindowsCapability -Online -Name 'Language.Basic~~~zh-CN~0.0.1.0'
@@ -61,7 +61,8 @@ function Restore-WindowsHostedPinyinProfile($Profile) {
 function Invoke-InstalledPinyinProbe {
     param(
         [Parameter(Mandatory)][Diagnostics.Process]$App,
-        [Parameter(Mandatory)]$Fixture
+        [Parameter(Mandatory)]$Fixture,
+        [Parameter(Mandatory)][string]$InstalledPath
     )
 
     Assert-WindowsHostedPinyinDesktop
@@ -122,13 +123,25 @@ public static class AlizarinPinyinKeys {
     $App.Refresh()
     $mainHandle = $App.MainWindowHandle
     if ($App.HasExited -or $mainHandle -eq [IntPtr]::Zero) { throw 'The installed WebView2 editor is unavailable.' }
+    $processImage = (Get-CimInstance Win32_Process -Filter "ProcessId = $($App.Id)").ExecutablePath
+    if (-not $processImage -or $processImage -ne $InstalledPath) {
+        throw "The probe did not find the expected installed Alizarin process."
+    }
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($InstalledPath))
+    try {
+        if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Missing DOS header.' }
+        $reader.BaseStream.Position = 0x3c
+        $reader.BaseStream.Position = $reader.ReadUInt32()
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+            throw 'The installed process image is not x64.'
+        }
+    } finally { $reader.Dispose() }
     [uint16]$processMachine = 0
     [uint16]$nativeMachine = 0
-    if (-not [AlizarinPinyinKeys]::IsWow64Process2($App.Handle, [ref]$processMachine, [ref]$nativeMachine) -or
-        $processMachine -ne 0x8664 -or $nativeMachine -ne 0xAA64) {
-        throw 'The installed editor is not the x64 binary running under ARM64 emulation.'
+    if ([AlizarinPinyinKeys]::IsWow64Process2($App.Handle, [ref]$processMachine, [ref]$nativeMachine)) {
+        Write-Host ('Process architecture API returned process 0x{0:X4}, host 0x{1:X4}.' -f $processMachine, $nativeMachine)
     }
-    Write-Host 'Installed WebView2 host confirmed x64 on Windows ARM64 emulation.'
+    Write-Host 'Verified the running process is the installed x64 PE on the tested Windows 11 ARM64 host.'
 
     $main = [Windows.Automation.AutomationElement]::FromHandle($mainHandle)
     $anchor = 'Native input anchor'
