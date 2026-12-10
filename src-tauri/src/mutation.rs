@@ -981,6 +981,7 @@ struct MoveVersion {
     key: scoped::FileKey,
     bytes: Vec<u8>,
     metadata: fs::Metadata,
+    metadata_stamp: scoped::MoveMetadataStamp,
 }
 
 impl MoveVersion {
@@ -991,6 +992,7 @@ impl MoveVersion {
         let file = scoped::child_file(parent, name)?;
         let key = scoped::key(&file)?;
         let metadata = file.metadata()?;
+        let metadata_stamp = scoped::move_metadata_stamp(&file)?;
         if metadata.len() > MAX_SCAN_BYTES {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -999,7 +1001,7 @@ impl MoveVersion {
         if bytes.len() as u64 > MAX_SCAN_BYTES || bytes.len() as u64 != metadata.len() {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(Self { file, key, bytes, metadata })
+        Ok(Self { file, key, bytes, metadata, metadata_stamp })
     }
 }
 
@@ -1199,7 +1201,7 @@ fn publish_rewritten_move(
         if scoped::move_entry_key(source, false).ok() != Some(move_data.source.key)
             || current.key != move_data.source.key
             || current.bytes != move_data.source.bytes
-            || !scoped::same_move_metadata(&current.metadata, &move_data.source.metadata)
+            || current.metadata_stamp != move_data.source.metadata_stamp
         {
             return Err(FilesMutationError::MoveSourceChanged);
         }
@@ -1250,7 +1252,7 @@ fn publish_rewritten_move(
             source_name,
             move_data.source.key,
             &move_data.source.bytes,
-            &move_data.source.metadata,
+            &move_data.source.metadata_stamp,
         )
         .is_err()
     {
@@ -2030,6 +2032,38 @@ mod tests {
         let mut value = [0; 8];
         let length = fgetxattr(File::open(target).unwrap(), attribute, &mut value[..]).unwrap();
         assert_eq!(&value[..length], b"keep me");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn approved_native_move_does_not_require_reading_the_source() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = AppState::new();
+        let caller = WindowInstanceId { label: "main".into(), generation: None };
+        let root = register_with_folder(&state, &caller.label, &test_dir("move-write-only"));
+        fs::create_dir(root.join("archive")).unwrap();
+        let source = root.join("draft.md");
+        fs::write(&source, b"# Draft\n").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o200)).unwrap();
+        if File::open(&source).is_ok() {
+            // A privileged test runner cannot simulate an unreadable file using mode bits.
+            return;
+        }
+        let MoveAttempt::ConfirmImages(approval) = move_entry_with_image_warning(
+            &state, &caller, "draft.md", Some("archive"), None, None,
+        ).unwrap() else {
+            panic!("an unreadable document needs a keep-links confirmation");
+        };
+        assert!(matches!(
+            move_entry_with_image_warning(&state, &caller, "draft.md", Some("archive"), None, Some(&approval)),
+            Ok(MoveAttempt::Completed(MutationOutcome::Moved { .. }))
+        ));
+        assert!(!source.exists());
+        let target = root.join("archive/draft.md");
+        assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o200);
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"# Draft\n");
     }
 
     #[cfg(windows)]

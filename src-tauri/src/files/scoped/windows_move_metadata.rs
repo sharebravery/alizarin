@@ -76,6 +76,10 @@ pub(super) fn copy_move_metadata(source: &File, stage: &File) -> io::Result<()> 
     Ok(())
 }
 
+pub(super) fn change_time(file: &File) -> io::Result<i64> {
+    Ok(basic_info(file)?.ChangeTime)
+}
+
 fn basic_info(file: &File) -> io::Result<FILE_BASIC_INFO> {
     let mut info = FILE_BASIC_INFO::default();
     if unsafe {
