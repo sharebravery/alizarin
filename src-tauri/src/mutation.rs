@@ -1500,6 +1500,7 @@ mod tests {
     use crate::documents::FileSession;
     use crate::files::{DiskSnapshot, TextEnvelope};
     use crate::folder::open_folder_core;
+    use std::path::MAIN_SEPARATOR_STR;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, OnceLock};
     use std::thread;
@@ -1733,7 +1734,10 @@ mod tests {
         // File -> folder.
         let outcome =
             rename_move_core(&state, "main", "src/a.md", Some("dst"), None).expect("move file");
-        assert_eq!(moved_entry_id(&outcome), "dst/a.md");
+        assert_eq!(
+            moved_entry_id(&outcome),
+            ["dst", "a.md"].join(MAIN_SEPARATOR_STR)
+        );
         assert_eq!(
             fs::read_to_string(root.join("dst").join("a.md")).unwrap(),
             "# a\n"
@@ -1759,7 +1763,10 @@ mod tests {
         // mutation path, and the whole subtree moves.
         let outcome =
             rename_move_core(&state, "main", "src/nested", Some("dst"), None).expect("move");
-        assert_eq!(moved_entry_id(&outcome), "dst/nested");
+        assert_eq!(
+            moved_entry_id(&outcome),
+            ["dst", "nested"].join(MAIN_SEPARATOR_STR)
+        );
         assert_eq!(
             fs::read_to_string(root.join("dst").join("nested").join("deep.md")).unwrap(),
             "# deep\n"
@@ -1776,11 +1783,12 @@ mod tests {
 
         // The command-layer rename derives the destination parent from the
         // source entry id; the renderer never supplies it.
-        let outcome = rename_entry_core(&state, "main", "sub/inner/a.md", "b.md").expect("rename");
+        let source_id = ["sub", "inner", "a.md"].join(MAIN_SEPARATOR_STR);
+        let outcome = rename_entry_core(&state, "main", &source_id, "b.md").expect("rename");
         assert_eq!(
             outcome,
             MutationOutcome::Moved {
-                entry_id: "sub/inner/b.md".to_owned(),
+                entry_id: ["sub", "inner", "b.md"].join(MAIN_SEPARATOR_STR),
                 session_id: None,
             }
         );
@@ -1791,8 +1799,8 @@ mod tests {
         assert_eq!(parent_entry_id_of("a.md"), None);
         assert_eq!(parent_entry_id_of("sub/a.md").as_deref(), Some("sub"));
         assert_eq!(
-            parent_entry_id_of("sub/inner/a.md").as_deref(),
-            Some("sub/inner")
+            parent_entry_id_of(&source_id),
+            Some(["sub", "inner"].join(MAIN_SEPARATOR_STR))
         );
     }
 
@@ -1875,7 +1883,7 @@ mod tests {
         assert_eq!(
             err,
             FilesMutationError::Collision {
-                entry_id: "sub/a.md".to_owned()
+                entry_id: ["sub", "a.md"].join(MAIN_SEPARATOR_STR)
             }
         );
     }
@@ -2189,7 +2197,7 @@ mod tests {
                 entry_id,
                 session_id: Some(moved_session),
             } => {
-                assert_eq!(entry_id, "sub/a.md");
+                assert_eq!(entry_id, ["sub", "a.md"].join(MAIN_SEPARATOR_STR));
                 assert_eq!(moved_session, session_id, "same FileSession lineage");
             }
             other => panic!("expected Moved with session, got {other:?}"),
@@ -2390,7 +2398,7 @@ mod tests {
         assert_eq!(
             outcome,
             CreateOutcome::Created {
-                entry_id: "sub/New.md".to_owned()
+                entry_id: ["sub", "New.md"].join(MAIN_SEPARATOR_STR)
             }
         );
         assert!(root.join("sub").join("New.md").is_file());

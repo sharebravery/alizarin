@@ -823,7 +823,7 @@ mod tests {
     use crate::files::{DiskSnapshot, TextEnvelope};
     use crate::open::{commit_open_core, OpenDocumentResult};
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{PathBuf, MAIN_SEPARATOR_STR};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, OnceLock};
     use std::thread;
@@ -1043,12 +1043,22 @@ mod tests {
         let ListFolderChildrenResult::Children { children } =
             list_folder_children_core(&state, "editor-1", Some("sub")).expect("list sub");
         assert_eq!(child_names(&children), vec!["inner", "nested.md"]);
-        assert_eq!(child_ids(&children), vec!["sub/inner", "sub/nested.md"]);
+        assert_eq!(
+            child_ids(&children),
+            vec![
+                ["sub", "inner"].join(MAIN_SEPARATOR_STR),
+                ["sub", "nested.md"].join(MAIN_SEPARATOR_STR),
+            ]
+        );
 
         // Nested expansion stays relative to the canonical root.
+        let inner_id = &children[0].id;
         let ListFolderChildrenResult::Children { children } =
-            list_folder_children_core(&state, "editor-1", Some("sub/inner")).expect("list inner");
-        assert_eq!(child_ids(&children), vec!["sub/inner/deep.md"]);
+            list_folder_children_core(&state, "editor-1", Some(inner_id)).expect("list inner");
+        assert_eq!(
+            child_ids(&children),
+            vec![["sub", "inner", "deep.md"].join(MAIN_SEPARATOR_STR)]
+        );
     }
 
     #[test]
@@ -1657,7 +1667,7 @@ mod tests {
                     .expect("scratch dir has a file name")
                     .to_string_lossy()
                     .into_owned(),
-                active_entry_id: Some("sub/inner/deep.md".to_owned()),
+                active_entry_id: Some(["sub", "inner", "deep.md"].join(MAIN_SEPARATOR_STR)),
             })
         );
     }

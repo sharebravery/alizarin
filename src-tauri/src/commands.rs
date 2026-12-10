@@ -2122,7 +2122,10 @@ mod tests {
 
         // 2. Nested file reveal plan: ancestor_ids contains parent folder
         let nested_plan_target_id = crate::folder::relative_id(&canonical_root, &canonical_nested_file);
-        assert_eq!(nested_plan_target_id, "nested/deep.md");
+        assert_eq!(
+            nested_plan_target_id,
+            ["nested", "deep.md"].join(std::path::MAIN_SEPARATOR_STR)
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

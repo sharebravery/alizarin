@@ -585,24 +585,28 @@ mod tests {
 
     #[test]
     fn test_parser_file_urls() {
-        let valid_url = Url::parse("file:///path/to/my%20doc.md").unwrap();
-        let parsed = parse_file_url(&valid_url);
-        assert!(parsed.is_some());
-        assert_eq!(parsed.unwrap(), PathBuf::from("/path/to/my doc.md"));
+        let folder = std::env::temp_dir().join("external-open");
+        let markdown = folder.join("my doc.md");
+        let valid_url = Url::from_file_path(&markdown).unwrap();
+        assert!(valid_url.as_str().ends_with("/my%20doc.md"));
+        assert_eq!(parse_file_url(&valid_url), Some(markdown));
 
-        let uppercase_url = Url::parse("file:///path/to/README.MARKDOWN").unwrap();
-        assert!(parse_file_url(&uppercase_url).is_some());
+        let uppercase = folder.join("README.MARKDOWN");
+        let uppercase_url = Url::from_file_path(&uppercase).unwrap();
+        assert_eq!(parse_file_url(&uppercase_url), Some(uppercase));
 
         let http_url = Url::parse("http://example.com/test.md").unwrap();
         assert_eq!(parse_file_url(&http_url), None);
 
-        let non_md_url = Url::parse("file:///path/to/photo.png").unwrap();
+        let non_md_url = Url::from_file_path(folder.join("photo.png")).unwrap();
         assert_eq!(parse_file_url(&non_md_url), None);
     }
 
     #[test]
     fn test_parser_cli_args_and_cwd_resolution() {
-        let cwd = Path::new("/workspace/project");
+        let folder = std::env::temp_dir().join("external-open");
+        let workspace = folder.join("workspace").join("project");
+        let cwd = workspace.as_path();
 
         // Flags are ignored
         assert_eq!(parse_cli_arg("-v", Some(cwd)), None);
@@ -617,12 +621,15 @@ mod tests {
         assert_eq!(rel_parsed, Some(cwd.join("subfolder/doc.md")));
 
         // Absolute path preserved
-        let abs_parsed = parse_cli_arg("/absolute/path/file.markdown", Some(cwd));
-        assert_eq!(abs_parsed, Some(PathBuf::from("/absolute/path/file.markdown")));
+        let absolute = folder.join("absolute").join("file.markdown");
+        let abs_parsed = parse_cli_arg(absolute.to_str().unwrap(), Some(cwd));
+        assert_eq!(abs_parsed, Some(absolute));
 
         // File URL arg parsed
-        let url_parsed = parse_cli_arg("file:///tmp/doc.MD", Some(cwd));
-        assert_eq!(url_parsed, Some(PathBuf::from("/tmp/doc.MD")));
+        let target = folder.join("doc.MD");
+        let file_url = Url::from_file_path(&target).unwrap();
+        let url_parsed = parse_cli_arg(file_url.as_str(), Some(cwd));
+        assert_eq!(url_parsed, Some(target));
     }
 
     #[test]
