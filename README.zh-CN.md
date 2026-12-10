@@ -41,7 +41,7 @@ sudo apt install ./Alizarin-v0.1.1-ubuntu-24.04-amd64.deb
 
 在文件管理器中用 **打开方式 → Alizarin** 打开本地 Markdown 文件。默认工作区优先使用「文档」文件夹下的 `Alizarin`，不可用时使用 `~/Alizarin`。可在 **设置 → 工作区文件夹** 中选择下次启动时使用的目录。运行 `sudo apt remove alizarin` 卸载。
 
-实测使用 Ubuntu 24.04 的原生软件包和 WebKitGTK 4.1，运行在带 D-Bus 的 Xvfb X11 环境中。覆盖安装和卸载、首次写入、纯文本粘贴、工作区回退、Thunar 冷启动与运行中打开 Markdown、拖入图片文件、定位文件、移到 XDG 回收站和打印到 PDF。桌面日志记录了具体结果。
+实测在带 D-Bus 的 Xvfb X11 环境中使用 Ubuntu 24.04 的原生软件包和 WebKitGTK 4.1，覆盖安装与卸载、首次写入、纯文本粘贴、工作区回退、通过 Thunar 冷启动或在运行中打开 Markdown、拖入图片、定位文件、移到 XDG 回收站和打印到 PDF。桌面日志记录了安装包和交互检查的结果。
 
 Ubuntu 的 WebKitGTK 2.52.6 无法向编辑器提供剪贴板 PNG 文件，此时 Alizarin 会提示并保留文档。图片文件可从文件管理器拖入编辑器。上游的内存图片粘贴修复随 WebKitGTK 2.54.1 发布。真实 GNOME Wayland 和输入法尚未验证。 [WebKitGTK 2.54.1 发布说明](https://webkitgtk.org/2026/10/02/webkitgtk2.54.1-released.html)
 

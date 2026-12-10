@@ -70,10 +70,10 @@ next launch. To uninstall the app, run
 `sudo apt remove alizarin`.
 
 Desktop verification uses real Ubuntu 24.04 packages and WebKitGTK 4.1 on an
-Xvfb X11 display with D-Bus. The preview verifies installation, first writing
-and text paste, Workspace fallback, cold and warm Markdown opens in Thunar,
-external image drag-in, file reveal and XDG Trash. The run's desktop logs
-record the package and interaction checks.
+Xvfb X11 display with D-Bus. The preview verifies installation and uninstall,
+first writing, plain-text paste, Workspace fallback, cold and warm Markdown
+opens in Thunar, image drag-in, file reveal, XDG Trash, and printing to PDF.
+The run's desktop logs record the package and interaction checks.
 
 Ubuntu's WebKitGTK 2.52.6 cannot supply clipboard PNG files to the editor.
 Alizarin shows a notice and preserves the document when these images are pasted.
