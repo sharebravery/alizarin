@@ -167,8 +167,10 @@ pub fn spawn_external_open_driver<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
 pub fn run() {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let cold_paths = {
-        let args = std::env::args_os().skip(1).filter_map(|arg| arg.into_string().ok());
-        let args: Vec<_> = args.collect();
+        let args: Vec<_> = std::env::args_os()
+            .skip(1)
+            .filter_map(|arg| arg.into_string().ok())
+            .collect();
         let cwd = std::env::current_dir().ok();
         crate::external_open::parse_file_args(args.iter().map(String::as_str), cwd.as_deref())
     };

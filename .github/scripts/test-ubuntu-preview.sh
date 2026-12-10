@@ -2,7 +2,7 @@
 set -euo pipefail
 
 output="$(realpath "${1:?Pass the preview artifact directory}")"
-if [[ "${2:-}" != session ]]; then
+if [[ -z "${2:-}" ]]; then
   script="$(realpath "${BASH_SOURCE[0]}")"
   cd "$output"
   sha256sum -c SHA256SUMS
@@ -10,19 +10,24 @@ if [[ "${2:-}" != session ]]; then
   sudo apt-get install -y "$deb"
   trap 'sudo apt-get purge -y alizarin' EXIT
   dpkg-query -W alizarin
-  dpkg -V alizarin
+  test -z "$(dpkg -V alizarin)"
   test -x /usr/bin/alizarin
   test -r /usr/share/doc/alizarin/Third-Party-Notices/native-licenses.md
-  dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash "$script" "$output" session
+  failures=0
+  for group in ingress workspace editor file-manager; do
+    dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash "$script" "$output" "$group" ||
+      failures=$((failures + 1))
+  done
   sudo apt-get purge -y alizarin
   trap - EXIT
   test ! -e /usr/bin/alizarin
   test ! -e /usr/share/applications/Alizarin.desktop
   test ! -e /usr/share/doc/alizarin
   echo "Installed and uninstalled the verified deb."
-  exit
+  exit "$failures"
 fi
 
+group="$2"
 fixture="$(mktemp -d)"
 export HOME="$fixture/home"
 export XDG_DATA_HOME="$fixture/data"
@@ -30,14 +35,21 @@ export XDG_CONFIG_HOME="$fixture/config"
 export XDG_CACHE_HOME="$fixture/cache"
 export XDG_RUNTIME_DIR="$fixture/runtime"
 export XDG_SESSION_TYPE=x11
+export XDG_CURRENT_DESKTOP=XFCE
+export GTK_PRINT_BACKENDS=file,cups
 export LANG=C.UTF-8
 unset LANGUAGE LC_ALL LC_MESSAGES
 mkdir -p "$HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-touch "$output/app.log"
-openbox > "$output/window-manager.log" 2>&1 &
-trap 'status=$?; if (( status )); then scrot -o "$output/desktop-failure.png" || true; wmctrl_output="$(xdotool search --onlyvisible --name . 2>/dev/null || true)"; printf "Visible X11 windows: %s\n" "$wmctrl_output"; cat "$output/app.log"; fi; jobs -pr | xargs -r kill; rm -rf "$fixture"' EXIT
-echo "Installed production binary on $(. /etc/os-release && printf '%s' "$PRETTY_NAME"), $(uname -m), Xvfb X11 with Openbox and a dedicated D-Bus session."
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$HOME"
+dbus-update-activation-environment DISPLAY XAUTHORITY HOME XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP
+gsettings set org.gnome.desktop.interface toolkit-accessibility true
+app_log="$output/app-$group.log"
+touch "$app_log"
+openbox > "$output/window-manager-$group.log" 2>&1 &
+trap 'status=$?; if (( status )); then scrot -o "$output/desktop-failure-$group.png" || true; visible_windows="$(xdotool search --onlyvisible --name . 2>/dev/null || true)"; printf "Visible X11 windows: %s\n" "$visible_windows"; cat "$app_log"; fi; jobs -pr | xargs -r kill; rm -rf "$fixture"' EXIT
+echo "Testing $group with the installed production binary on $(. /etc/os-release && printf '%s' "$PRETTY_NAME"), $(uname -m), Xvfb X11 with Openbox and a dedicated D-Bus session."
 
 wait_for() {
   local description="$1"
@@ -53,6 +65,17 @@ wait_for() {
   return 1
 }
 
+control() {
+  timeout 3s /usr/bin/python3 "$script_dir/find-desktop-control.py" "$@"
+}
+
+click_control() {
+  local location x y button="$4"
+  location="$(control "$1" "$2" "$3")" || return 1
+  read -r x y <<< "$location"
+  xdotool mousemove --sync "$x" "$y" click "$button"
+}
+
 owner() {
   gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
     --method org.freedesktop.DBus.GetNameOwner com.alizarin.editor.SingleInstance 2>/dev/null
@@ -66,67 +89,188 @@ app_stopped() {
   ! owner
 }
 
+opened() {
+  local recent="$XDG_DATA_HOME/com.alizarin.editor/recent.json"
+  test -f "$recent" && grep -Fq "$1" "$recent"
+}
+
+thunar_window() {
+  xdotool search --onlyvisible --class '^Thunar$' 2>/dev/null | tail -n 1
+}
+
 launch() {
-  /usr/bin/alizarin "$@" >> "$output/app.log" 2>&1 &
+  /usr/bin/alizarin "$@" >> "$app_log" 2>&1 &
 }
 
 close_active() {
   xdotool key alt+F4
 }
 
-launch
-wait_for "Fresh account: window opened with no XDG Documents." app_window
-test -d "$HOME/Alizarin"
-test ! -e "$HOME/Documents"
-xdotool windowactivate --sync "$(app_window)"
-xdotool type 'First writing on Ubuntu'
-wait_for "First keystrokes materialized a Markdown file in ~/Alizarin." \
-  grep -rlFx 'First writing on Ubuntu' "$HOME/Alizarin"
-printf 'Clipboard text on Ubuntu' | xclip -selection clipboard -i
-xdotool key End Return ctrl+v
-wait_for "The native clipboard pasted plain text into the saved file." \
-  grep -rlFx 'Clipboard text on Ubuntu' "$HOME/Alizarin"
-close_active
-wait_for "The normal close released the single-instance bus name." app_stopped
-
-desktop=/usr/share/applications/Alizarin.desktop
-mkdir -p "$fixture/cold" "$fixture/warm"
-cold="$fixture/cold/笔记 one.md"
-warm="$fixture/warm/笔记 two.markdown"
-relative="$fixture/warm/relative note.md"
-printf '# Cold Markdown\n' > "$cold"
-printf '# Warm Markdown\n' > "$warm"
-printf '# Relative Markdown\n' > "$relative"
-test "$(gio info -a standard::content-type "$cold" | sed -n 's/.*standard::content-type: //p')" = text/markdown
-test "$(gio info -a standard::content-type "$warm" | sed -n 's/.*standard::content-type: //p')" = text/markdown
-
-recent="$XDG_DATA_HOME/com.alizarin.editor/recent.json"
-opened() {
-  test -f "$recent" && grep -Fq "$1" "$recent"
-}
-
-gio launch "$desktop" "$cold" "$warm" >> "$output/app.log" 2>&1
-wait_for "Cold GIO desktop launch opened the spaced Unicode .md file." opened "$cold"
-wait_for "The same %F launch opened the .markdown file." opened "$warm"
-instance="$(owner)"
-(cd "$(dirname "$relative")" && /usr/bin/alizarin "$(basename "$relative")" >> "$output/app.log" 2>&1)
-wait_for "The live instance opened a relative path using the sender cwd." opened "$relative"
-test "$(owner)" = "$instance"
-warm_next="$fixture/warm/另一个 note.md"
-printf '# Another Warm Markdown\n' > "$warm_next"
-gio launch "$desktop" "$warm_next" "$cold" >> "$output/app.log" 2>&1
-wait_for "Warm GIO desktop launch routed a new file into the existing process." opened "$warm_next"
-test "$(owner)" = "$instance"
-for ((i = 0; i < 4; i++)); do
+case "$group" in
+editor)
+  launch
+  wait_for "Fresh account: window opened with no XDG Documents." app_window
+  test -d "$HOME/Alizarin"
+  test ! -e "$HOME/Documents"
   xdotool windowactivate --sync "$(app_window)"
-  close_active
-  sleep 0.4
-done
-wait_for "Closing file windows released the live single-instance bus name." app_stopped
+  xdotool type 'First writing on Ubuntu'
+  wait_for "English is the effective language for the C.UTF-8 session." control alizarin '^Toggle sidebar$' 'push button|toggle button'
+  wait_for "First keystrokes materialized a Markdown file in ~/Alizarin." \
+    grep -rlFx 'First writing on Ubuntu' "$HOME/Alizarin"
+  printf 'Clipboard text on Ubuntu' | xclip -selection clipboard -i
+  xdotool key End Return ctrl+v
+  wait_for "The native clipboard pasted plain text into the saved file." \
+    grep -rlFx 'Clipboard text on Ubuntu' "$HOME/Alizarin"
+  doc="$(grep -rlFx 'First writing on Ubuntu' "$HOME/Alizarin")"
+  xclip -selection clipboard -i -t image/png < "$script_dir/../../build/icon.png"
+  xdotool key End Return ctrl+v
+  wait_for "The native clipboard absorbed a PNG and saved its Markdown reference." \
+    grep -Eq '^!\[.*\]\(.*\.png\)' "$doc"
 
-printf 'XDG_DOCUMENTS_DIR="$HOME/Localized Documents"\n' > "$XDG_CONFIG_HOME/user-dirs.dirs"
-launch
-wait_for "Relaunch with an XDG Documents path displayed the Workspace." app_window
-test -d "$HOME/Localized Documents/Alizarin"
-close_active
-wait_for "The app exited after relaunch." app_stopped
+  # Drag a second real image from Thunar into the production WebKit canvas.
+  mkdir "$fixture/drop source"
+  cp "$script_dir/../../build/icon.png" "$fixture/drop source/drag sample.png"
+  window="$(app_window)"
+  xdotool windowsize "$window" 970 730 windowmove "$window" 600 80
+  thunar "$fixture/drop source" >> "$output/file-manager.log" 2>&1 &
+  wait_for "Thunar opened the external image folder." thunar_window
+  manager="$(thunar_window)"
+  xdotool windowsize "$manager" 500 630 windowmove "$manager" 20 80 windowactivate --sync "$manager"
+  wait_for "Thunar exposed the external image icon." control thunar 'drag sample' 'icon|table cell|list item'
+  read -r image_x image_y <<< "$(control thunar 'drag sample' 'icon|table cell|list item')"
+  xdotool mousemove --sync "$image_x" "$image_y" mousedown 1 \
+    mousemove --sync "$((image_x + 40))" "$image_y" sleep 0.6 \
+    mousemove --sync 940 310 sleep 0.6 mouseup 1
+  two_images() {
+    [[ "$(grep -Ec '!\[.*\]\(.*\.png\)' "$doc")" -ge 2 ]]
+  }
+  wait_for "A real external file-manager drop saved a second image reference." two_images
+
+  xdotool windowactivate --sync "$window" key ctrl+p
+  wait_for "Ctrl+P opened GTK Print to File." control alizarin '^Print to File$' 'table cell|label'
+  click_control alizarin '^Print to File$' 'table cell|label' 1
+  wait_for "The system print dialog offered Print." click_control alizarin '^Print$' 'push button' 1
+  pdf_contains_text() {
+    local pdf
+    while IFS= read -r -d '' pdf; do
+      if pdftotext "$pdf" - 2>/dev/null | grep -Fq 'First writing on Ubuntu'; then
+        cp "$pdf" "$output/printed-preview.pdf"
+        return 0
+      fi
+    done < <(find "$fixture" -name '*.pdf' -print0)
+    return 1
+  }
+  wait_for "The GTK PDF contained the editor's rendered text." pdf_contains_text
+  xdotool windowactivate --sync "$window" key alt+F4
+  wait_for "The normal close released the single-instance bus name." app_stopped
+  ;;
+ingress)
+  desktop=/usr/share/applications/Alizarin.desktop
+  mkdir -p "$fixture/cold" "$fixture/warm"
+  cold="$fixture/cold/笔记 one.md"
+  warm="$fixture/warm/笔记 two.markdown"
+  relative="$fixture/warm/relative note.md"
+  printf '# Cold Markdown\n' > "$cold"
+  printf '# Warm Markdown\n' > "$warm"
+  printf '# Relative Markdown\n' > "$relative"
+  test "$(gio info -a standard::content-type "$cold" | sed -n 's/.*standard::content-type: //p')" = text/markdown
+  test "$(gio info -a standard::content-type "$warm" | sed -n 's/.*standard::content-type: //p')" = text/markdown
+
+  gio launch "$desktop" "$cold" "$warm" >> "$app_log" 2>&1
+  wait_for "Cold GIO desktop launch opened the spaced Unicode .md file." opened "$cold"
+  wait_for "The same %F launch opened the .markdown file." opened "$warm"
+  instance="$(owner)"
+  (cd "$(dirname "$relative")" && /usr/bin/alizarin "$(basename "$relative")" >> "$app_log" 2>&1)
+  wait_for "The live instance opened a relative path using the sender cwd." opened "$relative"
+  test "$(owner)" = "$instance"
+  warm_next="$fixture/warm/另一个 note.md"
+  printf '# Another Warm Markdown\n' > "$warm_next"
+  gio launch "$desktop" "$warm_next" "$cold" >> "$app_log" 2>&1
+  wait_for "Warm GIO desktop launch routed a new file into the existing process." opened "$warm_next"
+  test "$(owner)" = "$instance"
+  for ((i = 0; i < 4; i++)); do
+    xdotool windowactivate --sync "$(app_window)"
+    close_active
+    sleep 0.4
+  done
+  wait_for "Closing file windows released the live single-instance bus name." app_stopped
+  ;;
+workspace)
+  printf 'XDG_DOCUMENTS_DIR="$HOME/Localized Documents"\n' > "$XDG_CONFIG_HOME/user-dirs.dirs"
+  launch
+  wait_for "Relaunch with an XDG Documents path displayed the Workspace." app_window
+  test -d "$HOME/Localized Documents/Alizarin"
+  close_active
+  wait_for "The app exited after relaunch." app_stopped
+
+  mkdir "$HOME/Blocked" "$HOME/Chosen"
+  chmod 500 "$HOME/Blocked"
+  printf 'XDG_DOCUMENTS_DIR="$HOME/Blocked"\n' > "$XDG_CONFIG_HOME/user-dirs.dirs"
+  launch
+  wait_for "A non-writable XDG Documents directory allowed normal startup." app_window
+  test ! -e "$HOME/Blocked/Alizarin"
+  xdotool windowactivate --sync "$(app_window)" type 'Fallback after access denied'
+  wait_for "Writing used ~/Alizarin when Documents was not writable." \
+    grep -rlFx 'Fallback after access denied' "$HOME/Alizarin"
+  close_active
+  wait_for "The fallback session exited normally." app_stopped
+
+  store="$XDG_DATA_HOME/com.alizarin.editor/preferences.json"
+  printf '{"preferences":{"schemaVersion":1,"preferences":{"workspaceFolder":"%s"}}}\n' "$HOME/Chosen" > "$store"
+  printf '# Trash fixture\n' > "$HOME/Chosen/trash fixture.md"
+  LANG=zh_CN.UTF-8 launch
+  wait_for "The workspace started with an explicit writable path." app_window
+  xdotool windowactivate --sync "$(app_window)"
+  wait_for "The Chinese system locale localized the accessible sidebar button." \
+    control alizarin '^显示或隐藏侧栏$' 'push button|toggle button'
+  xdotool type 'User selected Workspace'
+  wait_for "The first edit was saved in the explicitly configured directory." \
+    grep -rlFx 'User selected Workspace' "$HOME/Chosen"
+  xdotool key ctrl+shift+l
+  wait_for "The Files sidebar exposed the fixture row." control alizarin 'trash fixture\.md' 'push button'
+  click_control alizarin 'trash fixture\.md' 'push button' 3
+  wait_for "The localized File Manager menu item was accessible." control alizarin '^在文件管理器中显示$' 'menu item'
+  scrot -o "$output/linux-reveal-menu.png"
+  click_control alizarin '^在文件管理器中显示$' 'menu item' 1
+  wait_for "Reveal opened the configured directory in Thunar." \
+    xdotool search --onlyvisible --all --class '^Thunar$' --name 'Chosen'
+  xdotool windowactivate --sync "$(app_window)"
+  click_control alizarin 'trash fixture\.md' 'push button' 3
+  wait_for "The file was sent to the XDG Trash using the Files menu." \
+    click_control alizarin '^移到废纸篓$' 'menu item' 1
+  wait_for "The XDG Trash held the original file." test -f "$XDG_DATA_HOME/Trash/files/trash fixture.md"
+  test ! -e "$HOME/Chosen/trash fixture.md"
+  close_active
+  wait_for "The configured Workspace session exited normally." app_stopped
+  ;;
+file-manager)
+  mkdir "$HOME/Markdown files"
+  cold="$HOME/Markdown files/Cold File.md"
+  warm="$HOME/Markdown files/Warm File.markdown"
+  printf '# Cold GUI\n' > "$cold"
+  printf '# Warm GUI\n' > "$warm"
+  association="$(gio mime text/markdown | sed -n '/Default application/p')"
+  thunar "$(dirname "$cold")" >> "$output/thunar-open-with.log" 2>&1 &
+  wait_for "The Thunar file manager opened the fixture folder." thunar_window
+
+  open_with_alizarin() {
+    xdotool windowactivate --sync "$(thunar_window)"
+    wait_for "The Markdown icon was visible in Thunar." click_control thunar "$1" 'icon|table cell|list item' 3
+    if ! click_control thunar 'Alizarin' 'menu item' 1; then
+      wait_for "Thunar exposed the Open With submenu." click_control thunar '^Open With$' 'menu item' 1
+      wait_for "Alizarin was offered as a Markdown handler." click_control thunar 'Alizarin' 'menu item' 1
+    fi
+  }
+  open_with_alizarin '^Cold File\.md$'
+  wait_for "Thunar Open With opened the cold file in Alizarin." opened "$cold"
+  instance="$(owner)"
+  open_with_alizarin '^Warm File\.markdown$'
+  wait_for "Thunar Open With forwarded the warm file into the same process." opened "$warm"
+  test "$(owner)" = "$instance"
+  test "$association" = "$(gio mime text/markdown | sed -n '/Default application/p')"
+  ;;
+*)
+  echo "Unknown preview check $group" >&2
+  exit 2
+  ;;
+esac

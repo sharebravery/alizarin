@@ -1575,7 +1575,10 @@ function FilesContextMenuContent({
   const text = useText()
   const platform = document.documentElement.dataset.platform
   const windows = platform === 'windows'
-  const revealLabel = text(platform === 'darwin' ? 'Show in Finder' : windows ? 'Show in File Explorer' : 'Show in File Manager')
+  const revealLabel = text(
+    platform === 'darwin' ? 'Show in Finder'
+      : windows ? 'Show in File Explorer' : 'Show in File Manager',
+  )
   const trashLabel = text(windows ? 'Move to Recycle Bin' : 'Move to Trash')
 
   return (

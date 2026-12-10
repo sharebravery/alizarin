@@ -424,7 +424,8 @@ describe('FilesSidebar', () => {
     expect(errorText()).toBe('Could not read this folder.')
   })
 
-  it('renders the context-menu actions for a file, a folder and the root', async () => {
+  it('renders the context-menu actions for a file, a folder and the root on Linux', async () => {
+    applyPlatformHint(document.documentElement, 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15')
     mockedInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'folder_snapshot') {
         return Promise.resolve({ kind: 'ready', displayName: 'Alizarin', activeEntryId: null })
@@ -449,7 +450,7 @@ describe('FilesSidebar', () => {
     expect(menuItem('Open')).not.toBeNull()
     expect(menuItem('Open in New Window')).not.toBeNull()
     expect(menuItem('Rename')).not.toBeNull()
-    expect(menuItem('Show in Finder')).not.toBeNull()
+    expect(menuItem('Show in File Manager')).not.toBeNull()
     expect(menuItem('Move to Trash')).not.toBeNull()
     act(() => menuItem('Open in New Window')?.click())
     await flush()

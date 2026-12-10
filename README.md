@@ -36,6 +36,27 @@ macOS may warn that it cannot verify the developer or prevent the download
 from opening. You can also build from source with the steps below.
 [Apple's guidance on downloaded apps](https://support.apple.com/en-us/102445)
 
+### Ubuntu preview
+
+The Linux preview targets **Ubuntu 24.04 Desktop on x86_64 (amd64)**. Download
+the `.deb` and `SHA256SUMS` together from the private Ubuntu preview workflow.
+[Ubuntu preview runs](https://github.com/sharebravery/alizarin/actions/workflows/ubuntu-preview.yml)
+
+```sh
+sha256sum -c SHA256SUMS
+sudo apt install ./Alizarin-v0.1.0-ubuntu-24.04-amd64.deb
+```
+
+Use **Open With → Alizarin** for local Markdown files. The default Workspace is
+`Alizarin` inside your Documents folder when available, or `~/Alizarin` otherwise.
+**Settings → Workspace Folder** shows the active path and lets you choose a
+different folder for the next launch. To uninstall the app, run
+`sudo apt remove alizarin`.
+
+Desktop verification uses real Ubuntu 24.04 packages and WebKitGTK 4.1 on an
+Xvfb X11 display with D-Bus. See the run's attached logs for verified behavior.
+GNOME Wayland and IME acceptance remain pending.
+
 ## Preview or run locally
 
 Open the [editor design preview](designs/alizarin/Alizarin%20Prototype%20v6.html)
@@ -63,7 +84,7 @@ version for the commands above. For a local production build, run
 | --- | --- |
 | Apple Silicon | macOS 14 deployment target. Production builds and WKWebView checks have run on macOS 26.6. |
 | Windows 11 with Evergreen WebView2 | Manual native CI runs Rust tests. Real Windows 11 / WebView2 acceptance and installer signing are pending. |
-| Linux | Release support is deferred. |
+| Ubuntu 24.04 Desktop x86_64 | Private `.deb` preview. See the Actions run for package, install and X11 desktop evidence. |
 
 For workflow triggers and verification, see the [release instructions](docs/RELEASING.md).
 

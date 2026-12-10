@@ -23,8 +23,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev \
             desktop-file-utils shared-mime-info dbus-x11 xvfb xauth openbox \
-            xdotool xclip thunar gvfs xdg-desktop-portal-gtk python3-pyatspi \
+            xdotool xclip thunar gvfs xdg-desktop-portal-gtk python3-pyatspi at-spi2-core \
+            gsettings-desktop-schemas fonts-noto-cjk \
             poppler-utils scrot
+          sudo locale-gen zh_CN.UTF-8
 
       - uses: pnpm/action-setup@v6
         with:
@@ -39,7 +41,8 @@ jobs:
           targets: x86_64-unknown-linux-gnu
           components: rust-docs
 
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -88,8 +91,9 @@ jobs:
       - name: Run focused WebKitGTK WebdriverIO coverage
         if: ${{ !cancelled() }}
         run: |
+          pnpm tauri build --debug --no-bundle --features e2e --config src-tauri/tauri.e2e.conf.json -- --locked
           dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' \
-            pnpm test:e2e --spec test/e2e/linux-preview.spec.ts \
+            pnpm exec wdio run ./wdio.conf.ts --spec test/e2e/linux-preview.spec.ts \
             2>&1 | tee "$RUNNER_TEMP/alizarin-preview/wdio.log"
 
       - name: Retain the deb, checksum and verification logs
@@ -101,3 +105,13 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 90
+
+      - name: Cache Cargo outputs for follow-up verification
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}

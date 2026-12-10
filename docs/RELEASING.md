@@ -5,6 +5,7 @@
 | CI | Pull requests targeting `main`, pushes to `main`, or manual dispatch | One Linux job runs TypeScript checks, Vitest, the production frontend build and `cargo check --locked --all-targets`. |
 | Platform CI | Manual dispatch | Native macOS and Windows `cargo test --locked`. Both jobs use the default Cargo features and skip the shared frontend setup and checks. |
 | Release | Initial version tag push, or manual dispatch from Actions | Checks versions and builds the macOS arm64 production app. The ZIP and checksum are kept as an Actions artifact for 7 days. Only a tag push to `sharebravery/alizarin` can publish a Release. |
+| Ubuntu 24.04 preview | Push to `sharebravery/alizarin-ubuntu-lts` in the private repository | Builds the native x86_64 production `.deb`, validates the bundle and runs an installed-app smoke test plus a focused WebKitGTK WDIO spec. Artifacts are retained for 90 days. |
 
 For a packaging preview, use **Actions → Release → Run workflow** and select
 the branch to build. Its checked-in version determines the artifact filename.
@@ -63,7 +64,27 @@ older supported macOS runtime versions still need acceptance. Windows has
 manual native CI. A Windows download requires real Windows 11 / Evergreen
 WebView2 acceptance and a validated installer. Each additional target needs
 its own verified package before joining the publish job's required assets.
-Linux has automated compile checks and no release package.
+
+## Ubuntu 24.04 preview
+
+The dedicated Ubuntu preview workflow uses read-only repository permissions
+and publishes an Actions artifact for repository members. Open the run and
+download `alizarin-ubuntu-24.04-x64-attempt-*` before the 90-day retention
+period ends. The archive includes `Alizarin-vX.Y.Z-ubuntu-24.04-amd64.deb`,
+`SHA256SUMS` and the package, installation and desktop verification logs.
+The Ubuntu preview runs independently of the tag release workflow.
+[Ubuntu preview runs](https://github.com/sharebravery/alizarin/actions/workflows/ubuntu-preview.yml)
+
+On Ubuntu 24.04 Desktop x86_64, verify `SHA256SUMS` with `sha256sum -c SHA256SUMS`,
+then install the downloaded package with `sudo apt install ./<filename>.deb`.
+The package registers the Markdown MIME handler for **Open With**. Project
+and third-party license notices are installed under `/usr/share/doc/alizarin/`.
+
+The hosted smoke test uses Xvfb, Openbox and a dedicated D-Bus session.
+The logs record the actual installed-app checks. GNOME Wayland and IME
+acceptance remain pending. [Tauri Debian bundling](https://v2.tauri.app/distribute/debian/) · [Tauri WebDriver CI](https://v2.tauri.app/develop/tests/webdriver/ci/)
+
+## Local macOS packaging
 
 On an Apple Silicon development host with the README's toolchain, run the
 same packaging script as CI after `pnpm install --frozen-lockfile`:
