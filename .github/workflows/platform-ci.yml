@@ -3,28 +3,35 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   desktop:
     runs-on: windows-11-arm
-    timeout-minutes: 7
+    timeout-minutes: 15
     steps:
-      - name: Check native Chinese input environment
-        shell: powershell
-        run: |
-          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture | Format-List
-          Write-Host "Interactive session: $([Environment]::UserInteractive), session ID: $([Diagnostics.Process]::GetCurrentProcess().SessionId)"
-          Get-WinUserLanguageList | Select-Object LanguageTag, InputMethodTips | Format-List
-          Get-WindowsCapability -Online -Name "Language.Basic~~~zh-CN~0.0.1.0" | Select-Object Name, State | Format-List
-          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{FA550B04-5AD7-411F-A5AC-CA038EC515D7}' -ErrorAction SilentlyContinue | Out-String | Write-Host
-      - name: Try the standard Microsoft Pinyin language capability
-        timeout-minutes: 5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          repository: sharebravery/alizarin
+          run-id: '48525647003'
+          artifact-ids: '16395672928'
+          path: ${{ runner.temp }}/alizarin-download
+      - name: Install the standard Microsoft Pinyin capability
+        timeout-minutes: 6
         shell: powershell
         run: |
           $name = 'Language.Basic~~~zh-CN~0.0.1.0'
-          $feature = Get-WindowsCapability -Online -Name $name
-          if ($feature.State -ne 'Installed') {
-            Add-WindowsCapability -Online -Name $name -ErrorAction Stop | Select-Object RestartNeeded | Format-List
+          if ((Get-WindowsCapability -Online -Name $name).State -ne 'Installed') {
+            $result = Add-WindowsCapability -Online -Name $name -ErrorAction Stop
+            if ($result.RestartNeeded) { throw 'The runner would require a restart.' }
           }
-          $state = (Get-WindowsCapability -Online -Name $name).State
-          Write-Host "Microsoft Pinyin prerequisite state: $state"
-          if ($state -ne 'Installed') { throw 'Chinese basic language capability remained unavailable.' }
+          if ((Get-WindowsCapability -Online -Name $name).State -ne 'Installed') {
+            throw 'Simplified Chinese basic typing remains unavailable.'
+          }
+      - name: Evaluate Windows 11 system Pinyin in the installed x64 app
+        timeout-minutes: 6
+        shell: powershell
+        run: .github/scripts/verify-win11-pinyin-baseline.ps1
