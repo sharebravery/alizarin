@@ -16,8 +16,8 @@ jobs:
         with:
           github-token: ${{ github.token }}
           repository: sharebravery/alizarin
-          run-id: '48525647003'
-          artifact-ids: '16395672928'
+          run-id: '48527348754'
+          artifact-ids: '16399431115'
           path: ${{ runner.temp }}/alizarin-download
       - name: Parse the PowerShell verification scripts
         shell: powershell

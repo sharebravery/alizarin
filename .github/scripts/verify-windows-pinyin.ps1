@@ -35,8 +35,12 @@ function Enable-WindowsHostedPinyinProfile {
     $chinese.InputMethodTips.Add($pinyinTip)
     try {
         Set-WinUserLanguageList -LanguageList $languages -Force
-        Set-WinDefaultInputMethodOverride -InputTip '0409:00000409'
-        $activeChinese = Get-WinUserLanguageList | Where-Object LanguageTag -eq 'zh-CN'
+        Set-WinDefaultInputMethodOverride -InputTip $pinyinTip
+        $registeredLanguages = Get-WinUserLanguageList
+        foreach ($language in $registeredLanguages) {
+            Write-Host "Hosted profile $($language.LanguageTag) uses $($language.InputMethodTips -join ',')."
+        }
+        $activeChinese = $registeredLanguages | Where-Object LanguageTag -eq 'zh-CN'
         if ($activeChinese.InputMethodTips.Count -ne 1 -or $activeChinese.InputMethodTips[0] -ne $pinyinTip) {
             throw 'Pinyin unavailable: Windows did not register Microsoft Pinyin for this hosted account.'
         }
