@@ -55,8 +55,9 @@ next launch. To uninstall the app, run
 
 Desktop verification uses real Ubuntu 24.04 packages and WebKitGTK 4.1 on an
 Xvfb X11 display with D-Bus. The preview verifies installation, first writing
-and text paste, Workspace fallback, and cold and warm Markdown opens through
-the installed desktop entry. The run's logs record the rest of the desktop checks.
+and text paste, Workspace fallback, cold and warm Markdown opens in Thunar,
+external image drag-in, file reveal and XDG Trash. The run's desktop logs
+record the package and interaction checks.
 
 Image clipboard import failed on Ubuntu's WebKitGTK 2.52.6. Upstream released
 an in-memory image clipboard fix in WebKitGTK 2.54.1. GNOME Wayland and IME

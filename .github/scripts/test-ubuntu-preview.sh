@@ -57,6 +57,9 @@ cleanup() {
     cat "$app_log"
   fi
   jobs -pr | xargs -r kill 2>/dev/null || true
+  if mountpoint -q "$XDG_RUNTIME_DIR/doc"; then
+    fusermount3 -uz "$XDG_RUNTIME_DIR/doc" || true
+  fi
   rm -rf "$fixture"
 }
 trap cleanup EXIT
@@ -185,9 +188,18 @@ print)
   xdotool windowactivate --sync "$window" type 'Printed from Alizarin on Ubuntu'
   wait_for "The print fixture was saved." grep -Fx 'Printed from Alizarin on Ubuntu' "$HOME/Alizarin/Untitled.md"
   xdotool key ctrl+p
-  wait_for "Ctrl+P opened GTK Print to File." control alizarin '^Print to File$' 'table cell|label'
-  click_control alizarin '^Print to File$' 'table cell|label' 1
-  wait_for "The system print dialog offered Print." click_control alizarin '^Print$' 'push button' 1
+  print_window() {
+    xdotool search --onlyvisible --name '^Print$' 2>/dev/null | tail -n 1
+  }
+  wait_for "Ctrl+P opened the GTK print dialog." print_window
+  dialog="$(print_window)"
+  # The synchronous GTK print flow did not expose controls over AT-SPI.
+  # On this runner the only printer is Print to File, on the first row.
+  xdotool mousemove --sync --window "$dialog" 84 88 click 1
+  dimensions="$(xdotool getwindowgeometry --shell "$dialog")"
+  width="$(sed -n 's/^WIDTH=//p' <<< "$dimensions")"
+  height="$(sed -n 's/^HEIGHT=//p' <<< "$dimensions")"
+  xdotool mousemove --sync --window "$dialog" "$((width - 55))" "$((height - 32))" click 1
   pdf_contains_text() {
     local pdf
     while IFS= read -r -d '' pdf; do
