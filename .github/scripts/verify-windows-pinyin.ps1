@@ -139,7 +139,7 @@ public static class AlizarinPinyinKeys {
     $visualChinese = [string][char]0x4E2D + [char]0x6587
     $sourceChinese = [string][char]0x4F60 + [char]0x597D
     $expectedVisual = "$heading`n`n$anchor$visualChinese`n"
-    $expectedSource = "$expectedVisual$sourceChinese"
+    $expectedSource = "$expectedVisual$sourceChinese`n"
 
     function Press-PinyinKey([uint16]$Key, [uint16]$Modifier = 0, [bool]$Extended = $false) {
         [AlizarinPinyinKeys]::Press($mainHandle, $Key, $Modifier, $Extended)
@@ -191,9 +191,15 @@ public static class AlizarinPinyinKeys {
         Wait-RelocationCondition "the committed $Mode text in the WebView2 editor" {
             Can-See-PinyinText $ExpectedText
         } | Out-Null
-        Wait-RelocationCondition "exact autosave after the $Mode candidate was committed" {
-            [Convert]::ToBase64String([IO.File]::ReadAllBytes($note)) -ceq $afterBytes
-        } | Out-Null
+        try {
+            Wait-RelocationCondition "exact autosave after the $Mode candidate was committed" {
+                [Convert]::ToBase64String([IO.File]::ReadAllBytes($note)) -ceq $afterBytes
+            } | Out-Null
+        } catch {
+            $actual = [Convert]::ToBase64String([IO.File]::ReadAllBytes($note))
+            Write-Host "Expected fixture UTF-8 base64 $afterBytes, observed $actual."
+            throw
+        }
         Write-Host "Microsoft Pinyin $($Mode): uncommitted text left the file unchanged, exact committed UTF-8 autosaved."
     }
 
