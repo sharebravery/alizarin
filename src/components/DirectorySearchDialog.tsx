@@ -35,13 +35,19 @@ export function DirectorySearchDialog({ mode, returnFocus, nextSequence, onDismi
   const rows = page?.rows ?? []
   const title = text(mode === 'files' ? 'Quick Open' : 'Search in Folder')
   const placeholder = text(mode === 'files' ? 'Search by name or path' : 'Search Markdown text')
-  const status = current === null
-    ? text('Searching…')
-    : !current.page
-      ? text('The folder changed or could not be searched.')
-      : rows.length === 0
-        ? text(query.trim() ? 'No results' : mode === 'files' ? 'No recent files in this folder' : 'Enter text to search this folder')
-        : page?.limited ? text('Search limit reached. Refine your query.') : ''
+  const hasQuery = query.trim().length > 0
+  let status = ''
+  if (current === null) {
+    status = text('Searching…')
+  } else if (!page) {
+    status = text('The folder changed or could not be searched.')
+  } else if (hasQuery && page.limited) {
+    status = text(mode === 'files'
+      ? 'Search results may be incomplete. Try a smaller folder or a more specific name or path.'
+      : 'Search results may be incomplete. Try a smaller folder or use Find in the document.')
+  } else if (rows.length === 0) {
+    status = text(hasQuery ? 'No results' : mode === 'files' ? 'No recent files in this folder' : 'Enter text to search this folder')
+  }
 
   useEffect(() => {
     let active = true
