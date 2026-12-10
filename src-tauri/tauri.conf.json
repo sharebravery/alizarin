@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Alizarin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "com.alizarin.editor",
   "build": {
     "frontendDist": "../dist",
@@ -23,6 +23,14 @@
     "targets": "all",
     "macOS": {
       "minimumSystemVersion": "14.0"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
     },
     "icon": ["../build/icon.png", "../build/icon.icns", "../build/icon.ico"],
     "fileAssociations": [

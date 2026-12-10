@@ -19,12 +19,16 @@ Third-party code and assets retain their upstream terms.
 - The packaged Alizarin mark comes from the project's
   [brand artwork](designs/alizarin/brand/Alizarin%20Brand%20v1.html) and
   [icon source](build/icon.svg). The application uses system font stacks.
-- The macOS ZIP includes license texts and versioned source links for its
+- Each platform ZIP includes license texts and versioned source links for its
   native dependencies. The links include the corresponding source for
   unmodified MPL-2.0 dependencies.
+- The Windows installer uses NSIS 3.11 and Tauri's NSIS utilities 0.5.3.
+  The Windows ZIP includes their license texts and uses Microsoft's
+  Evergreen WebView2 Runtime.
+  [NSIS 3.11 source](https://sourceforge.net/projects/nsis/files/NSIS%203/3.11/nsis-3.11-src.tar.bz2/download) · [NSIS license](licenses/NSIS.txt) · [Tauri utilities source](https://github.com/tauri-apps/nsis-tauri-utils/tree/13d9edd27b69310e108d6fbd49f90992f8a05390) · [Tauri utilities license](licenses/NSIS-TAURI-UTILS.txt)
 
-The downloadable ZIP contains the app, the project license and a
-Third-Party-Notices directory with renderer and native notices.
+The downloadable ZIPs contain the app or setup executable, the project license
+and a Third-Party-Notices directory with renderer and native notices.
 
 ## Historical Electron template
 

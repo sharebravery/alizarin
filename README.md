@@ -25,16 +25,22 @@ local `.md` or `.markdown` file.
 
 ## Download
 
-The desktop preview is available for **Apple Silicon**. It targets macOS 14
-or later. Desktop testing has been on macOS 26.6.
-Download the macOS arm64 ZIP and `SHA256SUMS` from the same release, run
-`shasum -a 256 -c SHA256SUMS`, then extract `Alizarin.app` from the ZIP.
+Choose your platform's ZIP and `SHA256SUMS` from the same release. Compare
+the SHA-256 of your ZIP with its line in `SHA256SUMS` before extracting it.
+Both ZIPs include the MIT license and third-party notices.
 [GitHub Releases](https://github.com/sharebravery/alizarin/releases)
 
-The app is ad hoc signed and has no Developer ID or Apple notarization.
-macOS may warn that it cannot verify the developer or prevent the download
-from opening. You can also build from source with the steps below.
-[Apple's guidance on downloaded apps](https://support.apple.com/en-us/102445)
+- **macOS 14+ on Apple Silicon**. Download the `macos-arm64-adhoc.zip` asset
+  and extract `Alizarin.app`. Compute the hash with `shasum -a 256 <ZIP>`.
+  The app is ad hoc signed without Developer ID or Apple notarization, so
+  Gatekeeper may warn or block it.
+  [Apple's guidance on downloaded apps](https://support.apple.com/en-us/102445)
+- **Windows 11 x64**. Download the `windows-x64.zip` asset, extract it and
+  open `Alizarin-vX.Y.Z-windows-x64-setup.exe` to install for your account.
+  Compute the hash in PowerShell with `Get-FileHash -Path <ZIP> -Algorithm SHA256`.
+  Setup needs an internet connection to install Microsoft's Evergreen WebView2
+  Runtime if it is missing. The installer is unsigned, so SmartScreen may warn.
+  [Microsoft WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
 
 ## Preview or run locally
 
@@ -62,7 +68,7 @@ version for the commands above. For a local production build, run
 | Platform | Status |
 | --- | --- |
 | Apple Silicon | macOS 14 deployment target. Production builds and WKWebView checks have run on macOS 26.6. |
-| Windows 11 with Evergreen WebView2 | Manual native CI runs Rust tests. Real Windows 11 / WebView2 acceptance and installer signing are pending. |
+| Windows x64 with Evergreen WebView2 | Windows Server 2025 hosted release CI checks native Cargo targets, silently installs the production ZIP and verifies its installed executable. The workflow checks the WebView2 editor window and clean exit when the runner has an interactive desktop. Physical Windows 11 acceptance is pending. |
 | Linux | Release support is deferred. |
 
 For workflow triggers and verification, see the [release instructions](docs/RELEASING.md).

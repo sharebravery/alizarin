@@ -56,9 +56,4 @@ verify_app "$stage/unpacked.noindex/Alizarin.app"
 cmp LICENSE "$stage/unpacked.noindex/LICENSE"
 diff -qr "$notices" "$stage/unpacked.noindex/Third-Party-Notices"
 
-(
-  cd "$stage"
-  shasum -a 256 "$archive" > SHA256SUMS
-  shasum -a 256 -c SHA256SUMS
-)
-mv "$stage/$archive" "$stage/SHA256SUMS" "$output/"
+mv "$stage/$archive" "$output/"
