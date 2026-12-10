@@ -83,16 +83,16 @@ pub fn parse_cli_arg(arg: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// Parse Windows arguments (cold launch or single-instance callback) with `cwd`.
-pub fn parse_windows_args(args: &[String], cwd: &str) -> Vec<PathBuf> {
-    let cwd_path = Path::new(cwd);
-    let mut results = Vec::new();
-    for arg in args {
-        if let Some(path) = parse_cli_arg(arg, Some(cwd_path)) {
-            results.push(path);
-        }
-    }
-    results
+/// Resolve file arguments against the launching process's working directory.
+pub fn parse_file_args<'a>(
+    args: impl IntoIterator<Item = &'a str>,
+    sender_cwd: Option<&Path>,
+) -> Vec<PathBuf> {
+    let sender_cwd = sender_cwd.filter(|path| path.is_absolute());
+    args.into_iter()
+        .filter_map(|arg| parse_cli_arg(arg, sender_cwd))
+        .filter(|path| path.is_absolute())
+        .collect()
 }
 
 /// Parse macOS `RunEvent::Opened` URLs.
@@ -623,6 +623,19 @@ mod tests {
         // File URL arg parsed
         let url_parsed = parse_cli_arg("file:///tmp/doc.MD", Some(cwd));
         assert_eq!(url_parsed, Some(PathBuf::from("/tmp/doc.MD")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn file_args_resolve_against_the_sender_and_keep_order() {
+        let args = ["--flag", "./笔记 one.md", "/tmp/two.markdown", "notes.txt", "https://example.org/a.md"];
+        assert_eq!(
+            parse_file_args(args, Some(Path::new("/sender directory"))),
+            [PathBuf::from("/sender directory/笔记 one.md"), PathBuf::from("/tmp/two.markdown")]
+        );
+        for cwd in [None, Some(Path::new("")), Some(Path::new("untrusted/relative"))] {
+            assert_eq!(parse_file_args(args, cwd), [PathBuf::from("/tmp/two.markdown")]);
+        }
     }
 
     #[test]

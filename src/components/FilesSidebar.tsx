@@ -1573,8 +1573,9 @@ function FilesContextMenuContent({
   onTrash?: () => void
 }) {
   const text = useText()
-  const windows = document.documentElement.dataset.platform === 'windows'
-  const revealLabel = text(windows ? 'Show in File Explorer' : 'Show in Finder')
+  const platform = document.documentElement.dataset.platform
+  const windows = platform === 'windows'
+  const revealLabel = text(platform === 'darwin' ? 'Show in Finder' : windows ? 'Show in File Explorer' : 'Show in File Manager')
   const trashLabel = text(windows ? 'Move to Recycle Bin' : 'Move to Trash')
 
   return (

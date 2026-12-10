@@ -151,7 +151,7 @@ pub fn resolve_default_workspace_dir<R: Runtime>(
 }
 
 /// Resolve the default workspace root directory using Tauri's official Path API.
-#[cfg(not(feature = "e2e"))]
+#[cfg(all(not(feature = "e2e"), not(target_os = "linux")))]
 pub fn resolve_default_workspace_dir<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<PathBuf, WorkspaceError> {
@@ -159,6 +159,57 @@ pub fn resolve_default_workspace_dir<R: Runtime>(
         WorkspaceError::resolution_failed(format!("cannot resolve document directory: {err}"))
     })?;
     resolve_default_workspace_dir_at(&doc_dir)
+}
+
+#[cfg(all(not(feature = "e2e"), target_os = "linux"))]
+pub fn resolve_default_workspace_dir<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<PathBuf, WorkspaceError> {
+    let documents = app.path().document_dir().ok();
+    let home = app.path().home_dir().ok();
+    resolve_linux_default_workspace(documents.as_deref(), home.as_deref())
+}
+
+#[cfg(all(target_os = "linux", any(not(feature = "e2e"), test)))]
+fn resolve_linux_default_workspace(
+    documents: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<PathBuf, WorkspaceError> {
+    let conventional_documents = home.map(|path| path.join("Documents"));
+    let documents = documents.filter(|path| path.is_absolute()).or_else(|| {
+        conventional_documents.as_deref().filter(|path| path.is_dir())
+    });
+    let mut documents_error = None;
+    if let Some(path) = documents {
+        match resolve_writable_workspace_under(path) {
+            Ok(root) => return Ok(root),
+            Err(error) => documents_error = Some(error),
+        }
+    }
+    let home = home.filter(|path| path.is_absolute()).ok_or_else(|| {
+        documents_error.unwrap_or_else(|| WorkspaceError::resolution_failed("cannot resolve home directory"))
+    })?;
+    resolve_writable_workspace_under(home)
+}
+
+#[cfg(all(target_os = "linux", any(not(feature = "e2e"), test)))]
+fn resolve_writable_workspace_under(base: &Path) -> Result<PathBuf, WorkspaceError> {
+    let root = resolve_default_workspace_dir_at(base)?;
+    if linux_workspace_is_accessible(&root) {
+        Ok(root)
+    } else {
+        Err(WorkspaceError::resolution_failed(format!(
+            "workspace directory is inaccessible or not writable: {}",
+            root.display()
+        )))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_workspace_is_accessible(path: &Path) -> bool {
+    use rustix::fs::{accessat, Access, AtFlags, CWD};
+    accessat(CWD, path, Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK, AtFlags::EACCESS)
+        .is_ok()
 }
 
 /// Core directory creation and canonicalization given a base documents directory.
@@ -181,24 +232,7 @@ pub fn resolve_workspace_runtime<R: Runtime>(
     app: &AppHandle<R>,
     configured_folder: Option<&Path>,
 ) -> Result<WorkspaceRuntime, WorkspaceError> {
-    if let Some(configured_path) = configured_folder {
-        if configured_path.is_dir() {
-            if let Ok(canonical) = canonicalize_existing(configured_path) {
-                return Ok(WorkspaceRuntime::new(canonical, None));
-            }
-        }
-        // Configured directory unavailable: fall back to default workspace with notice
-        let default_root = resolve_default_workspace_dir(app)?;
-        let notice = WorkspaceFallbackNotice {
-            configured_path: configured_path.to_string_lossy().to_string(),
-            reason: "Configured workspace directory is unavailable, using default workspace."
-                .to_string(),
-        };
-        return Ok(WorkspaceRuntime::new(default_root, Some(notice)));
-    }
-
-    let default_root = resolve_default_workspace_dir(app)?;
-    Ok(WorkspaceRuntime::new(default_root, None))
+    resolve_workspace(configured_folder, || resolve_default_workspace_dir(app))
 }
 
 /// Pure filesystem startup resolution given base documents dir (for testing).
@@ -206,29 +240,59 @@ pub fn resolve_workspace_runtime_at(
     base_documents_dir: &Path,
     configured_folder: Option<&Path>,
 ) -> Result<WorkspaceRuntime, WorkspaceError> {
+    resolve_workspace(configured_folder, || resolve_default_workspace_dir_at(base_documents_dir))
+}
+
+fn resolve_workspace(
+    configured_folder: Option<&Path>,
+    default_root: impl FnOnce() -> Result<PathBuf, WorkspaceError>,
+) -> Result<WorkspaceRuntime, WorkspaceError> {
     if let Some(configured_path) = configured_folder {
         if configured_path.is_dir() {
             if let Ok(canonical) = canonicalize_existing(configured_path) {
+                #[cfg(not(target_os = "linux"))]
                 return Ok(WorkspaceRuntime::new(canonical, None));
+                #[cfg(target_os = "linux")]
+                if linux_workspace_is_accessible(&canonical) {
+                    return Ok(WorkspaceRuntime::new(canonical, None));
+                }
             }
         }
         // Configured directory unavailable: fall back to default workspace with notice
-        let default_root = resolve_default_workspace_dir_at(base_documents_dir)?;
         let notice = WorkspaceFallbackNotice {
             configured_path: configured_path.to_string_lossy().to_string(),
             reason: "Configured workspace directory is unavailable, using default workspace."
                 .to_string(),
         };
-        return Ok(WorkspaceRuntime::new(default_root, Some(notice)));
+        return Ok(WorkspaceRuntime::new(default_root()?, Some(notice)));
     }
 
-    let default_root = resolve_default_workspace_dir_at(base_documents_dir)?;
-    Ok(WorkspaceRuntime::new(default_root, None))
+    Ok(WorkspaceRuntime::new(default_root()?, None))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_default_uses_documents_when_available_and_home_when_missing() {
+        let home = std::env::temp_dir().join(format!("alizarin-home-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&home).unwrap();
+        assert_eq!(resolve_linux_default_workspace(None, Some(&home)).unwrap(), home.join("Alizarin"));
+        assert!(!home.join("Documents").exists());
+        let documents = home.join("文档");
+        assert_eq!(
+            resolve_linux_default_workspace(Some(&documents), Some(&home)).unwrap(),
+            documents.join("Alizarin")
+        );
+        std::fs::rename(&documents, home.join("Documents")).unwrap();
+        assert_eq!(
+            resolve_linux_default_workspace(None, Some(&home)).unwrap(),
+            home.join("Documents/Alizarin")
+        );
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn resolve_default_workspace_at_path() {

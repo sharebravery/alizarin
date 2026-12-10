@@ -165,33 +165,39 @@ pub fn spawn_external_open_driver<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
 
 /// Application entry shared by `main.rs` and tests.
 pub fn run() {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     let cold_paths = {
-        let args: Vec<String> = std::env::args_os()
-            .filter_map(|a| a.into_string().ok())
-            .collect();
-        let cwd = std::env::current_dir()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        crate::external_open::parse_windows_args(&args, &cwd)
+        let args = std::env::args_os().skip(1).filter_map(|arg| arg.into_string().ok());
+        let args: Vec<_> = args.collect();
+        let cwd = std::env::current_dir().ok();
+        crate::external_open::parse_file_args(args.iter().map(String::as_str), cwd.as_deref())
     };
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let cold_paths = Vec::new();
 
     let builder = tauri::Builder::default()
         .manage(crate::external_open::ExternalOpenIngress::with_initial_paths(cold_paths))
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             {
-                let paths = crate::external_open::parse_windows_args(&args, &cwd);
+                let paths = crate::external_open::parse_file_args(
+                    args.iter().skip(1).map(String::as_str),
+                    Some(std::path::Path::new(&cwd)),
+                );
+                #[cfg(target_os = "linux")]
+                if paths.is_empty() {
+                    if let Some(main) = app.get_webview_window("main") {
+                        let _ = main.set_focus();
+                    }
+                    return;
+                }
                 if let Some(ingress) =
                     app.try_state::<crate::external_open::ExternalOpenIngress>()
                 {
                     ingress.push_paths(paths);
                 }
             }
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
             {
                 let _ = (args, cwd);
                 if let Some(main) = app.get_webview_window("main") {
@@ -276,8 +282,7 @@ pub fn run() {
             let workspace_runtime = workspace::resolve_workspace_runtime(
                 app.handle(),
                 preferences_v1.workspace_folder.as_deref(),
-            )
-            .expect("resolve effective workspace runtime");
+            )?;
 
             let app_state = AppState::with_runtime_preferences_and_recent(
                 workspace_runtime,

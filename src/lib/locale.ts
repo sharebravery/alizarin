@@ -58,6 +58,7 @@ const simplifiedChinese: Partial<Record<string, string>> = {
   'Rename item': '重命名项目',
   'New item name': '新项目名称',
   'Show in File Explorer': '在文件资源管理器中显示',
+  'Show in File Manager': '在文件管理器中显示',
   'Show in Finder': '在访达中显示',
   'Move to Recycle Bin': '移到回收站',
   'Move to Trash': '移到废纸篓',

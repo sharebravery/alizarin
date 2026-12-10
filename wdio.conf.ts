@@ -80,6 +80,7 @@ export const config = {
     './test/e2e/r8a2-main-bootstrap.spec.ts',
     './test/e2e/r8a3-settings.spec.ts',
     ...(process.platform === 'darwin' ? macosNativeSpecs : []),
+    ...(process.platform === 'linux' ? ['./test/e2e/linux-preview.spec.ts'] : []),
     './test/e2e/writing-flow.spec.ts',
     // recovery-acceptance irreversibly poisons the Documents lock and
     // destroys the main window, so it must run after every spec that needs a
