@@ -56,8 +56,8 @@ function New-RelocationFixture {
     }
 }
 
-function Wait-RelocationCondition([string]$Description, [scriptblock]$Probe) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+function Wait-RelocationCondition([string]$Description, [scriptblock]$Probe, [int]$Seconds = 20) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
         try {
             $result = & $Probe
@@ -97,7 +97,7 @@ function Set-RelocationDialogPath($Dialog, [string]$Path) {
             $edit = Get-RelocationControl $Dialog ([Windows.Automation.ControlType]::Edit) 'name' $name
             if ($edit) { return $edit }
         }
-    }
+    } 2
     $value = $nameControl.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     $value.SetValue($Path)
     if ($value.Current.Value -cne $Path) { throw "Native file name did not retain the selected fixture path." }
@@ -208,6 +208,53 @@ public static class AlizarinRelocationWindow {
         return $dialog
     }
 
+    function Send-NativeSaveKeys([IntPtr]$DialogHandle, [string]$Keys) {
+        $owned = [AlizarinRelocationWindow]::OwnedDialogs($App.Id, $mainHandle)
+        if ($DialogHandle -eq [IntPtr]::Zero -or $owned -notcontains $DialogHandle -or
+            [AlizarinRelocationWindow]::GetForegroundWindow() -ne $DialogHandle) {
+            throw 'The expected owned Save As dialog is not in the foreground. No dialog key was sent.'
+        }
+        [Windows.Forms.SendKeys]::SendWait($Keys)
+    }
+
+    function Complete-NativeSaveAs($Dialog, [bool]$Cancel) {
+        $dialogHandle = [IntPtr]::new($Dialog.Current.NativeWindowHandle)
+        $ownsClipboard = $false
+        try {
+            try {
+                Set-RelocationDialogPath $Dialog $Fixture.Copy
+                Write-Host 'Set the isolated destination in the native filename field through UI Automation.'
+            } catch {
+                if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
+                    [Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.ApartmentState]::STA) {
+                    throw 'Native clipboard fallback requires a disposable Windows Actions account and STA PowerShell.'
+                }
+                Write-Host 'Native filename field unavailable through UI Automation. Using its Alt+N keyboard accelerator.'
+                Send-NativeSaveKeys $dialogHandle '%n'
+                Send-NativeSaveKeys $dialogHandle '^a'
+                [Windows.Forms.Clipboard]::SetText($Fixture.Copy, [Windows.Forms.TextDataFormat]::UnicodeText)
+                $ownsClipboard = $true
+                Send-NativeSaveKeys $dialogHandle '^v'
+                Start-Sleep -Milliseconds 150
+            }
+            if ($Cancel) {
+                Send-NativeSaveKeys $dialogHandle '{ESC}'
+            } else {
+                Send-NativeSaveKeys $dialogHandle '{ENTER}'
+            }
+        } finally {
+            if ($ownsClipboard) {
+                try {
+                    if ([Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText) -ceq $Fixture.Copy) {
+                        [Windows.Forms.Clipboard]::Clear()
+                    }
+                } catch {
+                    Write-Warning 'Could not clear the synthetic clipboard data after the native Save As probe.'
+                }
+            }
+        }
+    }
+
     Write-Host 'Waiting for the command-line Markdown document to render in the installed WebView2.'
     $heading = Wait-RelocationCondition 'the command-line fixture heading' {
         Get-RelocationControl $main ([Windows.Automation.ControlType]::Text) 'name' 'Native relocation probe'
@@ -216,9 +263,7 @@ public static class AlizarinRelocationWindow {
     Write-Host 'Command-line open rendered the Markdown and decoded its image outside the isolated Workspace.'
 
     $save = Open-NativeSaveAs
-    Set-RelocationDialogPath $save $Fixture.Copy
-    Write-Host 'Selected the isolated cross-directory path for the cancellation probe.'
-    Invoke-RelocationDialogButton $save '2' 'Cancel'
+    Complete-NativeSaveAs $save $true
     Wait-RelocationCondition 'the canceled native Save dialog to close' {
         @([AlizarinRelocationWindow]::OwnedDialogs($App.Id, $mainHandle)).Count -eq 0
     } | Out-Null
@@ -227,8 +272,7 @@ public static class AlizarinRelocationWindow {
     Write-Host 'Cancel left the destination absent and the source image rendered.'
 
     $save = Open-NativeSaveAs
-    Set-RelocationDialogPath $save $Fixture.Copy
-    Invoke-RelocationDialogButton $save '1' 'Save'
+    Complete-NativeSaveAs $save $false
     Write-Host 'Confirmed the native Save As dialog. Waiting for the transaction to finish.'
     Wait-RelocationCondition 'the cross-directory document copy' { Test-Path -LiteralPath $Fixture.Copy -PathType Leaf } | Out-Null
     Wait-RelocationCondition 'the editor to display the copied document name' {
