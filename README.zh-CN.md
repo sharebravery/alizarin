@@ -21,6 +21,22 @@ Alizarin 是一款用于 Markdown 写作的桌面编辑器。打开就能开始�
 - **Windows 11 x64**。下载并解压 `windows-x64.zip`，然后打开 `Alizarin-vX.Y.Z-windows-x64-setup.exe`，为当前账户安装。在 PowerShell 中运行 `Get-FileHash -Path <ZIP> -Algorithm SHA256` 计算哈希值。如果缺少 Microsoft Evergreen WebView2 Runtime，安装程序需要联网安装它。安装程序未签名，SmartScreen 可能会发出警告。
   [Microsoft WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
 
+### Ubuntu 预览
+
+预览面向 **Ubuntu 24.04 Desktop x86_64（amd64）**。从私有 Ubuntu 预览工作流同时下载 `.deb` 和 `SHA256SUMS`。
+[Ubuntu 预览运行记录](https://github.com/sharebravery/alizarin/actions/workflows/ubuntu-preview.yml)
+
+```sh
+sha256sum -c SHA256SUMS
+sudo apt install ./Alizarin-v0.1.1-ubuntu-24.04-amd64.deb
+```
+
+在文件管理器中用 **打开方式 → Alizarin** 打开本地 Markdown 文件。默认工作区优先使用「文档」文件夹下的 `Alizarin`，不可用时使用 `~/Alizarin`。可在 **设置 → 工作区文件夹** 中选择下次启动时使用的目录。运行 `sudo apt remove alizarin` 卸载。
+
+实测使用 Ubuntu 24.04 的原生软件包和 WebKitGTK 4.1，运行在带 D-Bus 的 Xvfb X11 环境中。覆盖安装和卸载、首次写入、纯文本粘贴、工作区回退、Thunar 冷启动与运行中打开 Markdown、拖入图片文件、定位文件、移到 XDG 回收站和打印到 PDF。桌面日志记录了具体结果。
+
+Ubuntu 的 WebKitGTK 2.52.6 无法向编辑器提供剪贴板 PNG 文件，此时 Alizarin 会提示并保留文档。图片文件可从文件管理器拖入编辑器。上游的内存图片粘贴修复随 WebKitGTK 2.54.1 发布。真实 GNOME Wayland 和输入法尚未验证。 [WebKitGTK 2.54.1 发布说明](https://webkitgtk.org/2026/10/02/webkitgtk2.54.1-released.html)
+
 ## 预览或本地运行
 
 在浏览器中打开[编辑器设计预览](designs/alizarin/Alizarin%20Prototype%20v6.html)或[桌面交互预览](designs/alizarin/Alizarin%20R8%20Prototype%20v6.html)。这两个交互式设计预览使用示例文档。
@@ -41,7 +57,7 @@ pnpm tauri dev
 | --- | --- |
 | Apple Silicon | 部署目标为 macOS 14。已在 macOS 26.6 上执行生产构建和 WKWebView 检查。 |
 | Windows x64（Evergreen WebView2） | 发布 CI 在托管的 Windows Server 2025 上检查原生 Cargo 目标，从生产版 ZIP 静默安装并验证已安装的可执行文件。如果运行器有交互式桌面，工作流还会检查 WebView2 编辑器窗口和正常退出。实体 Windows 11 设备的验收尚未进行。 |
-| Linux | 发布支持暂缓。 |
+| Ubuntu 24.04 Desktop x86_64 | 私有 `.deb` 预览。安装包和 X11 实测证据见 Actions 运行记录。 |
 
 工作流触发条件和验证方式见[发布说明](docs/RELEASING.md)。
 
