@@ -19,6 +19,7 @@ export function EditorNoticeBanner({
       className="flex items-center justify-between border-b border-hairline bg-muted/60 px-4 py-1.5 text-[11px] text-foreground"
       data-testid={testId}
       role="status"
+      aria-label={message}
     >
       <div className="flex items-center gap-2">
         <AlertCircle className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />

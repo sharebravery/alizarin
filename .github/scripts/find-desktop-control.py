@@ -22,6 +22,7 @@ parser.add_argument("app", help="Case-insensitive application name pattern")
 parser.add_argument("name", help="Case-insensitive control name or text pattern")
 parser.add_argument("role", nargs="?", default=".*")
 parser.add_argument("--list", action="store_true", help="List controls for failure diagnostics")
+parser.add_argument("--present", action="store_true", help="Check for an accessible object without needing its extents")
 args = parser.parse_args()
 
 for app in pyatspi.Registry.getDesktop(0):
@@ -30,7 +31,9 @@ for app in pyatspi.Registry.getDesktop(0):
     for node in walk(app):
         try:
             role = node.getRoleName()
-            if not re.fullmatch(args.role, role) or not node.getState().contains(pyatspi.STATE_SHOWING):
+            if not re.fullmatch(args.role, role):
+                continue
+            if not args.present and not node.getState().contains(pyatspi.STATE_SHOWING):
                 continue
             label = node.name
             if not label:
@@ -40,6 +43,9 @@ for app in pyatspi.Registry.getDesktop(0):
                     continue
             if not re.search(args.name, label, re.I):
                 continue
+            if args.present:
+                print(label)
+                sys.exit(0)
             if args.list:
                 print(f"{app.name}\t{role}\t{label}")
                 continue

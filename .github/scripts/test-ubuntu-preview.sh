@@ -99,6 +99,16 @@ app_window() {
   xdotool search --onlyvisible --name '^Alizarin$' 2>/dev/null | tail -n 1
 }
 
+app_window_count() {
+  local count
+  count="$(xdotool search --onlyvisible --name '^Alizarin$' 2>/dev/null | wc -l)"
+  [[ "$count" -eq "$1" ]]
+}
+
+window_closed() {
+  ! xdotool search --onlyvisible --name '^Alizarin$' 2>/dev/null | grep -Fx "$1" >/dev/null
+}
+
 app_stopped() {
   ! owner
 }
@@ -144,7 +154,7 @@ editor)
     cp "$doc" "$output/image-clipboard-before.md"
     xdotool key Home shift+End ctrl+v
     wait_for "The unavailable clipboard image showed the existing image notice." \
-      control alizarin '^Could not paste the image\. Drag the image file into the editor\.$'
+      control alizarin '^Could not paste the image\. Drag the image file into the editor\.$' --present
     xdotool key ctrl+c
     copied_selection() {
       [[ "$(xclip -selection clipboard -o)" == 'Clipboard text on Ubuntu' ]]
@@ -265,10 +275,12 @@ ingress)
   gio launch "$desktop" "$warm_next" "$cold" >> "$app_log" 2>&1
   wait_for "Warm GIO desktop launch routed a new file into the existing process." opened "$warm_next"
   test "$(owner)" = "$instance"
+  wait_for "The four Markdown windows were visible before closing." app_window_count 4
   for ((i = 0; i < 4; i++)); do
-    xdotool windowactivate --sync "$(app_window)"
+    window="$(app_window)"
+    xdotool windowactivate --sync "$window"
     close_active
-    sleep 0.4
+    wait_for "The requested Markdown window closed." window_closed "$window"
   done
   wait_for "Closing file windows released the live single-instance bus name." app_stopped
   ;;
