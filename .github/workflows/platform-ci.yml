@@ -19,6 +19,16 @@ jobs:
           run-id: '48525647003'
           artifact-ids: '16395672928'
           path: ${{ runner.temp }}/alizarin-download
+      - name: Parse the PowerShell verification scripts
+        shell: powershell
+        run: |
+          foreach ($script in @('verify-windows-relocation.ps1','verify-windows-pinyin.ps1','verify-win11-pinyin-baseline.ps1')) {
+            $tokens = $null
+            $errors = $null
+            $path = Join-Path $PWD ".github/scripts/$script"
+            [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors) { throw "Cannot parse $script $($errors.Message -join ' ')" }
+          }
       - name: Install the standard Microsoft Pinyin capability
         timeout-minutes: 6
         shell: powershell

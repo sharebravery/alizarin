@@ -190,7 +190,7 @@ public static class AlizarinPinyinKeys {
         Wait-RelocationCondition "exact autosave after the $Mode candidate was committed" {
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($note)) -ceq $afterBytes
         } | Out-Null
-        Write-Host "Microsoft Pinyin $Mode: uncommitted text left the file unchanged, exact committed UTF-8 autosaved."
+        Write-Host "Microsoft Pinyin $($Mode): uncommitted text left the file unchanged, exact committed UTF-8 autosaved."
     }
 
     Wait-RelocationCondition 'the synthetic Visual editor to receive focus' { Can-See-PinyinText $anchor } | Out-Null
