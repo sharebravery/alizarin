@@ -2,6 +2,14 @@
 
 [English](README.md) · 简体中文
 
+[![Alizarin 中排版后的 Markdown 草稿，包含标题、海湾插图和左侧的工作区文件列表](docs/screenshots/markdown-writing.webp)](docs/screenshots/markdown-writing.webp)
+
+*用 Markdown 写作，随时从侧栏访问工作区文件。*
+
+| 按标题跳转 | 搜索目录正文 |
+| :---: | :---: |
+| <a href="docs/screenshots/document-outline.webp"><img src="docs/screenshots/document-outline.webp" alt="大纲侧栏列出当前草稿的各级标题" width="390"></a> | <a href="docs/screenshots/folder-search.webp"><img src="docs/screenshots/folder-search.webp" alt="目录搜索列出多个 Markdown 文件中匹配的正文片段" width="390"></a> |
+
 Alizarin 是一款用于 Markdown 写作的桌面编辑器。打开就能开始写，页面会随输入即时呈现排版效果。每篇文档都是普通的本地 `.md` 或 `.markdown` 文件。
 
 - 从空白文档开始写作。Alizarin 会在工作区中为文档创建文件，并自动保存后续编辑。默认工作区为 `Documents/Alizarin`。在设置中选择其他文件夹后，下次启动时生效。

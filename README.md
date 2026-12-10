@@ -2,6 +2,14 @@
 
 English · [简体中文](README.zh-CN.md)
 
+[![Alizarin showing a formatted Markdown draft with a heading, a harbor illustration, and the Workspace file sidebar](docs/screenshots/markdown-writing.webp)](docs/screenshots/markdown-writing.webp)
+
+*Write in Markdown with your Workspace files beside the draft.*
+
+| Navigate by heading | Search across a folder |
+| :---: | :---: |
+| <a href="docs/screenshots/document-outline.webp"><img src="docs/screenshots/document-outline.webp" alt="The Outline sidebar lists the headings in the current draft" width="390"></a> | <a href="docs/screenshots/folder-search.webp"><img src="docs/screenshots/folder-search.webp" alt="Search in Folder shows matching text from several Markdown files" width="390"></a> |
+
 Alizarin is a desktop editor for writing in Markdown. Open it and start typing.
 The page shows your formatting as you write, and every document is an ordinary
 local `.md` or `.markdown` file.
