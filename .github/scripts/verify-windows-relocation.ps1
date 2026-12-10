@@ -56,8 +56,8 @@ function New-RelocationFixture {
     }
 }
 
-function Wait-RelocationCondition([string]$Description, [scriptblock]$Probe) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+function Wait-RelocationCondition([string]$Description, [scriptblock]$Probe, [int]$Seconds = 20) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
         try {
             $result = & $Probe

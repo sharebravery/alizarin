@@ -89,6 +89,8 @@ public static class AlizarinPinyinKeys {
     [DllImport("user32.dll")]
     static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")]
     static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")]
     static extern IntPtr GetKeyboardLayout(uint thread);
@@ -216,7 +218,33 @@ public static class AlizarinPinyinKeys {
         Write-Host "Microsoft Pinyin $($Mode): uncommitted text left the file unchanged, exact committed UTF-8 autosaved."
     }
 
-    Wait-RelocationCondition 'the synthetic Visual editor to receive focus' { Can-See-PinyinText $anchor } | Out-Null
+    try {
+        Wait-RelocationCondition 'the synthetic document to render in Visual mode' {
+            Get-RelocationControl $main ([Windows.Automation.ControlType]::Text) 'name' $anchor
+        } 55 | Out-Null
+        if (-not [AlizarinPinyinKeys]::ForegroundIs($mainHandle)) {
+            [AlizarinPinyinKeys]::SetForegroundWindow($mainHandle) | Out-Null
+        }
+        Wait-RelocationCondition 'the installed editor to own the desktop focus' {
+            [AlizarinPinyinKeys]::ForegroundIs($mainHandle)
+        } | Out-Null
+        if (-not (Can-See-PinyinText $anchor)) {
+            throw 'The rendered fixture was not available to the active input context.'
+        }
+        Write-Host 'The synthetic Visual document rendered and the installed editor owns the foreground.'
+    } catch {
+        Write-Host "Editor process owns foreground: $([AlizarinPinyinKeys]::ForegroundIs($mainHandle))."
+        $focused = [Windows.Automation.AutomationElement]::FocusedElement
+        if ($focused -and $focused.Current.ProcessId -eq $App.Id) {
+            Write-Host "Focused UI Automation control $($focused.Current.ControlType.ProgrammaticName) $($focused.Current.Name)."
+        }
+        $children = $main.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+        for ($index = 0; $index -lt [Math]::Min($children.Count, 35); $index++) {
+            $child = $children.Item($index)
+            Write-Host "Fixture window UI $($child.Current.ControlType.ProgrammaticName) $($child.Current.Name)."
+        }
+        throw
+    }
     if (([AlizarinPinyinKeys]::GetKeyState(0x14) -band 1) -ne 0) { throw 'Pinyin unavailable: Caps Lock is enabled.' }
 
     if ([AlizarinPinyinKeys]::ForegroundLanguage($mainHandle) -ne 0x0804) {
