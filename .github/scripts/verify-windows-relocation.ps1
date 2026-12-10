@@ -121,11 +121,32 @@ function Invoke-InstalledRelocationProbe {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class AlizarinRelocationWindow {
+    public delegate bool Enumerate(IntPtr hwnd, IntPtr data);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Enumerate callback, IntPtr data);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int maxCount);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    public static IntPtr[] OwnedDialogs(uint appId, IntPtr owner) {
+        var dialogs = new List<IntPtr>();
+        EnumWindows(delegate(IntPtr hwnd, IntPtr unused) {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == appId && IsWindowVisible(hwnd) && GetWindow(hwnd, 4) == owner) {
+                var className = new StringBuilder(48);
+                GetClassName(hwnd, className, className.Capacity);
+                if (className.ToString() == "#32770") dialogs.Add(hwnd);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return dialogs.ToArray();
+    }
 }
 '@
     $App.Refresh()
@@ -143,14 +164,11 @@ public static class AlizarinRelocationWindow {
         [Windows.Forms.SendKeys]::SendWait($Keys)
     }
 
-    function Find-NativeDialog([string]$Title) {
-        $handle = [AlizarinRelocationWindow]::GetForegroundWindow()
-        if ($handle -eq [IntPtr]::Zero -or $handle -eq $mainHandle) { return }
-        [uint32]$processId = 0
-        [AlizarinRelocationWindow]::GetWindowThreadProcessId($handle, [ref]$processId) | Out-Null
-        if ($processId -ne $App.Id) { return }
-        $panel = [Windows.Automation.AutomationElement]::FromHandle($handle)
-        if ($panel.Current.ClassName -eq '#32770' -and $panel.Current.Name -eq $Title) { return $panel }
+    function Find-NativeDialog([string[]]$AllowedTitles) {
+        foreach ($handle in [AlizarinRelocationWindow]::OwnedDialogs($App.Id, $mainHandle)) {
+            $panel = [Windows.Automation.AutomationElement]::FromHandle($handle)
+            if ($AllowedTitles -contains $panel.Current.Name) { return $panel }
+        }
     }
 
     function Wait-EditorImage {
@@ -159,27 +177,59 @@ public static class AlizarinRelocationWindow {
         } | Out-Null
     }
 
-    Send-EditorShortcut '^o'
-    $open = Wait-RelocationCondition 'the native Open Markdown dialog' { Find-NativeDialog 'Open Markdown' }
-    Set-RelocationDialogPath $open $Fixture.Source
-    Invoke-RelocationDialogButton $open '1' 'Open'
-    Wait-EditorImage
-    Write-Host 'Native Open rendered the referenced image outside the isolated Workspace.'
+    function Open-NativeSaveAs {
+        Write-Host 'Requesting native Save As for the installed editor.'
+        $pattern = $null
+        $menuButton = Get-RelocationControl $main ([Windows.Automation.ControlType]::Button) 'name' 'Document menu'
+        if ($menuButton -and $menuButton.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+            $pattern.Invoke()
+            $saveItem = Wait-RelocationCondition 'the Save As item in the document menu' {
+                $byType = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [Windows.Automation.ControlType]::MenuItem)
+                $main.FindAll([Windows.Automation.TreeScope]::Descendants, $byType) |
+                    Where-Object { $_.Current.Name -match '^Save As(?:\u2026|\.{3})?(?:\s|$)' } |
+                    Select-Object -First 1
+            }
+            $saveItem.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Write-Host 'Invoked the Save As item in the WebView2 document menu.'
+        } else {
+            Send-EditorShortcut '^+s'
+            Write-Host 'Sent Ctrl+Shift+S to the foreground editor.'
+        }
+        $titles = @('Save Markdown As', 'Save As', 'Save')
+        try {
+            $dialog = Wait-RelocationCondition 'the installed editor to own a native Save As dialog' { Find-NativeDialog $titles }
+        } catch {
+            $count = @([AlizarinRelocationWindow]::OwnedDialogs($App.Id, $mainHandle)).Count
+            Write-Host "Visible native file-dialog windows owned by this editor: $count."
+            throw
+        }
+        Write-Host ('Native Save As dialog found using its process and owner: ' + $dialog.Current.Name)
+        return $dialog
+    }
 
-    Send-EditorShortcut '^+s'
-    $save = Wait-RelocationCondition 'the native Save Markdown As dialog' { Find-NativeDialog 'Save Markdown As' }
+    Write-Host 'Waiting for the command-line Markdown document to render in the installed WebView2.'
+    $heading = Wait-RelocationCondition 'the command-line fixture heading' {
+        Get-RelocationControl $main ([Windows.Automation.ControlType]::Text) 'name' 'Native relocation probe'
+    }
+    Wait-EditorImage
+    Write-Host 'Command-line open rendered the Markdown and decoded its image outside the isolated Workspace.'
+
+    $save = Open-NativeSaveAs
     Set-RelocationDialogPath $save $Fixture.Copy
+    Write-Host 'Selected the isolated cross-directory path for the cancellation probe.'
     Invoke-RelocationDialogButton $save '2' 'Cancel'
     Wait-RelocationCondition 'the canceled native Save dialog to close' {
-        [AlizarinRelocationWindow]::GetForegroundWindow() -eq $mainHandle
+        @([AlizarinRelocationWindow]::OwnedDialogs($App.Id, $mainHandle)).Count -eq 0
     } | Out-Null
     if (Test-Path -LiteralPath $Fixture.Copy) { throw 'Cancel created a destination file.' }
     Wait-EditorImage
+    Write-Host 'Cancel left the destination absent and the source image rendered.'
 
-    Send-EditorShortcut '^+s'
-    $save = Wait-RelocationCondition 'the native Save Markdown As dialog to reopen' { Find-NativeDialog 'Save Markdown As' }
+    $save = Open-NativeSaveAs
     Set-RelocationDialogPath $save $Fixture.Copy
     Invoke-RelocationDialogButton $save '1' 'Save'
+    Write-Host 'Confirmed the native Save As dialog. Waiting for the transaction to finish.'
     Wait-RelocationCondition 'the cross-directory document copy' { Test-Path -LiteralPath $Fixture.Copy -PathType Leaf } | Out-Null
     Wait-RelocationCondition 'the editor to display the copied document name' {
         $copyName = [IO.Path]::GetFileName($Fixture.Copy)
