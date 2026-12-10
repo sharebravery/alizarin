@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { editorViewCtx } from '@milkdown/kit/core'
+import { TextSelection } from '@milkdown/kit/prose/state'
 import { createEditor } from '@/editor/create-editor'
 import { renderMarkdownToHtml } from '@/export'
 import type { DocumentPort } from '@/editor/types'
@@ -54,6 +56,41 @@ describe('Document image previews', () => {
       expect(port?.getMarkdown()).toEqual({ ok: true, markdown })
     } finally {
       await handle.editor.destroy()
+    }
+  })
+
+  it('keeps selection for an image-only clipboard blob and preserves the rest of mixed HTML', async () => {
+    let port: DocumentPort | undefined
+    const onDiscardTransientImage = vi.fn()
+    const { editor } = createEditor(document.createElement('div'), {
+      defaultValue: 'Keep this text',
+      autoFocus: false,
+      onReady: (delegate) => { port = delegate },
+      onDiscardTransientImage,
+    })
+    await editor.create()
+
+    try {
+      const view = editor.action((ctx) => ctx.get(editorViewCtx))
+      const event = new Event('paste') as ClipboardEvent
+      const transientImage = '<img src="blob:tauri://localhost/clipboard" alt="Transient">'
+      const selection = TextSelection.create(view.state.doc, 1, 5)
+      view.dispatch(view.state.tr.setSelection(selection))
+      expect(view.pasteHTML(`<p>${transientImage}</p>`, event)).toBe(true)
+      expect(view.state.selection.eq(selection)).toBe(true)
+      expect(port?.getMarkdown()).toEqual({ ok: true, markdown: 'Keep this text\n' })
+
+      view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)))
+      expect(view.pasteHTML(
+        `<p>. <strong>Mixed text</strong>${transientImage}<img src="assets/keep.png" alt="Keep" title="Figure"></p>`, event,
+      )).toBe(true)
+      expect(port?.getMarkdown()).toEqual({
+        ok: true,
+        markdown: 'Keep this text. **Mixed text**![Keep](assets/keep.png "Figure")\n',
+      })
+      expect(onDiscardTransientImage).toHaveBeenCalledTimes(2)
+    } finally {
+      await editor.destroy()
     }
   })
 

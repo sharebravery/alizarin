@@ -1022,7 +1022,7 @@ function App() {
     void platform.search.open(generation, id).then(finish, () => finish('unavailable'))
   }, [searchPanel])
 
-  const [imageNotice, setImageNotice] = useState<ImageImportOutcome | null>(null)
+  const [imageNotice, setImageNotice] = useState<ImageImportOutcome | 'clipboard-image-unavailable' | null>(null)
   const runImageImport = useCallback((anchor: ImageAnchor, load: () => Promise<ImageInput>) => {
     const canInteract = () => isReadyRef.current && !quitAttemptRef.current && !blockingDialogOpenRef.current
     const controller = controllerRef.current
@@ -1889,6 +1889,7 @@ function App() {
             <EditorNoticeBanner
               testId="image-import-notice"
               message={imageNotice === 'invalid-image' ? text('Choose a supported local image under 8 MB.')
+                : imageNotice === 'clipboard-image-unavailable' ? text('Could not paste the image. Drag the image file into the editor.')
                 : imageNotice === 'write-failed' ? text('Could not save the image beside this document.')
                 : imageNotice === 'superseded' ? text('Image insertion was canceled.') : null}
               onDismiss={() => setImageNotice(null)}
@@ -1915,6 +1916,7 @@ function App() {
               sidebarOpen={sidebarOpen}
               readLocalImage={readLocalImage}
               onPasteImages={platform.images ? handlePasteImages : undefined}
+              onDiscardTransientImage={() => setImageNotice('clipboard-image-unavailable')}
               onDocumentPort={bindDocumentPort}
               onOutlineReady={bindOutlinePort}
               onModeChange={(newMode) => {

@@ -23,6 +23,7 @@ const simplifiedChinese: Partial<Record<string, string>> = {
   'The document opened, but the selected match changed.': '文档已打开，所选匹配已更改。',
   'The search selection was canceled or superseded.': '此次搜索选择已取消或被取代。',
   'Choose a supported local image under 8 MB.': '请选择小于 8 MB 的受支持本地图片。',
+  'Could not paste the image. Drag the image file into the editor.': '无法粘贴图片。请将图片文件拖入编辑器。',
   'Could not save the image beside this document.': '无法将图片保存到本文档目录。',
   'Image insertion was canceled.': '图片插入已取消。',
   'Toggle sidebar': '显示或隐藏侧栏',

@@ -39,6 +39,7 @@ export interface PerformModeHandoffOptions {
   mountContainer: HTMLElement
   onOutlineReady?: (port: OutlinePort) => void
   onUnsafeNotice?: (message: string) => void
+  onDiscardTransientImage?: () => void
 }
 
 export type ModeHandoffOutcome =
@@ -62,6 +63,7 @@ export async function performModeHandoff({
   mountContainer,
   onOutlineReady,
   onUnsafeNotice,
+  onDiscardTransientImage,
 }: PerformModeHandoffOptions): Promise<ModeHandoffOutcome> {
   // Step 1: Admission check (RFC §8 Step 1)
   if (host.isDestroyed()) {
@@ -239,6 +241,7 @@ export async function performModeHandoff({
         defaultValue: markdown,
         editable: false,
         autoFocus: false,
+        onDiscardTransientImage,
         onReady: (port) => {
           candidatePort = port
         },

@@ -33,6 +33,7 @@ import { R35_EDITOR_PLUGINS } from './editor-plugins'
 import { selectionToolbarTooltip, configureSelectionToolbar } from './selection-toolbar'
 import { placeholderPlugin } from './placeholder'
 import { createImagePreviews, type ReadLocalImage } from './image-preview'
+import { withoutTransientPastedImages } from './image-import'
 import type { DocumentPort, FindReplacePort, OutlinePort } from './types'
 
 function updateLinkTooltipLanguage(ctx: Ctx) {
@@ -65,6 +66,7 @@ export interface CreateEditorOptions {
   editable?: boolean
   /** Whether to focus on mount. Defaults to true. */
   autoFocus?: boolean
+  onDiscardTransientImage?: () => void
   /**
    * Called exactly once, after the editor is Created/mounted, with the only
    * externally-usable `DocumentPort` for this instance. This is the single
@@ -113,6 +115,18 @@ export function createEditor(
       ctx.set(editorViewOptionsCtx, {
         // Real readonly behavior, set through the formal editor options.
         editable: () => port.isEditable(),
+        handlePaste: (view, _event, slice) => {
+          const retained = withoutTransientPastedImages(slice)
+          if (!retained) return false
+          if (view.isDestroyed || !view.editable) return true
+          if (retained.size > 0) {
+            view.dispatch(view.state.tr.replaceSelection(retained).scrollIntoView()
+              .setMeta('paste', true).setMeta('uiEvent', 'paste'))
+          }
+          // For an image-only paste, leave the document and selection untouched.
+          options.onDiscardTransientImage?.()
+          return true
+        },
         // Formal EditorProps attributes on the contenteditable: keep the
         // native WKWebView text assistants (spellcheck/autocorrect/
         // autocapitalize/autocomplete suggestions) from surfacing as floating

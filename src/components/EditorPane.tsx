@@ -45,6 +45,7 @@ export interface EditorPaneProps {
   onModeChange?: (mode: 'wysiwyg' | 'source') => void
   onUnsafeNotice?: (message: string) => void
   onPasteImages?: (anchor: ImageAnchor, files: readonly File[]) => void
+  onDiscardTransientImage?: () => void
 }
 
 /**
@@ -70,6 +71,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       onModeChange,
       onUnsafeNotice,
       onPasteImages,
+      onDiscardTransientImage,
     },
     ref,
   ) {
@@ -90,6 +92,8 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     onModeChangeRef.current = onModeChange
     const onUnsafeNoticeRef = useRef(onUnsafeNotice)
     onUnsafeNoticeRef.current = onUnsafeNotice
+    const onDiscardTransientImageRef = useRef(onDiscardTransientImage)
+    onDiscardTransientImageRef.current = onDiscardTransientImage
 
     const [findOpen, setFindOpen] = useState(false)
     const [replaceExpanded, setReplaceExpanded] = useState(false)
@@ -121,6 +125,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       container.appendChild(initialRoot)
 
       const handle = createEditor(initialRoot, {
+        onDiscardTransientImage: () => onDiscardTransientImageRef.current?.(),
         onReady: (port) => {
           if (!mounted) return
           hostRef.current?.setActiveDelegate(port)
@@ -193,6 +198,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       handoffActiveRef.current = true
       try {
         const outcome = await performModeHandoff({
+          onDiscardTransientImage: () => onDiscardTransientImageRef.current?.(),
           host: currentHost,
           currentEngine,
           mountContainer: container,

@@ -136,24 +136,51 @@ editor)
   wait_for "The native clipboard pasted plain text into the saved file." \
     grep -rlFx 'Clipboard text on Ubuntu' "$HOME/Alizarin"
   doc="$(grep -rlFx 'First writing on Ubuntu' "$HOME/Alizarin")"
-  xclip -selection clipboard -i -t image/png < "$script_dir/../../build/icon.png"
-  xdotool key End Return ctrl+v
-  if ! wait_for "The native clipboard absorbed a PNG and saved its Markdown reference." \
-    grep -Eq '!\[.*\]\(.*\.png\)' "$doc"; then
-    cp "$doc" "$output/image-clipboard-result.md"
+  png="$script_dir/../../build/icon.png"
+  xclip -selection clipboard -i -t image/png < "$png"
+  webkit="$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+  if [[ "$webkit" == 2.52.6-0ubuntu0.24.04.2 ]]; then
+    # WebKit bug 325114 supplies a transient HTML image instead of a File.
+    cp "$doc" "$output/image-clipboard-before.md"
+    xdotool key Home shift+End ctrl+v
+    wait_for "The unavailable clipboard image showed the existing image notice." \
+      control alizarin '^Could not paste the image\. Drag the image file into the editor\.$'
+    xdotool key ctrl+c
+    copied_selection() {
+      [[ "$(xclip -selection clipboard -o)" == 'Clipboard text on Ubuntu' ]]
+    }
+    wait_for "The clipboard image left the editor selection intact." copied_selection
+    cmp "$output/image-clipboard-before.md" "$doc"
+    test ! -e "$(dirname "$doc")/assets"
     scrot -o "$output/image-clipboard-result.png"
-    webkit="$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
-    # The Ubuntu build below reproduces upstream WebKitGTK bug 325114.
-    # Keep the positive assertion for packages with the clipboard fix.
-    if [[ "$webkit" != 2.52.6-0ubuntu0.24.04.2 ]] ||
-       ! control alizarin '^Image unavailable$'; then
-      exit 1
-    fi
-    echo "Known preview limitation: WebKitGTK $webkit did not import the PNG from the clipboard (WebKit bug 325114)."
+  else
+    xdotool key End Return ctrl+v
+    pasted_png_matches() {
+      local reference
+      reference="$(sed -n 's/.*!\[.*\](\(assets\/[^)]*\.png\)).*/\1/p' "$doc")"
+      [[ -n "$reference" ]] && cmp "$png" "$(dirname "$doc")/$reference"
+    }
+    wait_for "The PNG paste saved a relative assets reference and the original bytes." \
+      pasted_png_matches
   fi
 
+  printf '%s' '<p>Mixed clipboard text on Ubuntu<img src="blob:tauri://localhost/clipboard-test" alt="Transient"></p>' |
+    xclip -selection clipboard -i -t text/html
+  xdotool key End Return ctrl+v
+  wait_for "Mixed HTML paste kept its text." grep -Fx 'Mixed clipboard text on Ubuntu' "$doc"
   close_active
   wait_for "The edited document closed normally." app_stopped
+  cp "$doc" "$output/image-clipboard-result.md"
+  grep -Fx 'First writing on Ubuntu' "$doc"
+  grep -Fx 'Clipboard text on Ubuntu' "$doc"
+  if grep -Fq 'blob:' "$doc"; then
+    echo "A transient clipboard image was saved to Markdown." >&2
+    exit 1
+  fi
+  if [[ "$webkit" == 2.52.6-0ubuntu0.24.04.2 ]]; then
+    test ! -e "$(dirname "$doc")/assets"
+  fi
+  echo "The saved Markdown preserves both text pastes and contains no transient references."
   ;;
 drag)
   launch

@@ -57,6 +57,7 @@ jobs:
             ~/.cargo/git
             src-tauri/target
           key: ubuntu-24.04-x64-rust-1.99.1-preview-v2-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: ubuntu-24.04-x64-rust-1.99.1-preview-v2-
 
       - name: Install native license reporter
         run: |

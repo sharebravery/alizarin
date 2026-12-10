@@ -65,7 +65,9 @@ and text paste, Workspace fallback, cold and warm Markdown opens in Thunar,
 external image drag-in, file reveal and XDG Trash. The run's desktop logs
 record the package and interaction checks.
 
-Image clipboard import failed on Ubuntu's WebKitGTK 2.52.6. Upstream released
+Ubuntu's WebKitGTK 2.52.6 cannot supply clipboard PNG files to the editor.
+Alizarin shows a notice and preserves the document when these images are pasted.
+The preview supports dragging image files into the editor. Upstream released
 an in-memory image clipboard fix in WebKitGTK 2.54.1. GNOME Wayland and IME
 acceptance remain pending. [WebKitGTK 2.54.1 release notes](https://webkitgtk.org/2026/10/02/webkitgtk2.54.1-released.html)
 
