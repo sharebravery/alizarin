@@ -1,15 +1,19 @@
 // R8A2 Real-Tauri macOS WDIO Verification Spec.
 //
-// Verifies the 5 frozen A2 invariants against the real compiled Tauri binary on macOS:
+// Verifies the frozen A2 invariants against the real compiled Tauri binary on macOS:
 //   1. cold launch -> exactly one `main`, hidden until ready, then visible/focused, with birth generation URL
 //   2. close `main` -> Go to Workspace -> exactly one recreated `main` reaches ready with incremented generation URL
 //   3. close `main` -> New Document -> `main` recreates and New lifecycle runs exactly once
 //   4. repeated/concurrent ensure-main requests converge on one `main` with no hang or duplicate window
 //   5. secondary -> Go to Workspace leaves the secondary document/state unchanged
+//   6. first edits and reopened Workspace windows show the files saved to disk
 
 import assert from 'node:assert'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { withExecuteOptions } from '@wdio/tauri-service'
 import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
+import { normalizeMainWindow } from './state'
 
 interface WindowIdentityResult {
   label: string
@@ -376,6 +380,48 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
     const textAfter = await getEditorText(secondaryLabel)
     assert.equal(textAfter, textBefore, 'secondary document text must be strictly unchanged')
     assert.ok(await $('[data-testid="titlebar-dirty-dot"]').isExisting(), 'secondary dirty state must be preserved')
+  })
+
+  it('lists drafts on first edit and reads them again when Workspace reopens', async () => {
+    await normalizeMainWindow()
+    await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
+    const { effectiveRoot } = await browser.tauri.execute(
+      (tauri: { core: { invoke: (cmd: string) => Promise<{ effectiveRoot: string }> } }) =>
+        tauri.core.invoke('get_workspace_runtime'),
+    )
+    await $('[data-testid="sidebar-toggle"]').click()
+    await $('[data-testid="sidebar-tab-files"]').click()
+    const title = $('[data-testid="titlebar-doc-name"]')
+    assert.equal(await title.getText(), 'Untitled')
+    const drafts: string[] = []
+    for (const content of ['First workspace draft', 'Another workspace draft']) {
+      if (drafts.length) {
+        await $('[data-testid="sidebar-new-document"]').click()
+        await browser.waitUntil(async () => await title.getText() === 'Untitled')
+      }
+      await typeText('main', content)
+      await browser.waitUntil(async () => (await title.getText()).endsWith('.md'))
+      const name = await title.getText()
+      await $(`[data-testid="file-row"][data-entry-id="${name}"][aria-current="true"]`).waitForDisplayed()
+      assert.equal(readFileSync(path.join(effectiveRoot, name), 'utf8'), content)
+      drafts.push(name)
+    }
+    assert.notEqual(drafts[0], drafts[1])
+
+    secondaryLabel = await createEditorWindow('main')
+    await browser.tauri.switchWindow(secondaryLabel)
+    await destroyWindow('main', secondaryLabel)
+    await browser.waitUntil(async () => !(await browser.tauri.listWindows()).includes('main'))
+    assert.equal((await invokeGoToWorkspace(secondaryLabel)).recreated, true)
+    // Files stays mounted even if the sidebar preference is collapsed. Inspect
+    // its rows before switching back could trigger a window-focus refresh.
+    await browser.waitUntil(() => browser.tauri.execute(
+      (_tauri: unknown, names: string[]) => {
+        const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="file-row"]'))
+        return names.every((name) => rows.some((row) => row.dataset.entryId === name))
+      },
+      withExecuteOptions({ windowLabel: 'main' }), drafts,
+    ), { timeoutMsg: 'both saved files must appear in the recreated Workspace tree' })
   })
 
   after(async () => {
