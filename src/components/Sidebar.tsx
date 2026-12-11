@@ -30,10 +30,10 @@ const TABS = [
 function BrandMark() {
   return (
     <span
-      className="brand-mark grid size-[18px] shrink-0 place-items-center text-signal"
+      className="brand-mark grid size-3.5 shrink-0 place-items-center text-signal"
       aria-hidden="true"
     >
-      <svg className="size-[18px] overflow-visible" viewBox="0 0 24 24">
+      <svg className="size-full overflow-visible" viewBox="0 0 24 24">
         <ellipse className="petal" cx="12" cy="5.9" rx="2.1" ry="4.2" />
         <ellipse className="petal" cx="12" cy="18.1" rx="2.1" ry="4.2" />
         <ellipse className="petal" cx="5.9" cy="12" rx="4.2" ry="2.1" />
