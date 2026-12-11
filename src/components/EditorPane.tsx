@@ -318,7 +318,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           focusSignal={focusSignal}
           onClose={closeFind}
         />
-        <div ref={scrollRef} className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-width:thin] max-lg:px-6">
+        <div ref={scrollRef} className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-gutter:stable_both-edges] [scrollbar-width:thin] max-lg:px-6">
           <div
             ref={mountContainerRef}
             onPasteCapture={handleImagePaste}

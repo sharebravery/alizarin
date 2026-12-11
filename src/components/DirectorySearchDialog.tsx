@@ -182,7 +182,7 @@ export function DirectorySearchDialog({ mode, returnFocus, nextSequence, onDismi
           <Combobox.List
             aria-label={title}
             aria-busy={current === null}
-            className={`min-h-0 overflow-y-auto overscroll-contain px-2 ${rows.length ? 'flex-1 pb-2' : ''}`}
+            className={`min-h-0 overflow-y-auto overscroll-contain px-2 [scrollbar-gutter:stable] ${rows.length ? 'flex-1 pb-2' : ''}`}
           >
             {(row: SearchRow) => (
               <Combobox.Item
