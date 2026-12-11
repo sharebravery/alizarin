@@ -29,7 +29,7 @@ pub const MENU_SHOW_IN_WORKSPACE: &str = "show-in-workspace";
 
 use crate::locale::UiLanguage;
 use tauri::menu::{
-    Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder,
+    AboutMetadata, Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 
@@ -646,8 +646,20 @@ fn render_submenu_spec<R: Runtime>(
             }
             MenuItemSpec::Predefined(kind) => match kind.as_str() {
                 "about" => {
-                    let about_item =
-                        PredefinedMenuItem::about(app, Some(language.text("About Alizarin")), None)?;
+                    let package = app.package_info();
+                    let metadata = AboutMetadata {
+                        name: Some(package.name.clone()),
+                        version: Some(package.version.to_string()),
+                        // AppKit otherwise repeats the same value from CFBundleVersion.
+                        #[cfg(target_os = "macos")]
+                        short_version: Some(String::new()),
+                        ..Default::default()
+                    };
+                    let about_item = PredefinedMenuItem::about(
+                        app,
+                        Some(language.text("About Alizarin")),
+                        Some(metadata),
+                    )?;
                     builder = builder.item(&about_item);
                 }
                 "services" => {

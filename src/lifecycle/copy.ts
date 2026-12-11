@@ -30,6 +30,7 @@ export const lifecycleCopy = {
   /** Compact Settings dialog copy (R8A3). */
   settings: {
     title: 'Settings',
+    version: 'Version',
     close: 'Close',
     appearance: 'Appearance',
     themes: {
@@ -146,6 +147,7 @@ const simplifiedChinese: typeof lifecycleCopy = {
   },
   settings: {
     title: '设置',
+    version: '版本',
     close: '关闭',
     appearance: '外观',
     themes: {

@@ -1,8 +1,9 @@
 import { useText } from '@/lib/locale'
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import type { LanguagePreference } from '@/platform/preferences'
 import type { PreferencesUpdate, PreferencesV1, Theme } from '@/platform'
+import { smoke } from '@/platform/smoke'
 import { useLifecycleCopy } from '@/lifecycle/copy'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
@@ -61,6 +62,21 @@ export function SettingsDialog({
   const text = useText()
   const lifecycleCopy = useLifecycleCopy()
   const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const [version, setVersion] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!open || version !== null) return
+    let active = true
+    void (async () => {
+      try {
+        const result = await smoke()
+        if (active) setVersion(result.version)
+      } catch {
+        // Version is optional in Settings. The native About panel still has it.
+      }
+    })()
+    return () => { active = false }
+  }, [open, version])
 
   const currentTheme = preferences?.theme ?? 'pure'
   const currentTextSize = preferences?.editorTextSize ?? 16
@@ -91,10 +107,18 @@ export function SettingsDialog({
         data-testid="settings-dialog"
       >
         {/* Head */}
-        <div className="sticky top-0 z-10 flex h-12 items-center justify-between border-b border-hairline bg-background px-4">
-          <DialogTitle className="text-[13px] font-[650] tracking-[0.005em] text-foreground">
+        <div className="sticky top-0 z-10 flex h-12 items-center gap-3 border-b border-hairline bg-background px-4">
+          <DialogTitle className="min-w-0 flex-1 truncate text-[13px] font-[650] tracking-[0.005em] text-foreground">
             {lifecycleCopy.settings.title}
           </DialogTitle>
+          {version !== null && (
+            <span
+              className="max-w-[55%] truncate text-[11px] text-muted-foreground tabular-nums"
+              data-testid="settings-version"
+            >
+              {lifecycleCopy.settings.version} {version}
+            </span>
+          )}
           <Button
             ref={closeButtonRef}
             type="button"
@@ -103,7 +127,7 @@ export function SettingsDialog({
             aria-label={lifecycleCopy.settings.close}
             data-testid="settings-close-button"
             onClick={onClose}
-            className="size-7 rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="size-7 shrink-0 rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
             <X className="size-4" />
           </Button>

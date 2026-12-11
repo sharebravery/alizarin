@@ -77,6 +77,13 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
 
     const dialog = await $('[data-testid="settings-dialog"]')
     await dialog.waitForDisplayed({ timeout: 5000 })
+    const { version } = await browser.tauri.execute(
+      (tauri: { core: { invoke: (command: string) => Promise<{ version: string }> } }) =>
+        tauri.core.invoke('smoke'),
+    )
+    const versionLabel = await $('[data-testid="settings-version"]')
+    await versionLabel.waitForDisplayed()
+    assert.equal(await versionLabel.getText(), `Version ${version}`)
     await browser.waitUntil(async () => browser.execute(() =>
       document.activeElement?.getAttribute('data-testid') === 'settings-close-button',
     ))
