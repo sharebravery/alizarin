@@ -85,6 +85,9 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     await aboutTrigger.click()
     const about = await $('[data-testid="settings-about-dialog"]')
     await about.waitForDisplayed()
+    await browser.waitUntil(() => browser.execute(() =>
+      document.activeElement?.getAttribute('data-testid') === 'settings-about-close',
+    ))
     const { version, architecture, authors, repository } = await browser.tauri.execute(
       (tauri: { core: { invoke: (command: string) => Promise<{
         version: string

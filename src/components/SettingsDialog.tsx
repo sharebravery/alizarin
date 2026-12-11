@@ -66,6 +66,7 @@ export function SettingsDialog({
   const text = useText()
   const lifecycleCopy = useLifecycleCopy()
   const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const aboutCloseButtonRef = useRef<HTMLButtonElement>(null)
   const [runtime, setRuntime] = useState<SmokeResult | null>(null)
   const [repositoryFailed, setRepositoryFailed] = useState(false)
 
@@ -130,6 +131,7 @@ export function SettingsDialog({
             <DialogContent
               className="z-[70] w-[340px] max-w-[calc(100vw-32px)] rounded-[13px] border border-border p-5 shadow-dialog"
               overlayClassName="z-[65] bg-scrim"
+              initialFocus={aboutCloseButtonRef}
               data-testid="settings-about-dialog"
             >
               <DialogTitle className="text-[14px] font-semibold">{about.about}</DialogTitle>
@@ -169,7 +171,11 @@ export function SettingsDialog({
                 </p>
               )}
               <div className="flex justify-end">
-                <DialogClose render={<Button variant="outline" size="sm" />}>{about.close}</DialogClose>
+                <DialogClose render={
+                  <Button ref={aboutCloseButtonRef} variant="outline" size="sm" data-testid="settings-about-close" />
+                }>
+                  {about.close}
+                </DialogClose>
               </div>
             </DialogContent>
           </Dialog>
