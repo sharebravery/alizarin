@@ -171,6 +171,8 @@ Do not duplicate:
 
 If a folder entry is already actively owned by another window, preserve existing `already-open` semantics and focus that owner window through the existing platform window boundary. Do not open a second writable copy.
 
+Selecting the active file again preserves the editor history, caret, and scroll position. The lifecycle queue checks the Rust folder snapshot before starting another Open. A successful switch through Files opens the new document at its start.
+
 ## 7. Files UI
 
 Files and Outline remain tabs in the existing 232px-reference sidebar.

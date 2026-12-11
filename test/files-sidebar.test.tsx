@@ -1464,6 +1464,28 @@ describe('FilesSidebar', () => {
   })
 
   describe('Show in Workspace reveal determinism (R8C1)', () => {
+    it('restores the current highlight when reselecting the open file after a reveal', async () => {
+      mockedInvoke.mockImplementation(async (cmd) => {
+        if (cmd === 'folder_snapshot') {
+          return { kind: 'ready', displayName: 'Workspace', activeEntryId: 'a.md' }
+        }
+        return {
+          kind: 'children',
+          children: [...ROOT_A_CHILDREN, { id: 'b.md', name: 'b.md', kind: 'file' }],
+        }
+      })
+      renderSidebar(async () => ({ kind: 'already-current' }), 'session-a', {
+        revealPlan: { targetId: 'b.md', ancestorIds: [] },
+      })
+      await flush()
+      expect(fileRow('b.md')?.getAttribute('aria-current')).toBe('true')
+
+      act(() => fileRow('a.md')?.click())
+      await flush()
+      expect(fileRow('a.md')?.getAttribute('aria-current')).toBe('true')
+      expect(fileRow('b.md')?.getAttribute('aria-current')).toBeNull()
+    })
+
     it('executes reveal plan arriving before initial folder snapshot resolves', async () => {
       let resolveSnapshot: (val: unknown) => void = () => {}
       mockedInvoke.mockImplementation((cmd, args) => {

@@ -28,6 +28,7 @@ import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
 import { normalizeMainWindow } from './state'
 
 const EDITOR_SEL = '.milkdown [contenteditable]'
+const EDITOR_SCROLL_SEL = '[data-testid="editor-pane"] .overflow-auto'
 
 /** Type real text through the existing input helper path (marks dirty). */
 async function typeText(label: string, text: string): Promise<void> {
@@ -55,8 +56,9 @@ describe('R6B Files sidebar + lifecycle routing (real folder)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'alizarin-e2e-files-'))
     const fileA = join(dir, 'a.md')
     const fileB = join(dir, 'b.md')
-    writeFileSync(fileA, '# A\n\ncontent a\n', 'utf8')
-    writeFileSync(fileB, '# B\n\ncontent b\n', 'utf8')
+    const paragraphs = Array.from({ length: 55 }, (_, index) => `Paragraph ${index + 1}.`).join('\n\n')
+    writeFileSync(fileA, `# A\n\ncontent a\n\n${paragraphs}\n`, 'utf8')
+    writeFileSync(fileB, `# B\n\ncontent b\n\n${paragraphs}\n`, 'utf8')
     try {
       const opened = (await browser.tauri.execute(
         (tauri: { core: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }, p: string) =>
@@ -160,6 +162,12 @@ describe('R6B Files sidebar + lifecycle routing (real folder)', () => {
         async () => await $('[data-testid="titlebar-dirty-dot"]').isExisting(),
         { timeout: 10000, timeoutMsg: 'editing must mark the document dirty' },
       )
+      const priorScroll = await browser.execute((selector) => {
+        const scroll = document.querySelector<HTMLElement>(selector)!
+        scroll.scrollTop = 420
+        return scroll.scrollTop
+      }, EDITOR_SCROLL_SEL)
+      assert.equal(priorScroll, 420, 'the original document must be scrolled')
       await $('[data-testid="file-row"][data-entry-id="b.md"]').click()
       await browser.waitUntil(
         async () => (await $('[data-testid="titlebar-doc-name"]').getText()) === 'b.md',
@@ -174,6 +182,9 @@ describe('R6B Files sidebar + lifecycle routing (real folder)', () => {
         async () => await $('[data-testid="file-row"][data-entry-id="b.md"][aria-current="true"]').isExisting(),
         { timeout: 10000, timeoutMsg: 'b.md must become the active file row after switch' },
       )
+      const openedScroll = await browser.execute((selector) =>
+        document.querySelector<HTMLElement>(selector)!.scrollTop, EDITOR_SCROLL_SEL)
+      assert.equal(openedScroll, 0, 'a different document must open at the top')
       assert.ok(
         readFileSync(fileA, 'utf8').includes('LOCAL EDIT'),
         'a.md on disk must contain the autosaved edit',

@@ -34,6 +34,7 @@ export interface EditorPaneHandle {
   openReplace: () => void
   closeFind: () => void
   prepareSidebarChange: () => void
+  scrollToDocumentStart: () => void
 }
 
 export interface EditorPaneProps {
@@ -285,6 +286,12 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       } : undefined
     }, [])
 
+    const scrollToDocumentStart = useCallback(() => {
+      scrollRef.current?.scrollTo(0, 0)
+      const engine = activeEngineRef.current
+      if (engine?.kind === 'source') engine.handle.view?.scrollDOM.scrollTo(0, 0)
+    }, [])
+
     useLayoutEffect(() => {
       const restore = pendingSidebarAnchor.current
       pendingSidebarAnchor.current = undefined
@@ -301,8 +308,9 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         openReplace,
         closeFind,
         prepareSidebarChange,
+        scrollToDocumentStart,
       }),
-      [toggleMode, captureImageAnchor, locateSearchMatch, openFind, openReplace, closeFind, prepareSidebarChange],
+      [toggleMode, captureImageAnchor, locateSearchMatch, openFind, openReplace, closeFind, prepareSidebarChange, scrollToDocumentStart],
     )
 
     return (

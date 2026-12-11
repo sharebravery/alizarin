@@ -2250,6 +2250,8 @@ describe('DocumentLifecycleController Open orchestration', () => {
 })
 
 describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', () => {
+  const mockedFolderSnapshot = vi.mocked(platform.folders.snapshot)
+
   beforeEach(() => {
     mockedSaveDocument.mockReset()
     mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
@@ -2258,6 +2260,8 @@ describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', ()
     mockedOpenDocument.mockReset()
     mockedCommitOpen.mockReset()
     mockedAbortOpen.mockReset()
+    mockedFolderSnapshot.mockReset()
+    mockedFolderSnapshot.mockResolvedValue({ kind: 'none' })
     mockedPrepareOpenFolderEntry.mockReset()
     mockedFocusByLabel.mockReset()
     mockedFocusByLabel.mockResolvedValue(undefined)
@@ -2277,6 +2281,45 @@ describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', ()
     markdown: '# folder content',
     displayPath: 'folder.md',
   }
+
+  it('keeps the current editor and unsaved changes when its file is selected again', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } = makeActiveController('old content')
+    setMarkdown('latest edits')
+    emitUserEdit()
+    const before = controller.getState()
+    mockedFolderSnapshot.mockResolvedValue({
+      kind: 'ready',
+      displayName: 'Workspace',
+      activeEntryId: 'old.md',
+    })
+    mockedPrepareOpenFolderEntry.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockResolvedValue({ kind: 'committed', sessionId: 'session-2', displayPath: 'old.md' })
+
+    await expect(controller.openFolderEntry('old.md')).resolves.toEqual({ kind: 'already-current' })
+
+    expect(controller.getState()).toEqual(before)
+    expect(mockedPrepareOpenFolderEntry).not.toHaveBeenCalled()
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(port.setEditable).not.toHaveBeenCalled()
+    expect(port.focus).not.toHaveBeenCalled()
+  })
+
+  it('resolves a repeat selection after the preceding file switch commits', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedFolderSnapshot
+      .mockResolvedValueOnce({ kind: 'ready', displayName: 'Workspace', activeEntryId: 'old.md' })
+      .mockResolvedValueOnce({ kind: 'ready', displayName: 'Workspace', activeEntryId: 'folder.md' })
+    mockedPrepareOpenFolderEntry.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockResolvedValue({ kind: 'committed', sessionId: 'session-2', displayPath: 'folder.md' })
+
+    await expect(Promise.all([
+      controller.openFolderEntry('folder.md'),
+      controller.openFolderEntry('folder.md'),
+    ])).resolves.toEqual([{ kind: 'completed' }, { kind: 'already-current' }])
+    expect(port.replaceMarkdown).toHaveBeenCalledTimes(1)
+    expect(mockedCommitOpen).toHaveBeenCalledTimes(1)
+  })
 
   it('clean folder file switch reuses the prepared Open commit path', async () => {
     const { controller, port } = makeActiveController('old content')

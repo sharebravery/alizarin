@@ -166,6 +166,7 @@ export type OpenDocumentOutcome =
  */
 export type FolderEntryOpenOutcome =
   | { kind: 'completed' }
+  | { kind: 'already-current' }
   | { kind: 'canceled' }
   | { kind: 'no-folder-context' }
   | { kind: 'entry-unavailable'; message: string }
@@ -1385,9 +1386,27 @@ export class DocumentLifecycleController {
     )
   }
 
-  private runFolderEntryOpenIdentity(
+  private async runFolderEntryOpenIdentity(
     entryId: string,
   ): Promise<FolderEntryOpenOutcome> {
+    // Compare with the authoritative active entry after prior Open operations
+    // have finished. The sidebar highlight can lag or point to a reveal target.
+    const sessionId = this.state.sessionId
+    if (sessionId !== null && !this.recoveryError) {
+      try {
+        const snapshot = await platform.folders.snapshot()
+        if (snapshot?.kind === 'ready' && snapshot.activeEntryId === entryId &&
+          sessionId === this.state.sessionId && !this.recoveryError) {
+          return { kind: 'already-current' }
+        }
+      } catch (error) {
+        if (isRecoveryPlatformError(error) && error.kind === 'recovery-error') {
+          this.enterRecoveryError()
+          return { kind: 'recovery-error' }
+        }
+      }
+    }
+
     return this.runIdentityOperation<FolderEntryOpenOutcome>(
       'opening',
       true,

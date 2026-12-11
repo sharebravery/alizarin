@@ -1282,12 +1282,16 @@ function App() {
   }, [presentRecoverableError])
 
   const handleOpenFolderEntry = useCallback(
-    (entryId: string): Promise<FolderEntryOpenOutcome> => {
+    async (entryId: string): Promise<FolderEntryOpenOutcome> => {
       const controller = controllerRef.current
       if (controller === null) {
-        return Promise.resolve({ kind: 'recovery-error' })
+        return { kind: 'recovery-error' }
       }
-      return controller.openFolderEntry(entryId)
+      const outcome = await controller.openFolderEntry(entryId)
+      if (outcome.kind === 'completed' && controllerRef.current === controller) {
+        editorPaneRef.current?.scrollToDocumentStart()
+      }
+      return outcome
     },
     [],
   )
