@@ -81,6 +81,38 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
       document.activeElement?.getAttribute('data-testid') === 'settings-close-button',
     ))
 
+    const aboutTrigger = await $('[data-testid="settings-about-button"]')
+    await aboutTrigger.click()
+    const about = await $('[data-testid="settings-about-dialog"]')
+    await about.waitForDisplayed()
+    await browser.waitUntil(() => browser.execute(() =>
+      document.activeElement?.getAttribute('data-testid') === 'settings-about-close',
+    ))
+    const { version, architecture, authors, repository } = await browser.tauri.execute(
+      (tauri: { core: { invoke: (command: string) => Promise<{
+        version: string
+        architecture: string
+        authors: string
+        repository: string
+      }> } }) =>
+        tauri.core.invoke('smoke'),
+    )
+    const versionLabel = await $('[data-testid="settings-version"]')
+    await browser.waitUntil(async () => await versionLabel.getText() === version)
+    const platform = await $('[data-testid="settings-about-platform"]').getText()
+    assert.ok(platform.endsWith(` · ${architecture}`))
+    assert.ok((await about.getText()).includes('MIT'))
+    assert.equal(await $('[data-testid="settings-about-authors"]').getText(), authors)
+    const repositoryButton = await $('[data-testid="settings-about-repository"]')
+    assert.equal(await repositoryButton.getAttribute('title'), repository)
+    assert.ok((await repositoryButton.getText()).includes('github.com/'))
+    await browser.keys([Key.Escape])
+    await about.waitForDisplayed({ reverse: true })
+    assert.ok(await dialog.isDisplayed(), 'closing About returns to Settings')
+    await browser.waitUntil(() => browser.execute(() =>
+      document.activeElement?.getAttribute('data-testid') === 'settings-about-button',
+    ))
+
     // Embedded WebDriver dispatches synthetic key events. Native
     // Tab and Shift+Tab traversal is covered by the real-app check.
     assert.equal(await browser.execute(() => {
@@ -302,6 +334,8 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
       ).then((lang) => lang === option))
       assert.equal(await $('[data-testid="editor-pane"]').getAttribute('aria-label'), editorLabel)
       assert.equal((await invokeGetPreferences('main')).effectiveLanguage, option)
+      assert.equal(await $('[data-testid="settings-about-button"]').getText(),
+        option === 'zh-CN' ? '关于 Alizarin' : 'About Alizarin')
       assert.deepEqual(await readEditor(), before)
       assert.equal(await query.getValue(), 'language')
     }

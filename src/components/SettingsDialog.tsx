@@ -1,15 +1,19 @@
 import { useText } from '@/lib/locale'
-import { useRef } from 'react'
-import { X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ExternalLink, X } from 'lucide-react'
 import type { LanguagePreference } from '@/platform/preferences'
 import type { PreferencesUpdate, PreferencesV1, Theme } from '@/platform'
+import { openProjectRepository, smoke, type SmokeResult } from '@/platform/smoke'
 import { useLifecycleCopy } from '@/lifecycle/copy'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import {
   Dialog,
+  DialogClose,
   DialogContent,
+  DialogDescription,
   DialogTitle,
+  DialogTrigger,
 } from '@/components/ui/dialog'
 import { useUiStore, getSidebarSeedSnapshot } from '@/stores/ui-store'
 import { cn } from '@/lib/utils'
@@ -26,6 +30,7 @@ export interface SettingsDialogProps {
 }
 
 const THEMES: Theme[] = ['pure', 'paper', 'dark', 'pompon']
+const PLATFORM_NAMES: Record<string, string> = { macos: 'macOS', windows: 'Windows', linux: 'Linux' }
 
 /**
  * Compact, single-page Settings dialog (R8_UIUX_DESIGN.md §8, R8_PRODUCT_AMENDMENT.md §1).
@@ -61,6 +66,28 @@ export function SettingsDialog({
   const text = useText()
   const lifecycleCopy = useLifecycleCopy()
   const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const aboutCloseButtonRef = useRef<HTMLButtonElement>(null)
+  const [runtime, setRuntime] = useState<SmokeResult | null>(null)
+  const [repositoryFailed, setRepositoryFailed] = useState(false)
+
+  useEffect(() => {
+    if (!open || runtime !== null) return
+    let active = true
+    void (async () => {
+      try {
+        const result = await smoke()
+        if (active) setRuntime(result)
+      } catch {
+        // Version is optional in Settings. The native About panel still has it.
+      }
+    })()
+    return () => { active = false }
+  }, [open, runtime])
+
+  const about = lifecycleCopy.settings
+  const runtimePlatform = runtime
+    ? `${PLATFORM_NAMES[runtime.platform] ?? runtime.platform} · ${runtime.architecture}`
+    : about.unavailable
 
   const currentTheme = preferences?.theme ?? 'pure'
   const currentTextSize = preferences?.editorTextSize ?? 16
@@ -91,10 +118,67 @@ export function SettingsDialog({
         data-testid="settings-dialog"
       >
         {/* Head */}
-        <div className="sticky top-0 z-10 flex h-12 items-center justify-between border-b border-hairline bg-background px-4">
-          <DialogTitle className="text-[13px] font-[650] tracking-[0.005em] text-foreground">
+        <div className="sticky top-0 z-10 flex h-12 items-center gap-3 border-b border-hairline bg-background px-4">
+          <DialogTitle className="min-w-0 flex-1 truncate text-[13px] font-[650] tracking-[0.005em] text-foreground">
             {lifecycleCopy.settings.title}
           </DialogTitle>
+          <Dialog onOpenChange={(next) => { if (!next) setRepositoryFailed(false) }}>
+            <DialogTrigger render={
+              <Button variant="ghost" size="sm" data-testid="settings-about-button" />
+            }>
+              {about.about}
+            </DialogTrigger>
+            <DialogContent
+              className="z-[70] w-[340px] max-w-[calc(100vw-32px)] rounded-[13px] border border-border p-5 shadow-dialog"
+              overlayClassName="z-[65] bg-scrim"
+              initialFocus={aboutCloseButtonRef}
+              data-testid="settings-about-dialog"
+            >
+              <DialogTitle className="text-[14px] font-semibold">{about.about}</DialogTitle>
+              <DialogDescription className="mt-2 text-[11px]">{about.aboutDescription}</DialogDescription>
+              <dl className="my-4 grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 gap-y-2 border-y border-hairline py-3 text-[11px]">
+                <dt className="text-muted-foreground">{about.version}</dt>
+                <dd className="select-text tabular-nums" data-testid="settings-version">{runtime?.version ?? about.unavailable}</dd>
+                <dt className="text-muted-foreground">{about.platform}</dt>
+                <dd className="select-text" data-testid="settings-about-platform">{runtimePlatform}</dd>
+                <dt className="text-muted-foreground">{about.license}</dt>
+                <dd>{runtime?.license ?? about.unavailable}</dd>
+                <dt className="text-muted-foreground">{about.authors}</dt>
+                <dd className="break-words" data-testid="settings-about-authors">{runtime?.authors ?? about.unavailable}</dd>
+                <dt className="text-muted-foreground">{about.repository}</dt>
+                <dd>
+                  {runtime?.repository ? (
+                    <Button
+                      type="button"
+                      variant="link"
+                      className="h-auto max-w-full gap-1 p-0 text-left text-[11px] whitespace-normal"
+                      title={runtime.repository}
+                      data-testid="settings-about-repository"
+                      onClick={() => {
+                        setRepositoryFailed(false)
+                        void openProjectRepository().catch(() => setRepositoryFailed(true))
+                      }}
+                    >
+                      <span className="break-all">{runtime.repository.replace(/^https:\/\//, '')}</span>
+                      <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
+                    </Button>
+                  ) : about.unavailable}
+                </dd>
+              </dl>
+              {repositoryFailed && (
+                <p role="alert" className="mb-3 text-[11px] text-muted-foreground">
+                  {about.repositoryFailed} <span className="break-all select-text">{runtime?.repository}</span>
+                </p>
+              )}
+              <div className="flex justify-end">
+                <DialogClose render={
+                  <Button ref={aboutCloseButtonRef} variant="outline" size="sm" data-testid="settings-about-close" />
+                }>
+                  {about.close}
+                </DialogClose>
+              </div>
+            </DialogContent>
+          </Dialog>
           <Button
             ref={closeButtonRef}
             type="button"
@@ -103,7 +187,7 @@ export function SettingsDialog({
             aria-label={lifecycleCopy.settings.close}
             data-testid="settings-close-button"
             onClick={onClose}
-            className="size-7 rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="size-7 shrink-0 rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
             <X className="size-4" />
           </Button>

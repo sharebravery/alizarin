@@ -12,9 +12,17 @@ export interface SmokeResult {
   app: string
   version: string
   platform: string
+  architecture: string
+  authors: string
+  repository: string
+  license: string
 }
 
 /** Invoke the Rust `smoke` command and return its typed result. */
 export function smoke(): Promise<SmokeResult> {
   return invoke<SmokeResult>('smoke')
+}
+
+export function openProjectRepository(): Promise<void> {
+  return invoke('open_project_repository')
 }

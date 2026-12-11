@@ -107,7 +107,7 @@ prepareOpenFolderEntry(entryId)
 - list only inside the caller window's authoritative FolderContext;
 - immediate children only (lazy tree, not eager full recursive scan);
 - return folders plus `.md` / `.markdown` regular files;
-- deterministic name ordering: folders first, then files; case-insensitive display sort with stable fallback;
+- deterministic name ordering: folders first, then files. Compare folder names and Markdown names before the extension case-insensitively, ordering digit runs by number. Use the case-insensitive full name, then the original name, to break ties;
 - hidden/system entries are not a special product feature in R6; follow normal directory listing unless unsafe/unreadable, but never expose unsupported files as selectable documents.
 
 `prepareOpenFolderEntry(entryId)`:
