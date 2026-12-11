@@ -12,6 +12,7 @@ export interface SmokeResult {
   app: string
   version: string
   platform: string
+  architecture: string
 }
 
 /** Invoke the Rust `smoke` command and return its typed result. */

@@ -69,7 +69,7 @@ const mockedListen = vi.mocked(listen)
 
 // Default happy-path for the R0 smoke command. Per-call overrides
 // (mockResolvedValueOnce) drive the window-command assertions below.
-const smokeResult = { ok: true, app: 'alizarin', version: '0.1.0', platform: 'test' }
+const smokeResult = { ok: true, app: 'alizarin', version: '0.1.0', platform: 'test', architecture: 'aarch64' }
 
 describe('platform boundary (R0 smoke)', () => {
   beforeEach(() => {
@@ -88,6 +88,7 @@ describe('platform boundary (R0 smoke)', () => {
     expect(result.ok).toBe(true)
     expect(result.app).toBe('alizarin')
     expect(result.platform).toBe('test')
+    expect(result.architecture).toBe('aarch64')
   })
 })
 

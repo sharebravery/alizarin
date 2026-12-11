@@ -77,15 +77,28 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
 
     const dialog = await $('[data-testid="settings-dialog"]')
     await dialog.waitForDisplayed({ timeout: 5000 })
-    const { version } = await browser.tauri.execute(
-      (tauri: { core: { invoke: (command: string) => Promise<{ version: string }> } }) =>
+    await browser.waitUntil(async () => browser.execute(() =>
+      document.activeElement?.getAttribute('data-testid') === 'settings-close-button',
+    ))
+
+    const aboutTrigger = await $('[data-testid="settings-about-button"]')
+    await aboutTrigger.click()
+    const about = await $('[data-testid="settings-about-dialog"]')
+    await about.waitForDisplayed()
+    const { version, architecture } = await browser.tauri.execute(
+      (tauri: { core: { invoke: (command: string) => Promise<{ version: string; architecture: string }> } }) =>
         tauri.core.invoke('smoke'),
     )
     const versionLabel = await $('[data-testid="settings-version"]')
-    await versionLabel.waitForDisplayed()
-    assert.equal(await versionLabel.getText(), `Version ${version}`)
-    await browser.waitUntil(async () => browser.execute(() =>
-      document.activeElement?.getAttribute('data-testid') === 'settings-close-button',
+    await browser.waitUntil(async () => await versionLabel.getText() === version)
+    const platform = await $('[data-testid="settings-about-platform"]').getText()
+    assert.ok(platform.endsWith(` · ${architecture}`))
+    assert.ok((await about.getText()).includes('MIT'))
+    await browser.keys([Key.Escape])
+    await about.waitForDisplayed({ reverse: true })
+    assert.ok(await dialog.isDisplayed(), 'closing About returns to Settings')
+    await browser.waitUntil(() => browser.execute(() =>
+      document.activeElement?.getAttribute('data-testid') === 'settings-about-button',
     ))
 
     // Embedded WebDriver dispatches synthetic key events. Native
@@ -309,6 +322,8 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
       ).then((lang) => lang === option))
       assert.equal(await $('[data-testid="editor-pane"]').getAttribute('aria-label'), editorLabel)
       assert.equal((await invokeGetPreferences('main')).effectiveLanguage, option)
+      assert.equal(await $('[data-testid="settings-about-button"]').getText(),
+        option === 'zh-CN' ? '关于 Alizarin' : 'About Alizarin')
       assert.deepEqual(await readEditor(), before)
       assert.equal(await query.getValue(), 'language')
     }

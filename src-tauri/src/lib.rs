@@ -103,6 +103,7 @@ pub struct SmokeResult {
     pub app: String,
     pub version: String,
     pub platform: String,
+    pub architecture: String,
 }
 
 /// Non-destructive smoke command: proves the renderer can reach Rust through a
@@ -115,6 +116,7 @@ fn smoke() -> SmokeResult {
         app: env!("CARGO_PKG_NAME").to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         platform: std::env::consts::OS.to_owned(),
+        architecture: std::env::consts::ARCH.to_owned(),
     }
 }
 
@@ -488,6 +490,7 @@ mod tests {
         assert_eq!(result.app, env!("CARGO_PKG_NAME"));
         assert!(!result.version.is_empty(), "version must be populated");
         assert!(!result.platform.is_empty(), "platform must be populated");
+        assert_eq!(result.architecture, std::env::consts::ARCH);
     }
 
     #[test]

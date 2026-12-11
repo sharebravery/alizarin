@@ -31,6 +31,12 @@ export const lifecycleCopy = {
   settings: {
     title: 'Settings',
     version: 'Version',
+    about: 'About Alizarin',
+    aboutDescription: 'A local Markdown editor for distraction-free writing.',
+    platform: 'Platform',
+    license: 'License',
+    authors: 'Authors',
+    unavailable: 'Unavailable',
     close: 'Close',
     appearance: 'Appearance',
     themes: {
@@ -148,6 +154,12 @@ const simplifiedChinese: typeof lifecycleCopy = {
   settings: {
     title: '设置',
     version: '版本',
+    about: '关于 Alizarin',
+    aboutDescription: '一款专注写作的本地 Markdown 编辑器。',
+    platform: '运行平台',
+    license: '许可证',
+    authors: '作者',
+    unavailable: '暂不可用',
     close: '关闭',
     appearance: '外观',
     themes: {
