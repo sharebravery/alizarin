@@ -73,6 +73,7 @@ pub mod state;
 pub mod workspace;
 use serde::Serialize;
 use tauri::Manager;
+use tauri_plugin_opener::OpenerExt;
 
 use commands::{
     abort_open, abort_save_as, checkpoint_recovery, choose_workspace_folder, clear_active,
@@ -104,6 +105,9 @@ pub struct SmokeResult {
     pub version: String,
     pub platform: String,
     pub architecture: String,
+    pub authors: String,
+    pub repository: String,
+    pub license: String,
 }
 
 /// Non-destructive smoke command: proves the renderer can reach Rust through a
@@ -117,7 +121,18 @@ fn smoke() -> SmokeResult {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         platform: std::env::consts::OS.to_owned(),
         architecture: std::env::consts::ARCH.to_owned(),
+        authors: env!("CARGO_PKG_AUTHORS").to_owned(),
+        repository: env!("CARGO_PKG_REPOSITORY").to_owned(),
+        license: env!("CARGO_PKG_LICENSE").to_owned(),
     }
+}
+
+/// The bundled project URL is the only destination this command opens.
+#[tauri::command]
+fn open_project_repository(app: tauri::AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(env!("CARGO_PKG_REPOSITORY"), None::<String>)
+        .map_err(|error| error.to_string())
 }
 
 /// Spawn the background external-open driver loop.
@@ -312,6 +327,7 @@ pub fn run() {
         ($($extra:ident),* $(,)?) => {
             tauri::generate_handler![
                 smoke,
+                open_project_repository,
                 ensure_main,
                 go_to_workspace,
                 route_new_document,
@@ -491,6 +507,9 @@ mod tests {
         assert!(!result.version.is_empty(), "version must be populated");
         assert!(!result.platform.is_empty(), "platform must be populated");
         assert_eq!(result.architecture, std::env::consts::ARCH);
+        assert_eq!(result.authors, "Alizarin Authors");
+        assert_eq!(result.license, "MIT");
+        assert!(result.repository.starts_with("https://github.com/"));
     }
 
     #[test]

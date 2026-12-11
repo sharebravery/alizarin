@@ -1,9 +1,9 @@
 import { useText } from '@/lib/locale'
 import { useEffect, useRef, useState } from 'react'
-import { X } from 'lucide-react'
+import { ExternalLink, X } from 'lucide-react'
 import type { LanguagePreference } from '@/platform/preferences'
 import type { PreferencesUpdate, PreferencesV1, Theme } from '@/platform'
-import { smoke, type SmokeResult } from '@/platform/smoke'
+import { openProjectRepository, smoke, type SmokeResult } from '@/platform/smoke'
 import { useLifecycleCopy } from '@/lifecycle/copy'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
@@ -67,6 +67,7 @@ export function SettingsDialog({
   const lifecycleCopy = useLifecycleCopy()
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const [runtime, setRuntime] = useState<SmokeResult | null>(null)
+  const [repositoryFailed, setRepositoryFailed] = useState(false)
 
   useEffect(() => {
     if (!open || runtime !== null) return
@@ -120,7 +121,7 @@ export function SettingsDialog({
           <DialogTitle className="min-w-0 flex-1 truncate text-[13px] font-[650] tracking-[0.005em] text-foreground">
             {lifecycleCopy.settings.title}
           </DialogTitle>
-          <Dialog>
+          <Dialog onOpenChange={(next) => { if (!next) setRepositoryFailed(false) }}>
             <DialogTrigger render={
               <Button variant="ghost" size="sm" data-testid="settings-about-button" />
             }>
@@ -133,16 +134,40 @@ export function SettingsDialog({
             >
               <DialogTitle className="text-[14px] font-semibold">{about.about}</DialogTitle>
               <DialogDescription className="mt-2 text-[11px]">{about.aboutDescription}</DialogDescription>
-              <dl className="my-4 grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 border-y border-hairline py-3 text-[11px]">
+              <dl className="my-4 grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 gap-y-2 border-y border-hairline py-3 text-[11px]">
                 <dt className="text-muted-foreground">{about.version}</dt>
                 <dd className="select-text tabular-nums" data-testid="settings-version">{runtime?.version ?? about.unavailable}</dd>
                 <dt className="text-muted-foreground">{about.platform}</dt>
                 <dd className="select-text" data-testid="settings-about-platform">{runtimePlatform}</dd>
                 <dt className="text-muted-foreground">{about.license}</dt>
-                <dd>MIT</dd>
+                <dd>{runtime?.license ?? about.unavailable}</dd>
                 <dt className="text-muted-foreground">{about.authors}</dt>
-                <dd>Alizarin Authors</dd>
+                <dd className="break-words" data-testid="settings-about-authors">{runtime?.authors ?? about.unavailable}</dd>
+                <dt className="text-muted-foreground">{about.repository}</dt>
+                <dd>
+                  {runtime?.repository ? (
+                    <Button
+                      type="button"
+                      variant="link"
+                      className="h-auto max-w-full gap-1 p-0 text-left text-[11px] whitespace-normal"
+                      title={runtime.repository}
+                      data-testid="settings-about-repository"
+                      onClick={() => {
+                        setRepositoryFailed(false)
+                        void openProjectRepository().catch(() => setRepositoryFailed(true))
+                      }}
+                    >
+                      <span className="break-all">{runtime.repository.replace(/^https:\/\//, '')}</span>
+                      <ExternalLink aria-hidden="true" className="size-3 shrink-0" />
+                    </Button>
+                  ) : about.unavailable}
+                </dd>
               </dl>
+              {repositoryFailed && (
+                <p role="alert" className="mb-3 text-[11px] text-muted-foreground">
+                  {about.repositoryFailed} <span className="break-all select-text">{runtime?.repository}</span>
+                </p>
+              )}
               <div className="flex justify-end">
                 <DialogClose render={<Button variant="outline" size="sm" />}>{about.close}</DialogClose>
               </div>

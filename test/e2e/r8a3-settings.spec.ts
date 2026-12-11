@@ -85,8 +85,13 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     await aboutTrigger.click()
     const about = await $('[data-testid="settings-about-dialog"]')
     await about.waitForDisplayed()
-    const { version, architecture } = await browser.tauri.execute(
-      (tauri: { core: { invoke: (command: string) => Promise<{ version: string; architecture: string }> } }) =>
+    const { version, architecture, authors, repository } = await browser.tauri.execute(
+      (tauri: { core: { invoke: (command: string) => Promise<{
+        version: string
+        architecture: string
+        authors: string
+        repository: string
+      }> } }) =>
         tauri.core.invoke('smoke'),
     )
     const versionLabel = await $('[data-testid="settings-version"]')
@@ -94,6 +99,10 @@ describe('R8A3 Settings + Live Appearance Acceptance', () => {
     const platform = await $('[data-testid="settings-about-platform"]').getText()
     assert.ok(platform.endsWith(` · ${architecture}`))
     assert.ok((await about.getText()).includes('MIT'))
+    assert.equal(await $('[data-testid="settings-about-authors"]').getText(), authors)
+    const repositoryButton = await $('[data-testid="settings-about-repository"]')
+    assert.equal(await repositoryButton.getAttribute('title'), repository)
+    assert.ok((await repositoryButton.getText()).includes('github.com/'))
     await browser.keys([Key.Escape])
     await about.waitForDisplayed({ reverse: true })
     assert.ok(await dialog.isDisplayed(), 'closing About returns to Settings')
