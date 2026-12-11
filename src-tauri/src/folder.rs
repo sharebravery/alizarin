@@ -29,6 +29,7 @@
 // No watcher, polling, rename/delete/create, workspace, generic filesystem
 // API or new dependency is introduced (IMPLEMENTATION_PLAN.md §8).
 
+use std::cmp::Ordering;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::MutexGuard;
@@ -688,9 +689,9 @@ pub(crate) fn resolve_relative(root: &Path, entry_id: &str) -> Result<PathBuf, S
 /// regular files are returned; symlinks and all other file types are never
 /// exposed (R6_FOLDER_SIDEBAR.md §4-5).
 ///
-/// Ordering is deterministic: folders first, then files, each sorted by
-/// case-insensitive display name with the raw name as a stable fallback
-/// (R6_FOLDER_SIDEBAR.md §4). Entries whose file names are not valid UTF-8
+/// Ordering is deterministic: folders first, then files, with case-insensitive
+/// natural ordering for folder names and Markdown stems (R6_FOLDER_SIDEBAR.md §4).
+/// Entries whose file names are not valid UTF-8
 /// cannot round-trip as navigation ids and are conservatively not exposed.
 fn list_children_under(root: &Path, directory: &Path) -> Result<Vec<FolderChild>, String> {
     let mut children = Vec::new();
@@ -730,10 +731,64 @@ fn list_children_under(root: &Path, directory: &Path) -> Result<Vec<FolderChild>
     children.sort_by(|a, b| {
         a.kind
             .cmp(&b.kind)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| {
+                let left = a.name.to_lowercase();
+                let right = b.name.to_lowercase();
+                let (left_key, right_key) = match a.kind {
+                    FolderChildKind::Folder => (left.as_str(), right.as_str()),
+                    FolderChildKind::File => (
+                        left.rsplit_once('.')
+                            .map_or(left.as_str(), |(stem, _)| stem),
+                        right
+                            .rsplit_once('.')
+                            .map_or(right.as_str(), |(stem, _)| stem),
+                    ),
+                };
+                natural_name_order(left_key.as_bytes(), right_key.as_bytes())
+                    .then_with(|| left.cmp(&right))
+                    .then_with(|| a.name.cmp(&b.name))
+            })
     });
     Ok(children)
+}
+
+fn natural_name_order(mut left: &[u8], mut right: &[u8]) -> Ordering {
+    while let (Some((&a, next_left)), Some((&b, next_right))) =
+        (left.split_first(), right.split_first())
+    {
+        let order = if a.is_ascii_digit() && b.is_ascii_digit() {
+            let (left_digits, rest_left) = read_digits(left);
+            let (right_digits, rest_right) = read_digits(right);
+            left = rest_left;
+            right = rest_right;
+            left_digits
+                .len()
+                .cmp(&right_digits.len())
+                .then_with(|| left_digits.cmp(right_digits))
+        } else {
+            left = next_left;
+            right = next_right;
+            a.cmp(&b)
+        };
+        if !order.is_eq() {
+            return order;
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
+/// Stripping leading zeroes allows comparison at any length without integer parsing.
+fn read_digits(bytes: &[u8]) -> (&[u8], &[u8]) {
+    let end = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_digit())
+        .unwrap_or(bytes.len());
+    let (digits, rest) = bytes.split_at(end);
+    let significant = digits
+        .iter()
+        .position(|&byte| byte != b'0')
+        .unwrap_or(digits.len());
+    (&digits[significant..], rest)
 }
 
 /// Whether `path` names a `.md` / `.markdown` file. Extension matching is
@@ -1083,6 +1138,46 @@ mod tests {
         assert_eq!(
             child_ids(&children),
             vec![["sub", "inner", "deep.md"].join(MAIN_SEPARATOR_STR)]
+        );
+    }
+
+    #[test]
+    fn listing_sorts_folders_and_markdown_names_naturally() {
+        let root = test_dir("natural-names");
+        let long_numbered_name = "Untitled 1000000000000000000000000000000000000000000000000.md";
+        for name in ["Folder 10", "folder 2"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        for name in [
+            "Untitled 10.md",
+            "章节10.md",
+            "Untitled 2.md",
+            "B.md",
+            "Untitled.md",
+            "a.markdown",
+            "章节2.md",
+            "Untitled 02.markdown",
+            long_numbered_name,
+        ] {
+            fs::write(root.join(name), "").unwrap();
+        }
+
+        let children = list_children_under(&root, &root).unwrap();
+        assert_eq!(
+            child_names(&children),
+            [
+                "folder 2",
+                "Folder 10",
+                "a.markdown",
+                "B.md",
+                "Untitled.md",
+                "Untitled 02.markdown",
+                "Untitled 2.md",
+                "Untitled 10.md",
+                long_numbered_name,
+                "章节2.md",
+                "章节10.md",
+            ],
         );
     }
 
