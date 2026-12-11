@@ -695,7 +695,7 @@ export function FilesSidebar({
     async (entryId: string) => {
       setEntryError(null)
       const outcome = await onOpenFolderEntry(entryId)
-      if (outcome.kind === 'completed') {
+      if (outcome.kind === 'completed' || outcome.kind === 'already-current') {
         await refreshActiveEntry()
       } else if (
         outcome.kind === 'no-folder-context' ||
@@ -1528,7 +1528,7 @@ function FileTreeNode({
         <span aria-hidden="true" data-testid="active-signal" className="absolute inset-y-2 left-1 w-0.5 rounded-full bg-signal" />
       )}
       <FileText aria-hidden="true" className="!size-3.5 text-muted-foreground" strokeWidth={1.65} />
-      <span className="min-w-0 truncate">{child.name}</span>
+      <span className="min-w-0 truncate font-normal">{child.name}</span>
     </>
   )
 
