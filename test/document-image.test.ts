@@ -75,10 +75,12 @@ describe('Document image previews', () => {
       const event = new Event('paste') as ClipboardEvent
       const transientImage = '<img src="blob:tauri://localhost/clipboard" alt="Transient">'
       const selection = TextSelection.create(view.state.doc, 1, 5)
-      view.dispatch(view.state.tr.setSelection(selection))
-      expect(view.pasteHTML(`<p>${transientImage}</p>`, event)).toBe(true)
-      expect(view.state.selection.eq(selection)).toBe(true)
-      expect(port?.getMarkdown()).toEqual({ ok: true, markdown: 'Keep this text\n' })
+      for (const clipboardContent of [transientImage, `<br>${transientImage}`, `\u200b ${transientImage}`]) {
+        view.dispatch(view.state.tr.setSelection(selection))
+        expect(view.pasteHTML(`<p>${clipboardContent}</p>`, event)).toBe(true)
+        expect(view.state.selection.eq(selection)).toBe(true)
+        expect(port?.getMarkdown()).toEqual({ ok: true, markdown: 'Keep this text\n' })
+      }
 
       view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)))
       expect(view.pasteHTML(
@@ -88,7 +90,14 @@ describe('Document image previews', () => {
         ok: true,
         markdown: 'Keep this text. **Mixed text**![Keep](assets/keep.png "Figure")\n',
       })
-      expect(onDiscardTransientImage).toHaveBeenCalledTimes(2)
+      view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)))
+      expect(view.pasteHTML(
+        `<p><br>${transientImage}<img src="assets/other.png" alt="Other"></p>`, event,
+      )).toBe(true)
+      expect(view.state.doc.lastChild?.lastChild?.attrs.src).toBe('assets/other.png')
+      expect(view.state.doc.lastChild?.childBefore(view.state.doc.lastChild.content.size - 1).node?.type.name).toBe('hardbreak')
+      expect(port?.getMarkdown()).toMatchObject({ ok: true, markdown: expect.not.stringContaining('blob:') })
+      expect(onDiscardTransientImage).toHaveBeenCalledTimes(5)
     } finally {
       await editor.destroy()
     }

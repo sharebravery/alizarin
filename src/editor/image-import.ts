@@ -41,7 +41,11 @@ export function withoutTransientPastedImages(slice: Slice): Slice | null {
         removed = true
         return
       }
-      if (node.isLeaf && (!node.isText || node.text?.trim())) hasContent = true
+      // A line break or WebKit's zero-width placeholder alone cannot replace a selection.
+      if (node.isLeaf && node.type.name !== 'hardbreak' &&
+          (!node.isText || node.text?.replaceAll('\u200b', '').trim())) {
+        hasContent = true
+      }
       children.push(node.isLeaf ? node : node.copy(filter(node.content)))
     })
     return Fragment.fromArray(children)
