@@ -48,6 +48,7 @@ let root: Root
 let onRecoveryError: ReturnType<typeof vi.fn>
 
 type SidebarCallbacks = {
+  isWorkspace?: boolean
   refreshOnFocus?: boolean
   onRenameEntry?: ReturnType<typeof vi.fn>
   onMoveEntry?: ReturnType<typeof vi.fn>
@@ -81,6 +82,7 @@ function renderSidebar(
     root.render(
       <SidebarProvider>
         <FilesSidebar
+          isWorkspace={callbacks.isWorkspace}
           refreshOnFocus={callbacks.refreshOnFocus}
           sessionId={sessionId}
           revealPlan={callbacks.revealPlan}
@@ -354,6 +356,40 @@ describe('FilesSidebar', () => {
     await flush()
 
     expect(fileRow('a.md')?.getAttribute('aria-current')).toBe('true')
+  })
+
+  it.each([false, true])('shows the first saved Workspace file even with a pending initial listing (%s)', async (pending) => {
+    const initial = deferred<ListFolderChildrenResult>()
+    let saved = false
+    const draft = { id: 'Untitled.md', name: 'Untitled.md', kind: 'file' } as const
+    const list = vi.fn(() => saved
+      ? Promise.resolve({ kind: 'children', children: [draft] })
+      : initial.promise)
+    mockedInvoke.mockImplementation(async (cmd) => {
+      if (cmd === 'folder_snapshot') return { kind: 'ready', displayName: 'Workspace', activeEntryId: saved ? draft.id : null }
+      if (cmd === 'list_folder_children') return list()
+      throw new Error(String(cmd))
+    })
+    const open = vi.fn().mockResolvedValue({ kind: 'completed' })
+    const workspace = { isWorkspace: true }
+    if (!pending) initial.resolve({ kind: 'children', children: [] })
+    renderSidebar(open, null, workspace)
+    await flush()
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(fileRow(draft.id)).toBeNull()
+
+    saved = true
+    renderSidebar(open, 'first-session', workspace)
+    await flush()
+    initial.resolve({ kind: 'children', children: [] })
+    await flush()
+    expect(fileRow(draft.id)?.getAttribute('aria-current')).toBe('true')
+    expect(list).toHaveBeenCalledTimes(2)
+
+    renderSidebar(open, 'first-session', workspace)
+    await flush()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(open).not.toHaveBeenCalled()
   })
 
   it('routes file clicks through the lifecycle callback and shows entry errors compactly', async () => {

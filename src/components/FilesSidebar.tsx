@@ -635,7 +635,19 @@ export function FilesSidebar({
     }
   }, [revealPlan])
 
+  const previousSessionRef = useRef(sessionId)
   useEffect(() => {
+    const fromUntitled = previousSessionRef.current === null && sessionId !== null
+    previousSessionRef.current = sessionId
+
+    // First edit can create a root file while Files is already open. A normal
+    // save keeps its session, so it never needs another directory read.
+    if (isWorkspace && fromUntitled && folderRef.current !== null) {
+      const reveal = pendingRevealPlanRef.current
+      if (reveal) void executeRevealPlanRef.current(reveal)
+      else void refreshParent(null)
+    }
+
     let disposed = false
     void (async () => {
       const snapshot = await refreshActiveEntry()
@@ -662,7 +674,7 @@ export function FilesSidebar({
     return () => {
       disposed = true
     }
-  }, [sessionId, refreshActiveEntry, refreshParent])
+  }, [isWorkspace, sessionId, refreshActiveEntry, refreshParent])
 
   const toggleFolder = useCallback(
     (child: FolderChild, open: boolean) => {
