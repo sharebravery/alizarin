@@ -1,6 +1,6 @@
 [package]
 name = "alizarin"
-version = "0.1.3"
+version = "0.1.4"
 description = "Alizarin - local-first Markdown desktop editor"
 authors = ["Alizarin Authors"]
 license = "MIT"
