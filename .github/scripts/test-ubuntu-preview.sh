@@ -184,18 +184,8 @@ editor)
       pasted_png_matches
   fi
 
-  xdotool key End Return
-  xdotool type 'Selection before failed image paste'
-  wait_for "The selection fixture was saved before the image-only HTML paste." \
-    markdown_has_line 'Selection before failed image paste' "$doc"
-  printf '%s' '<p><br><img src="blob:tauri://localhost/clipboard-only" alt="Transient"></p>' |
-    xclip -selection clipboard -i -t text/html
-  xdotool key Home shift+End ctrl+v ctrl+c
-  copied_html_selection() {
-    [[ "$(xclip -selection clipboard -o)" == 'Selection before failed image paste' ]]
-  }
-  wait_for "Image-only HTML with a line break left the editor selection intact." copied_html_selection
-
+  # WebKitGTK removes the src from an externally forged blob image before
+  # dispatching paste. The editor tests cover a parsed blob plus a line break.
   printf '%s' '<p>Mixed clipboard text on Ubuntu<img src="blob:tauri://localhost/clipboard-test" alt="Transient"></p>' |
     xclip -selection clipboard -i -t text/html
   xdotool key End Return ctrl+v
@@ -213,7 +203,6 @@ editor)
   cp "$doc" "$output/image-clipboard-result.md"
   grep -Fx 'First writing on Ubuntu' "$doc"
   grep -Fx 'Clipboard text on Ubuntu' "$doc"
-  grep -Fx 'Selection before failed image paste' "$doc"
   if grep -Fq 'blob:' "$doc"; then
     echo "A transient clipboard image was saved to Markdown." >&2
     exit 1
