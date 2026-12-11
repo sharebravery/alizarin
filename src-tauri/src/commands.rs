@@ -41,9 +41,8 @@ use crate::bootstrap::{
 use crate::error::{CommandError, CommandResult};
 use crate::files::canonicalize_existing;
 use crate::folder::{
-    folder_snapshot_core, list_folder_children_core, prepare_folder_entry_core, FolderSnapshot,
-    FolderSnapshotError, ListFolderChildrenError, ListFolderChildrenResult,
-    PrepareFolderEntryError,
+    folder_snapshot_core, prepare_folder_entry_core, FolderListing, FolderSnapshot,
+    FolderSnapshotError, ListFolderChildrenError, ListFolderChildrenResult, PrepareFolderEntryError,
 };
 #[cfg(feature = "e2e")]
 use crate::folder::{open_folder_core, OpenFolderError, OpenFolderResult};
@@ -764,12 +763,19 @@ pub fn abort_open(
 /// `.markdown` regular files are returned, symlinks are never traversed and
 /// containment is enforced (R6_FOLDER_SIDEBAR.md §4-5).
 #[tauri::command]
-pub fn list_folder_children(
+pub async fn list_folder_children(
     window: WebviewWindow,
     state: State<'_, AppState>,
     parent_entry_id: Option<String>,
 ) -> Result<ListFolderChildrenResult, ListFolderChildrenError> {
-    list_folder_children_core(&state, window.label(), parent_entry_id.as_deref())
+    let caller = crate::directory_search::window_instance(&window)
+        .map_err(|_| ListFolderChildrenError::NoFolderContext)?;
+    let listing = FolderListing::admit(&state, &caller)?;
+    tauri::async_runtime::spawn_blocking(move || listing.list(parent_entry_id.as_deref()))
+        .await
+        .map_err(|error| ListFolderChildrenError::ReadFailed {
+            message: format!("folder listing worker failed: {error}"),
+        })?
 }
 
 /// Return the caller window's folder/active-file presentation snapshot.
@@ -1621,19 +1627,30 @@ pub(crate) fn build_editor_window<R: tauri::Runtime>(
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
-        // Wry sets the container height and preserves AppKit's button origins.
-        // On macOS 26, y=23 puts the native centers 21 points below the window
-        // top, on the same axis as the 42-point WebView titlebar.
+        // Wry provides the leading inset. AppKit independently positions the
+        // buttons vertically according to its layout and linked SDK.
         .traffic_light_position(tauri::LogicalPosition::new(9.0, 23.0))
         .hidden_title(true);
 
     let window = builder.build().map_err(|err| {
         CommandError::window_create(format!("failed to build editor window {label}: {err}"))
     })?;
+    #[cfg(target_os = "macos")]
+    crate::macos_chrome::align_traffic_lights(&window);
+
     let exact_window = window.clone();
     window.on_window_event(move |event| {
-        if let tauri::WindowEvent::DragDrop(drop) = event {
-            crate::attachment::on_window_drop(&exact_window, drop);
+        match event {
+            tauri::WindowEvent::DragDrop(drop) => {
+                crate::attachment::on_window_drop(&exact_window, drop);
+            }
+            #[cfg(target_os = "macos")]
+            tauri::WindowEvent::Resized(_)
+            | tauri::WindowEvent::ScaleFactorChanged { .. }
+            | tauri::WindowEvent::Focused(_) => {
+                crate::macos_chrome::align_traffic_lights(&exact_window);
+            }
+            _ => {}
         }
     });
     Ok(window)

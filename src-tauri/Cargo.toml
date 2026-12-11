@@ -1,6 +1,6 @@
 [package]
 name = "alizarin"
-version = "0.1.2"
+version = "0.1.3"
 description = "Alizarin - local-first Markdown desktop editor"
 authors = ["Alizarin Authors"]
 license = "MIT"
@@ -55,6 +55,7 @@ tokio = { version = "1", features = ["sync"] }
 rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSLocale", "NSArray", "NSString"] }
 
 [target.'cfg(windows)'.dependencies]

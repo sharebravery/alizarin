@@ -38,6 +38,7 @@ use serde::Serialize;
 use crate::documents::{FolderContext, WindowLabel};
 use crate::files::canonicalize_existing;
 use crate::open::{open_prepare_core, OpenDocumentError, OpenDocumentResult};
+use crate::quit::WindowInstanceId;
 use crate::state::AppState;
 
 /// One immediate folder child (R6_FOLDER_SIDEBAR.md §4).
@@ -341,28 +342,44 @@ pub fn open_folder_core(
     })
 }
 
-/// Lazy immediate-children listing inside the caller window's authoritative
-/// `FolderContext`.
-///
-/// `parent_entry_id` is a relative navigation id (`None` = the canonical
-/// root). Only the requested directory's immediate children are returned;
-/// nested content is listed only when the renderer expands it. Every parent
-/// id is re-resolved and re-validated under the canonical root at action
-/// time (containment + no symlink component + real directory).
-pub fn list_folder_children_core(
-    state: &AppState,
-    caller: &str,
-    parent_entry_id: Option<&str>,
-) -> Result<ListFolderChildrenResult, ListFolderChildrenError> {
-    let root = current_root(state, caller)?;
-    validate_stored_root(&root).map_err(ListFolderChildrenError::entry_unavailable)?;
-    let directory = match parent_entry_id {
-        None => root.clone(),
-        Some(entry_id) => resolve_directory(&root, entry_id)?,
-    };
-    let children =
-        list_children_under(&root, &directory).map_err(ListFolderChildrenError::read_failed)?;
-    Ok(ListFolderChildrenResult::Children { children })
+/// The caller's folder at admission, ready to list without holding app state.
+pub(crate) struct FolderListing {
+    root: PathBuf,
+}
+
+impl FolderListing {
+    pub(crate) fn admit(
+        state: &AppState,
+        caller: &WindowInstanceId,
+    ) -> Result<Self, ListFolderChildrenError> {
+        let root = current_root(state, &caller.label)?;
+        // The main label can be reused. Check the monotonic birth generation
+        // after cloning the root so a late call cannot use a replacement's root.
+        if caller
+            .generation
+            .is_some_and(|generation| state.coordinator().generation() != generation)
+        {
+            return Err(ListFolderChildrenError::NoFolderContext);
+        }
+        Ok(Self { root })
+    }
+
+    /// Re-validate the stored root and optional relative parent before listing
+    /// immediate children. These filesystem operations can block.
+    pub(crate) fn list(
+        self,
+        parent_entry_id: Option<&str>,
+    ) -> Result<ListFolderChildrenResult, ListFolderChildrenError> {
+        let Self { root } = self;
+        validate_stored_root(&root).map_err(ListFolderChildrenError::entry_unavailable)?;
+        let directory = match parent_entry_id {
+            None => root.clone(),
+            Some(entry_id) => resolve_directory(&root, entry_id)?,
+        };
+        let children =
+            list_children_under(&root, &directory).map_err(ListFolderChildrenError::read_failed)?;
+        Ok(ListFolderChildrenResult::Children { children })
+    }
 }
 
 /// Compute the caller window's folder/active-file presentation snapshot.
@@ -866,6 +883,14 @@ mod tests {
         open_folder_core(state, label, path).expect("open folder")
     }
 
+    fn list_folder_children_core(
+        state: &AppState,
+        caller: &str,
+        parent_entry_id: Option<&str>,
+    ) -> Result<ListFolderChildrenResult, ListFolderChildrenError> {
+        FolderListing::admit(state, &WindowInstanceId::editor(caller))?.list(parent_entry_id)
+    }
+
     fn child_ids(children: &[FolderChild]) -> Vec<String> {
         children.iter().map(|child| child.id.clone()).collect()
     }
@@ -1069,6 +1094,48 @@ mod tests {
             list_folder_children_core(&state, "editor-1", None),
             Err(ListFolderChildrenError::NoFolderContext)
         );
+    }
+
+    #[test]
+    fn admitted_listing_keeps_its_root_when_main_is_recreated() {
+        let state = AppState::new();
+        let coordinator = state.coordinator();
+        let first_root = test_dir("first-workspace");
+        let second_root = test_dir("second-workspace");
+        fs::write(first_root.join("first.md"), "# First").unwrap();
+        fs::write(second_root.join("second.md"), "# Second").unwrap();
+
+        coordinator.prepare_ensure_main().unwrap();
+        let first_generation = coordinator.generation();
+        let first_window = WindowInstanceId::main(first_generation);
+        register(&state, "main");
+        open_folder(&state, "main", &first_root);
+        let first_listing = FolderListing::admit(&state, &first_window).unwrap();
+
+        coordinator.on_main_destroyed(first_generation);
+        assert!(state
+            .lock_documents()
+            .unwrap()
+            .remove_window(&first_window.label)
+            .is_some());
+        coordinator.finish_main_destruction(first_generation);
+        coordinator.prepare_ensure_main().unwrap();
+        let second_window = WindowInstanceId::main(coordinator.generation());
+        register(&state, "main");
+        open_folder(&state, "main", &second_root);
+
+        assert!(matches!(
+            FolderListing::admit(&state, &first_window),
+            Err(ListFolderChildrenError::NoFolderContext)
+        ));
+        let ListFolderChildrenResult::Children { children } = first_listing.list(None).unwrap();
+        assert_eq!(child_names(&children), vec!["first.md"]);
+        let ListFolderChildrenResult::Children { children } =
+            FolderListing::admit(&state, &second_window)
+                .unwrap()
+                .list(None)
+                .unwrap();
+        assert_eq!(child_names(&children), vec!["second.md"]);
     }
 
     #[test]

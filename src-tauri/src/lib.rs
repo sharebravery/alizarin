@@ -50,6 +50,8 @@ pub mod external_open;
 pub mod files;
 mod folder;
 pub mod locale;
+#[cfg(target_os = "macos")]
+mod macos_chrome;
 mod materialize;
 pub mod menu;
 
