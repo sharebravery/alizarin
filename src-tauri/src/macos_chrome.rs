@@ -1,3 +1,4 @@
+use dispatch2::DispatchQueue;
 use objc2_app_kit::{NSWindow, NSWindowButton, NSWindowStyleMask};
 use objc2_foundation::NSPoint;
 use tauri::{Runtime, WebviewWindow};
@@ -8,7 +9,8 @@ const TITLEBAR_CENTER_Y: f64 = 21.0;
 /// Keep the native controls on the same axis as the editor's WebView title bar.
 pub(crate) fn align_traffic_lights<R: Runtime>(window: &WebviewWindow<R>) {
     let target = window.clone();
-    let _ = window.run_on_main_thread(move || {
+    // Native resize events can arrive before AppKit has laid out the title bar.
+    DispatchQueue::main().exec_async(move || {
         let Ok(handle) = target.ns_window() else {
             return;
         };
@@ -20,20 +22,12 @@ pub(crate) fn align_traffic_lights<R: Runtime>(window: &WebviewWindow<R>) {
         if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
             return;
         }
-        let Some(content) = window.contentView() else {
-            return;
-        };
-
-        let bounds = content.bounds();
-        if bounds.size.height < TITLEBAR_CENTER_Y {
+        let height = window.frame().size.height;
+        if height < TITLEBAR_CENTER_Y {
             return;
         }
-        let y = if content.isFlipped() {
-            TITLEBAR_CENTER_Y
-        } else {
-            bounds.size.height - TITLEBAR_CENTER_Y
-        };
-        let center = NSPoint::new(bounds.origin.x, bounds.origin.y + y);
+        // The WebView covers the entire overlay window, including its title bar.
+        let center = NSPoint::new(0.0, height - TITLEBAR_CENTER_Y);
 
         for kind in [
             NSWindowButton::CloseButton,
@@ -51,8 +45,7 @@ pub(crate) fn align_traffic_lights<R: Runtime>(window: &WebviewWindow<R>) {
                 continue;
             }
             let frame = button.frame();
-            let origin_y =
-                content.convertPoint_toView(center, Some(&parent)).y - frame.size.height / 2.0;
+            let origin_y = parent.convertPoint_fromView(center, None).y - frame.size.height / 2.0;
             if (origin_y - frame.origin.y).abs() > 0.25 {
                 button.setFrameOrigin(NSPoint::new(frame.origin.x, origin_y));
             }

@@ -1627,9 +1627,6 @@ pub(crate) fn build_editor_window<R: tauri::Runtime>(
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
-        // Wry provides the leading inset. AppKit independently positions the
-        // buttons vertically according to its layout and linked SDK.
-        .traffic_light_position(tauri::LogicalPosition::new(9.0, 23.0))
         .hidden_title(true);
 
     let window = builder.build().map_err(|err| {

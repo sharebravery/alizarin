@@ -31,6 +31,7 @@ name = "alizarin"
 version = "0.1.3"
 dependencies = [
  "base64 0.22.1",
+ "dispatch2",
  "fs_at",
  "objc2-app-kit",
  "objc2-foundation",
