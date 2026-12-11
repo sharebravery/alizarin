@@ -30,6 +30,15 @@ export const lifecycleCopy = {
   /** Compact Settings dialog copy (R8A3). */
   settings: {
     title: 'Settings',
+    version: 'Version',
+    about: 'About Alizarin',
+    aboutDescription: 'A local Markdown editor for distraction-free writing.',
+    platform: 'Platform',
+    license: 'License',
+    authors: 'Authors',
+    repository: 'Repository',
+    repositoryFailed: 'Could not open the repository. Copy the address to open it in your browser.',
+    unavailable: 'Unavailable',
     close: 'Close',
     appearance: 'Appearance',
     themes: {
@@ -146,6 +155,15 @@ const simplifiedChinese: typeof lifecycleCopy = {
   },
   settings: {
     title: '设置',
+    version: '版本',
+    about: '关于 Alizarin',
+    aboutDescription: '一款专注写作的本地 Markdown 编辑器。',
+    platform: '运行平台',
+    license: '许可证',
+    authors: '作者',
+    repository: '仓库',
+    repositoryFailed: '无法打开仓库。可复制地址到浏览器打开。',
+    unavailable: '暂不可用',
     close: '关闭',
     appearance: '外观',
     themes: {

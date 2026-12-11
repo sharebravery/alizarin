@@ -736,7 +736,8 @@ function App() {
   const [lifecycleState, setLifecycleState] = useState<DocumentLifecycleState | null>(null)
   const [imageLocationRevision, setImageLocationRevision] = useState(0)
   const imageLocationRevisionRef = useRef(0)
-  const imageSession = lifecycleState?.transitionState === 'idle' ? lifecycleState.sessionId : null
+  const imageMoveBarrierRef = useRef<Promise<void> | null>(null)
+  const imageSession = lifecycleState?.sessionId ?? null
   const readLocalImage = useMemo(() => {
     if (!imageSession) return undefined
     const isCurrent = () => {
@@ -746,9 +747,16 @@ function App() {
         && imageLocationRevisionRef.current === imageLocationRevision
     }
     return async (source: string) => {
-      if (!isCurrent()) return null
-      const dataUrl = await readDocumentImage(imageSession, source)
-      return isCurrent() ? dataUrl : null
+      while (isCurrent()) {
+        const moveBarrier = imageMoveBarrierRef.current
+        if (moveBarrier) await moveBarrier
+        if (!isCurrent()) return null
+        if (moveBarrier !== imageMoveBarrierRef.current) continue
+        const dataUrl = await readDocumentImage(imageSession, source)
+        if (!isCurrent()) return null
+        if (moveBarrier === imageMoveBarrierRef.current) return dataUrl
+      }
+      return null
     }
   }, [imageSession, imageLocationRevision])
   const [recoveryCandidates, setRecoveryCandidates] = useState<RecoveryCandidate[]>([])
@@ -1022,26 +1030,61 @@ function App() {
     void platform.search.open(generation, id).then(finish, () => finish('unavailable'))
   }, [searchPanel])
 
-  const [imageNotice, setImageNotice] = useState<ImageImportOutcome | 'clipboard-image-unavailable' | null>(null)
-  const runImageImport = useCallback((anchor: ImageAnchor, load: () => Promise<ImageInput>) => {
+  const [imageNotice, setImageNotice] = useState<{
+    kind: 'pending' | 'busy' | 'clipboard-image-unavailable' | Exclude<ImageImportOutcome, 'inserted'>
+    input: ImageInput['kind']
+    current: () => boolean
+  } | null>(null)
+  const imageNoticePending = useRef<(() => boolean) | null>(null)
+  const visibleImageNotice = imageNotice?.current() ? imageNotice : null
+  const runImageImport = useCallback((anchor: ImageAnchor, input: ImageInput['kind'], load: () => Promise<ImageInput>) => {
     const canInteract = () => isReadyRef.current && !quitAttemptRef.current && !blockingDialogOpenRef.current
     const controller = controllerRef.current
-    if (!controller || !canInteract()) return
-    const initial = controller.getState()
-    setImageNotice(null)
-    void controller.importImages(anchor, load, canInteract).then((outcome) => {
-      const current = controller.getState()
-      if (outcome !== 'inserted' && canInteract() && current.transitionState === 'idle' &&
-          current.editRevision === initial.editRevision &&
-          (initial.sessionId === null || current.sessionId === initial.sessionId)) {
-        setImageNotice(outcome)
+    if (!controller || !canInteract()) {
+      anchor.release?.()
+      return
+    }
+    const pending = imageNoticePending.current
+    if (pending) {
+      anchor.release?.()
+      if (pending()) setImageNotice({ kind: 'busy', input, current: pending })
+      return
+    }
+    const sameDocument = controller.captureImageDocument()
+    const current = () => controllerRef.current === controller && sameDocument()
+    imageNoticePending.current = current
+    setImageNotice({ kind: 'pending', input, current })
+    const finish = (outcome: ImageImportOutcome) => {
+      if (imageNoticePending.current !== current) return
+      imageNoticePending.current = null
+      if (!current() || controller.getState().transitionState !== 'idle') {
+        setImageNotice(null)
+        return
       }
-    })
+      setImageNotice((notice) => {
+        if (outcome !== 'inserted') return { kind: outcome, input, current }
+        return notice?.current === current && notice.kind === 'busy'
+          ? { ...notice, kind: 'superseded' }
+          : null
+      })
+    }
+    void controller.importImages(anchor, load, canInteract).then(finish, () => finish('write-failed'))
   }, [])
 
   const handlePasteImages = useCallback((anchor: ImageAnchor, files: readonly File[]) => {
-    runImageImport(anchor, () => readClipboardImages(files))
+    runImageImport(anchor, 'clipboard', () => readClipboardImages(files))
   }, [runImageImport])
+
+  const handleDiscardTransientImage = useCallback(() => {
+    const controller = controllerRef.current
+    if (!controller || controller.getState().transitionState !== 'idle' || imageNoticePending.current?.()) return
+    const sameDocument = controller.captureImageDocument()
+    setImageNotice({
+      kind: 'clipboard-image-unavailable',
+      input: 'clipboard',
+      current: () => controllerRef.current === controller && sameDocument(),
+    })
+  }, [])
 
   useEffect(() => {
     if (!platform.images) return
@@ -1050,7 +1093,7 @@ function App() {
     void platform.images.onRasterDrop(({ token, x, y }) => {
       if (!active || blockingDialogOpenRef.current) return
       const anchor = editorPaneRef.current?.captureImageAnchor?.({ x, y })
-      if (anchor) runImageImport(anchor, async () => ({ kind: 'native-drop', token }))
+      if (anchor) runImageImport(anchor, 'native-drop', async () => ({ kind: 'native-drop', token }))
     }).then((cleanup) => {
       if (active) unlisten = cleanup
       else cleanup()
@@ -1250,12 +1293,16 @@ function App() {
   }, [presentRecoverableError])
 
   const handleOpenFolderEntry = useCallback(
-    (entryId: string): Promise<FolderEntryOpenOutcome> => {
+    async (entryId: string): Promise<FolderEntryOpenOutcome> => {
       const controller = controllerRef.current
       if (controller === null) {
-        return Promise.resolve({ kind: 'recovery-error' })
+        return { kind: 'recovery-error' }
       }
-      return controller.openFolderEntry(entryId)
+      const outcome = await controller.openFolderEntry(entryId)
+      if (outcome.kind === 'completed' && controllerRef.current === controller) {
+        editorPaneRef.current?.scrollToDocumentStart()
+      }
+      return outcome
     },
     [],
   )
@@ -1341,16 +1388,23 @@ function App() {
           message: 'document lifecycle controller unavailable',
         }
       }
-      const outcome = await controller.moveFilesEntry(entryId, destinationParentEntryId)
-      if (outcome.kind === 'moved' && outcome.sessionId !== null
-        && controller.getState().sessionId === outcome.sessionId) {
-        // A successful active move changes the image base while retaining
-        // the same FileSession, history and editor content.
-        imageLocationRevisionRef.current += 1
-        setImageLocationRevision(imageLocationRevisionRef.current)
-      }
-      refreshCapabilities()
-      return outcome
+      const previousMove = imageMoveBarrierRef.current
+      const move = controller.moveFilesEntry(entryId, destinationParentEntryId).then((outcome) => {
+        if (outcome.kind === 'canceled') return outcome
+        if (outcome.kind === 'moved' && outcome.sessionId !== null
+          && controller.getState().sessionId === outcome.sessionId) {
+          // A successful active move can change the image base while
+          // retaining the same FileSession.
+          imageLocationRevisionRef.current += 1
+          setImageLocationRevision(imageLocationRevisionRef.current)
+        }
+        refreshCapabilities()
+        return outcome
+      })
+      // Wait for overlapping moves as well. Reads interrupted by a failed,
+      // canceled or unrelated move can retry with the same mounted reader.
+      imageMoveBarrierRef.current = Promise.allSettled([previousMove, move]).then(() => undefined)
+      return move
     },
     [refreshCapabilities],
   )
@@ -1867,7 +1921,7 @@ function App() {
               flex column: without it the pane grows to the document height
               (flex min-height:auto) and the editor scroll container has
               nothing to scroll - required by R6C outline navigation. */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
             <RecoveryErrorBanner
               open={lifecycleState?.transitionState === 'recovery-error'}
               onCloseWindow={() => {
@@ -1881,42 +1935,58 @@ function App() {
               }
               onReview={handleOpenRecoveryDialog}
             />
-            <EditorNoticeBanner
-              testId="source-mode-notice"
-              message={sourceModeNotice ? copy.sourceModeNotice.unsafeLoss : null}
-              onDismiss={() => setSourceModeNotice(false)}
-            />
-            <EditorNoticeBanner
-              testId="image-import-notice"
-              message={imageNotice === 'invalid-image' ? text('Choose a supported local image under 8 MB.')
-                : imageNotice === 'clipboard-image-unavailable' ? text('Could not paste the image. Drag the image file into the editor.')
-                : imageNotice === 'write-failed' ? text('Could not save the image beside this document.')
-                : imageNotice === 'superseded' ? text('Image insertion was canceled.') : null}
-              onDismiss={() => setImageNotice(null)}
-            />
-            <EditorNoticeBanner
-              testId="search-notice"
-              message={searchNotice === 'unavailable' ? text('The selected document is no longer available.')
-                : searchNotice === 'match-changed' ? text('The document opened, but the selected match changed.')
-                : searchNotice === 'superseded' ? text('The search selection was canceled or superseded.') : null}
-              onDismiss={() => setSearchNotice(null)}
-            />
-            <EditorNoticeBanner
-              testId="output-error-notice"
-              message={outputError === 'export'
-                ? text('Couldn’t export HTML. Check the destination and try again.')
-                : outputError === 'print'
-                  ? text('Couldn’t print this document. Try Print again from the File menu.')
-                  : null}
-              onDismiss={() => setOutputError(null)}
-            />
+            <div className="pointer-events-none absolute right-3 bottom-3 z-10 flex w-[min(22rem,calc(100%_-_1.5rem))] flex-col items-end gap-1.5">
+              <EditorNoticeBanner
+                testId="source-mode-notice"
+                message={sourceModeNotice ? copy.sourceModeNotice.unsafeLoss : null}
+                onDismiss={() => setSourceModeNotice(false)}
+              />
+              <EditorNoticeBanner
+                testId="image-import-notice"
+                message={visibleImageNotice?.kind === 'pending' ? text('Inserting image…')
+                  : visibleImageNotice?.kind === 'busy'
+                    ? text(visibleImageNotice.input === 'clipboard'
+                        ? 'Wait for the current image to finish inserting, then paste again.'
+                        : 'Wait for the current image to finish inserting, then drag it in again.')
+                  : visibleImageNotice?.kind === 'clipboard-image-unavailable'
+                    ? text('Could not paste the image. Drag the image file into the editor.')
+                  : visibleImageNotice?.kind === 'invalid-image' ? text('Choose a supported local image under 8 MB.')
+                  : visibleImageNotice?.kind === 'write-failed'
+                    ? text(visibleImageNotice.input === 'clipboard'
+                        ? 'Could not save the image beside this document. Check the folder and paste it again.'
+                        : 'Could not save the image beside this document. Check the folder and drag it in again.')
+                    : visibleImageNotice?.kind === 'superseded'
+                      ? text(visibleImageNotice.input === 'clipboard'
+                          ? 'Image insertion was canceled. Paste the image again.'
+                          : 'Image insertion was canceled. Drag the image in again.')
+                      : null}
+                onDismiss={visibleImageNotice?.kind === 'pending' ? undefined : () => setImageNotice(null)}
+              />
+              <EditorNoticeBanner
+                testId="search-notice"
+                message={searchNotice === 'unavailable' ? text('The selected document is no longer available.')
+                  : searchNotice === 'match-changed' ? text('The document opened, but the selected match changed.')
+                  : searchNotice === 'superseded' ? text('The search selection was canceled or superseded.') : null}
+                onDismiss={() => setSearchNotice(null)}
+              />
+              <EditorNoticeBanner
+                testId="output-error-notice"
+                message={outputError === 'export'
+                  ? text('Couldn’t export HTML. Check the destination and try again.')
+                  : outputError === 'print'
+                    ? text('Couldn’t print this document. Try Print again from the File menu.')
+                    : null}
+                onDismiss={() => setOutputError(null)}
+              />
+            </div>
             <EditorPane
               ref={editorPaneRef}
               host={editorHostRef.current}
               sidebarOpen={sidebarOpen}
               readLocalImage={readLocalImage}
+              pauseLocalImages={lifecycleState?.transitionState !== 'idle'}
               onPasteImages={platform.images ? handlePasteImages : undefined}
-              onDiscardTransientImage={() => setImageNotice('clipboard-image-unavailable')}
+              onDiscardTransientImage={handleDiscardTransientImage}
               onDocumentPort={bindDocumentPort}
               onOutlineReady={bindOutlinePort}
               onModeChange={(newMode) => {

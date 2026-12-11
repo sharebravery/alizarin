@@ -40,6 +40,7 @@
 // to supply a writable path (DOCUMENT_LIFECYCLE.md §9).
 
 use std::ffi::OsStr;
+use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
@@ -48,9 +49,12 @@ use uuid::Uuid;
 
 use crate::documents::{
     DocumentOpKind, DocumentOpPhase, Documents, DocumentsError, FileSession, PendingDocumentOp,
-    PendingFileCandidate, WindowLabel,
+    PendingFileCandidate, WindowLabel, WindowState,
 };
-use crate::files::{atomic_write, canonicalize_existing, DiskSnapshot, FileError, TextEnvelope};
+use crate::files::{
+    atomic_write, canonicalize_existing, canonicalize_target, scoped, DiskSnapshot, FileError,
+    TextEnvelope,
+};
 use crate::save::{save_document_core, SaveDocumentError, SaveDocumentResult};
 use crate::state::AppState;
 
@@ -79,7 +83,16 @@ pub enum SaveAsDocumentResult {
     Conflict,
     /// The target was atomically written and the pending op advanced to
     /// Written. The renderer commits the new identity with `commit_save_as`.
-    Written { op_id: Uuid, display_path: String },
+    Written {
+        op_id: Uuid,
+        display_path: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        image_base_changed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rewritten_markdown: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        image_edits: Vec<crate::image_rebase::ImageLinkEdit>,
+    },
     /// The final canonical target is actively owned by another window. No
     /// second writer is created; `window` names the owner the renderer can
     /// focus.
@@ -194,11 +207,22 @@ impl SaveAsDocumentError {
 /// dialog-resolved target (core seam; production supplies it from a native
 /// Save dialog only). `markdown` is the logical editor text (LF-normalized,
 /// BOM stripped).
-pub fn save_as_core(
+#[cfg(test)]
+fn save_as_core(
     state: &AppState,
     caller: &str,
     selected: &Path,
     markdown: &str,
+) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
+    save_as_checked(state, caller, selected, markdown, None)
+}
+
+fn save_as_checked(
+    state: &AppState,
+    caller: &str,
+    selected: &Path,
+    markdown: &str,
+    approval: Option<RelativeImageSave>,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
     // §11.1: validate basename, then canonicalize the existing parent.
     validate_basename(selected)?;
@@ -226,16 +250,25 @@ pub fn save_as_core(
     }
     let target = parent_canonical.join(&basename);
 
-    let target_exists = target.try_exists().map_err(|err| {
-        SaveAsDocumentError::read_failed_message(format!(
-            "cannot check Save As target {}: {err}",
-            target.display()
-        ))
-    })?;
+    let target_exists = save_as_target_exists(&target)?;
+    if let Some(approval) = &approval {
+        let final_target = if target_exists {
+            canonicalize_existing(&target).map_err(SaveAsDocumentError::read_failed)?
+        } else {
+            target.clone()
+        };
+        let source = image_save_source(state, caller)?;
+        if source.as_ref() != Some(&approval.source) {
+            return Err(SaveAsDocumentError::Superseded);
+        }
+        if final_target != approval.target || target_exists != approval.target_exists {
+            return Err(image_save_target_changed());
+        }
+    }
     if target_exists {
-        save_as_existing_target(state, caller, &target, markdown)
+        save_as_existing_target(state, caller, &target, markdown, approval.as_ref())
     } else {
-        save_as_missing_target(state, caller, &target, markdown)
+        save_as_missing_target(state, caller, &target, markdown, approval.as_ref())
     }
 }
 
@@ -244,21 +277,213 @@ pub fn save_as_core(
 /// mutation.
 ///
 /// `picked` is the dialog's resolved selection (`None` = canceled). This
-/// seam keeps the cancel contract testable without a Tauri runtime: cancel
-/// returns `Canceled` and touches no state, no lane and no file. The
-/// dialog-selected path reaches `save_as_core` only here, on the privileged
-/// Rust side - the renderer can never supply a writable path
+/// seam keeps both native cancellation paths testable without a Tauri
+/// runtime. The confirmation runs before taking any write lane. The
+/// dialog-selected path remains on the privileged Rust side
 /// (DOCUMENT_LIFECYCLE.md §9).
 pub fn save_as_flow(
     state: &AppState,
     caller: &str,
     picked: Option<PathBuf>,
     markdown: &str,
+    confirm_relative_images: impl FnOnce() -> Result<bool, SaveAsDocumentError>,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
     let Some(selected) = picked else {
         return Ok(SaveAsDocumentResult::Canceled);
     };
-    save_as_core(state, caller, &selected, markdown)
+    let mut rewritten_markdown = None;
+    let mut image_edits = Vec::new();
+    let approval = if markdown.contains("![") {
+        match image_save_source(state, caller)? {
+            Some(source) => {
+                let target =
+                    canonicalize_target(&selected).map_err(SaveAsDocumentError::read_failed)?;
+                let target_exists = save_as_target_exists(&target)?;
+                let mut confirmation = None;
+                if let (Some(old_parent), Some(new_parent)) =
+                    (source.path.parent(), target.parent())
+                {
+                    let rebase =
+                        crate::image_rebase::rebase_image_links(markdown, old_parent, new_parent);
+                    if rebase.unresolved {
+                        let proof = SaveAsConfirmationTarget::capture(&target)?;
+                        if proof.exists() != target_exists {
+                            return Err(image_save_target_changed());
+                        }
+                        if !confirm_relative_images()? {
+                            return Ok(SaveAsDocumentResult::Canceled);
+                        }
+                        confirmation = Some(proof);
+                    }
+                    rewritten_markdown = rebase.markdown;
+                    image_edits = rebase.edits;
+                }
+                Some(RelativeImageSave {
+                    source,
+                    target,
+                    target_exists,
+                    confirmation,
+                })
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let mut result = save_as_checked(
+        state,
+        caller,
+        &selected,
+        rewritten_markdown.as_deref().unwrap_or(markdown),
+        approval,
+    )?;
+    if let SaveAsDocumentResult::Written {
+        rewritten_markdown: written,
+        image_edits: written_edits,
+        ..
+    } = &mut result {
+        *written = rewritten_markdown;
+        *written_edits = image_edits;
+    }
+    Ok(result)
+}
+
+#[derive(PartialEq, Eq)]
+struct ImageSaveSource {
+    epoch: u64,
+    session_id: Uuid,
+    path: PathBuf,
+}
+
+impl ImageSaveSource {
+    fn matches(&self, window: &WindowState) -> bool {
+        window.epoch == self.epoch
+            && window.active.as_ref().is_some_and(|session| {
+                session.id == self.session_id && session.canonical_path == self.path
+            })
+    }
+}
+
+struct RelativeImageSave {
+    source: ImageSaveSource,
+    target: PathBuf,
+    target_exists: bool,
+    confirmation: Option<SaveAsConfirmationTarget>,
+}
+
+const MAX_SAVE_AS_CONFIRMATION_BYTES: u64 = 16 * 1024 * 1024;
+
+enum SaveAsConfirmationTarget {
+    Missing,
+    Existing {
+        key: scoped::FileKey,
+        baseline: DiskSnapshot,
+    },
+}
+
+impl SaveAsConfirmationTarget {
+    fn capture(path: &Path) -> Result<Self, SaveAsDocumentError> {
+        let read_failed = |error| {
+            SaveAsDocumentError::read_failed_message(format!(
+                "cannot verify Save As target {}: {error}",
+                path.display()
+            ))
+        };
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::Missing),
+            Err(error) => return Err(read_failed(error)),
+            Ok(metadata) if !metadata.is_file() => return Err(image_save_target_changed()),
+            Ok(_) => {}
+        }
+        let parent = path.parent().ok_or_else(image_save_target_changed)?;
+        let name = path.file_name().ok_or_else(image_save_target_changed)?;
+        let directory = scoped::directory(parent).map_err(read_failed)?;
+        let mut file = scoped::child_file(&directory, name).map_err(read_failed)?;
+        let key = scoped::key(&file).map_err(read_failed)?;
+        let metadata = file.metadata().map_err(read_failed)?;
+        if metadata.len() > MAX_SAVE_AS_CONFIRMATION_BYTES {
+            return Err(SaveAsDocumentError::read_failed_message(
+                "Save As target is too large to verify for image confirmation",
+            ));
+        }
+        let mut raw = Vec::with_capacity(metadata.len() as usize);
+        (&mut file)
+            .take(MAX_SAVE_AS_CONFIRMATION_BYTES + 1)
+            .read_to_end(&mut raw)
+            .map_err(read_failed)?;
+        let current = file.metadata().map_err(read_failed)?;
+        if raw.len() as u64 != metadata.len()
+            || current.len() != metadata.len()
+            || current.modified().ok() != metadata.modified().ok()
+            || scoped::move_entry_key(path, false).ok() != Some(key)
+        {
+            return Err(image_save_target_changed());
+        }
+        Ok(Self::Existing {
+            key,
+            baseline: DiskSnapshot::from_metadata_and_raw(&metadata, &raw),
+        })
+    }
+
+    fn exists(&self) -> bool {
+        matches!(self, Self::Existing { .. })
+    }
+
+    fn matches(&self, current: &Self) -> bool {
+        match (self, current) {
+            (Self::Missing, Self::Missing) => true,
+            (
+                Self::Existing { key, baseline },
+                Self::Existing {
+                    key: current_key,
+                    baseline: current_baseline,
+                },
+            ) => key == current_key && baseline.materially_matches(current_baseline),
+            _ => false,
+        }
+    }
+}
+
+fn image_save_source(
+    state: &AppState,
+    caller: &str,
+) -> Result<Option<ImageSaveSource>, SaveAsDocumentError> {
+    let documents = lock_documents(state)?;
+    let window = documents
+        .window(&caller.to_owned())
+        .ok_or(SaveAsDocumentError::Superseded)?;
+    Ok(window.active.as_ref().map(|session| ImageSaveSource {
+        epoch: window.epoch,
+        session_id: session.id,
+        path: session.canonical_path.clone(),
+    }))
+}
+
+fn image_save_target_changed() -> SaveAsDocumentError {
+    SaveAsDocumentError::write_failed_message("the Save As destination changed before writing")
+}
+
+fn save_as_target_exists(target: &Path) -> Result<bool, SaveAsDocumentError> {
+    target.try_exists().map_err(|err| {
+        SaveAsDocumentError::read_failed_message(format!(
+            "cannot check Save As target {}: {err}",
+            target.display()
+        ))
+    })
+}
+
+fn write_save_as_target(
+    target: &Path,
+    encoded: &[u8],
+    approval: Option<&RelativeImageSave>,
+) -> Result<(), SaveAsDocumentError> {
+    if let Some(confirmation) = approval.and_then(|approval| approval.confirmation.as_ref()) {
+        let current = SaveAsConfirmationTarget::capture(target)?;
+        if !confirmation.matches(&current) {
+            return Err(image_save_target_changed());
+        }
+    }
+    atomic_write(target, encoded).map_err(SaveAsDocumentError::write_failed)
 }
 
 /// Save As to a target that already exists (FILE_SAFETY.md §11.2).
@@ -267,10 +492,14 @@ fn save_as_existing_target(
     caller: &str,
     target: &Path,
     markdown: &str,
+    approval: Option<&RelativeImageSave>,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
     let final_canonical =
         canonicalize_existing(target).map_err(SaveAsDocumentError::read_failed)?;
     let display_path = display_path(&final_canonical);
+    if approval.is_some_and(|approval| approval.target != final_canonical) {
+        return Err(image_save_target_changed());
+    }
 
     // If the final canonical target is the caller's active path, Save As
     // degenerates to Normal Save (FILE_SAFETY.md §2): no new FileSession, no
@@ -310,7 +539,6 @@ fn save_as_existing_target(
     // (FILE_SAFETY.md §8: parent lane → final file lane → Documents).
     let file_lane_guard = state.path_lanes().acquire(&final_canonical);
     let _file_lane = file_lane_guard.lock();
-
     // Short Documents section while the lanes are held: owner/pending
     // validation, insert SaveAs/Reserved and capture the envelope. The
     // envelope comes from the active FileSession, or the default for
@@ -321,6 +549,9 @@ fn save_as_existing_target(
             let window = documents.window(&caller.to_owned()).ok_or_else(|| {
                 SaveAsDocumentError::recovery_error("caller window is not registered")
             })?;
+            if approval.is_some_and(|approval| !approval.source.matches(window)) {
+                return Err(SaveAsDocumentError::Superseded);
+            }
 
             if let Some(owner) = documents.owner_of(&final_canonical) {
                 if owner != caller {
@@ -365,9 +596,9 @@ fn save_as_existing_target(
 
     // Encode with the inherited/default envelope and replace atomically.
     let encoded = envelope.encode(markdown);
-    if let Err(err) = atomic_write(&final_canonical, &encoded) {
+    if let Err(err) = write_save_as_target(&final_canonical, &encoded, approval) {
         cleanup_own_save_as_op(state, caller, op_id)?;
-        return Err(SaveAsDocumentError::write_failed(err));
+        return Err(err);
     }
 
     // Baseline from the exact written bytes - never from a second read that
@@ -380,11 +611,15 @@ fn save_as_existing_target(
         }
     };
 
-    advance_to_written(state, caller, op_id, &final_canonical, baseline, envelope)?;
+    let image_base_changed =
+        advance_to_written(state, caller, op_id, &final_canonical, baseline, envelope)?;
 
     Ok(SaveAsDocumentResult::Written {
         op_id,
         display_path,
+        image_base_changed,
+        rewritten_markdown: None,
+        image_edits: Vec::new(),
     })
 }
 
@@ -394,6 +629,7 @@ fn save_as_missing_target(
     caller: &str,
     provisional: &Path,
     markdown: &str,
+    approval: Option<&RelativeImageSave>,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
     // Insert the SAME SaveAs/Reserved op before writing: the reservation
     // exists while the file is created, and the op is later updated to the
@@ -402,13 +638,16 @@ fn save_as_missing_target(
     // for the window in this directory (FILE_SAFETY.md §11.3).
     let (op_id, envelope) = {
         let mut documents = lock_documents(state)?;
-        let epoch = documents
+        let window = documents
             .window(&caller.to_owned())
-            .ok_or_else(|| SaveAsDocumentError::recovery_error("caller window is not registered"))?
-            .epoch;
-        let envelope = documents
-            .window(&caller.to_owned())
-            .and_then(|window| window.active.as_ref())
+            .ok_or_else(|| SaveAsDocumentError::recovery_error("caller window is not registered"))?;
+        if approval.is_some_and(|approval| !approval.source.matches(window)) {
+            return Err(SaveAsDocumentError::Superseded);
+        }
+        let epoch = window.epoch;
+        let envelope = window
+            .active
+            .as_ref()
             .map(|session| session.envelope)
             .unwrap_or_else(TextEnvelope::new_default);
 
@@ -433,9 +672,9 @@ fn save_as_missing_target(
     };
 
     let encoded = envelope.encode(markdown);
-    if let Err(err) = atomic_write(provisional, &encoded) {
+    if let Err(err) = write_save_as_target(provisional, &encoded, approval) {
         cleanup_own_save_as_op(state, caller, op_id)?;
-        return Err(SaveAsDocumentError::write_failed(err));
+        return Err(err);
     }
     let baseline = match DiskSnapshot::from_written_bytes(provisional, &encoded) {
         Ok(baseline) => baseline,
@@ -523,6 +762,7 @@ fn resolve_and_mark_written(
         return Ok(SaveAsDocumentResult::Busy { display_path });
     }
 
+    let image_base_changed = image_base_changes(&documents, caller, final_canonical);
     let op = documents
         .pending_op_mut(&op_id)
         .expect("validated op exists");
@@ -533,6 +773,9 @@ fn resolve_and_mark_written(
     Ok(SaveAsDocumentResult::Written {
         op_id,
         display_path,
+        image_base_changed,
+        rewritten_markdown: None,
+        image_edits: Vec::new(),
     })
 }
 
@@ -545,7 +788,7 @@ fn advance_to_written(
     final_canonical: &Path,
     baseline: DiskSnapshot,
     envelope: TextEnvelope,
-) -> Result<(), SaveAsDocumentError> {
+) -> Result<bool, SaveAsDocumentError> {
     let mut documents = lock_documents(state)?;
     if let Err(err) = documents.validate_op_advance(
         op_id,
@@ -556,13 +799,21 @@ fn advance_to_written(
         return Err(stale_save_as_op(&mut documents, caller, err, op_id));
     }
 
+    let image_base_changed = image_base_changes(&documents, caller, final_canonical);
     let op = documents
         .pending_op_mut(&op_id)
         .expect("validated op exists");
     op.target_path = final_canonical.to_path_buf();
     op.candidate = Some(PendingFileCandidate { baseline, envelope });
     op.phase = DocumentOpPhase::Written;
-    Ok(())
+    Ok(image_base_changed)
+}
+
+fn image_base_changes(documents: &Documents, caller: &str, target: &Path) -> bool {
+    documents
+        .window(&caller.to_owned())
+        .and_then(|window| window.active.as_ref())
+        .is_some_and(|session| session.canonical_path.parent() != target.parent())
 }
 
 /// Commit a Written Save As: attach the new `FileSession`, move path
@@ -910,6 +1161,7 @@ mod tests {
             SaveAsDocumentResult::Written {
                 op_id,
                 display_path,
+                ..
             } => (op_id, display_path),
             other => panic!("expected written, got {other:?}"),
         }
@@ -934,7 +1186,9 @@ mod tests {
         let old_session_id = attach(&state, "editor-1", &file);
         let old_epoch = epoch_of(&state, "editor-1");
 
-        let result = save_as_flow(&state, "editor-1", None, "# never written\n");
+        let result = save_as_flow(&state, "editor-1", None, "# never written\n", || {
+            panic!("the file picker was canceled")
+        });
 
         assert_eq!(result, Ok(SaveAsDocumentResult::Canceled));
         assert_eq!(epoch_of(&state, "editor-1"), old_epoch);
@@ -965,6 +1219,225 @@ mod tests {
     }
 
     #[test]
+    fn cross_directory_save_as_rewrites_the_copy_and_preserves_the_image() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let source_dir = test_dir("image-source");
+        let destination = test_dir("image-destination");
+        let markdown = "![Figure](assets/figure.png)\n";
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        fs::create_dir(source_dir.join("assets")).unwrap();
+        let image = fixture(&source_dir.join("assets"), "figure.png", b"original image");
+        let target = destination.join("copy.md");
+        attach(&state, "editor-1", &source);
+        let saved = save_as_flow(&state, "editor-1", Some(target.clone()), markdown, || {
+            panic!("the relative image reference can be updated")
+        });
+        let SaveAsDocumentResult::Written {
+            rewritten_markdown: Some(rewritten),
+            ..
+        } = saved.unwrap()
+        else {
+            panic!("Save As should return the exact rewritten Markdown")
+        };
+        let source_name = source_dir.file_name().unwrap().to_str().unwrap();
+        assert_eq!(rewritten, format!("![Figure](../{source_name}/assets/figure.png)\n"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), rewritten);
+        assert_eq!(fs::read_to_string(&source).unwrap(), markdown);
+        assert_eq!(fs::read(&image).unwrap(), b"original image");
+        assert!(!destination.join("assets").exists());
+    }
+
+    // A definition shared with an ordinary link is deliberately left intact.
+    const IMAGE_WITH_SHARED_DESTINATION: &str =
+        "![Figure][picture]\n\n[Open the attachment][picture]\n\n[picture]: photo.png\n";
+
+    #[test]
+    fn save_as_can_cancel_when_an_image_reference_cannot_be_updated() {
+        let state = AppState::new();
+        let caller = "editor-1";
+        register(&state, caller);
+        let source_dir = test_dir("image-cancel-source");
+        let destination = test_dir("image-cancel-destination");
+        let markdown = IMAGE_WITH_SHARED_DESTINATION;
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        let session_id = attach(&state, caller, &source);
+        let target = destination.join("copy.md");
+        let result = save_as_flow(&state, caller, Some(target.clone()), markdown, || Ok(false));
+        assert_eq!(result, Ok(SaveAsDocumentResult::Canceled));
+        assert_eq!(active(&state, caller).unwrap().id, session_id);
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn saving_a_copy_beside_its_images_does_not_prompt() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let dir = test_dir("images-same-folder");
+        let markdown = "![Figure](photo.png)\n";
+        let source = fixture(&dir, "original.md", markdown.as_bytes());
+        attach(&state, "editor-1", &source);
+        let result = save_as_flow(&state, "editor-1", Some(dir.join("copy.md")), markdown, || {
+            panic!("relative paths are unchanged in the same folder")
+        });
+        expect_written(result.unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_image_save_as_can_overwrite_a_write_only_target() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = AppState::new();
+        let caller = "editor-1";
+        register(&state, caller);
+        let source_dir = test_dir("images-write-only-source");
+        let other_dir = test_dir("images-write-only-destination");
+        let markdown = "![Figure](photo.png)\n";
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        attach(&state, caller, &source);
+
+        for destination in [&source_dir, &other_dir] {
+            let target = fixture(destination, "copy.md", b"Old target");
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o200)).unwrap();
+            let saved = save_as_flow(&state, caller, Some(target.clone()), markdown, || {
+                panic!("this image reference does not require confirmation")
+            })
+            .unwrap();
+            let SaveAsDocumentResult::Written {
+                rewritten_markdown, ..
+            } = saved
+            else {
+                panic!("Save As should write the copy");
+            };
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                rewritten_markdown.as_deref().unwrap_or(markdown)
+            );
+            assert_eq!(rewritten_markdown.is_some(), destination == &other_dir);
+        }
+    }
+
+    #[test]
+    fn only_image_confirmation_needs_to_snapshot_a_large_destination() {
+        let state = AppState::new();
+        let caller = "editor-1";
+        register(&state, caller);
+        let source_dir = test_dir("images-large-source");
+        let destination = test_dir("images-large-destination");
+        let source = fixture(&source_dir, "original.md", b"Original");
+        attach(&state, caller, &source);
+        let target = destination.join("copy.md");
+        fs::File::create(&target)
+            .unwrap()
+            .set_len(MAX_SAVE_AS_CONFIRMATION_BYTES + 1)
+            .unwrap();
+
+        let blocked = save_as_flow(
+            &state,
+            caller,
+            Some(target.clone()),
+            IMAGE_WITH_SHARED_DESTINATION,
+            || panic!("the existing file is larger than the confirmation read budget"),
+        );
+        assert!(matches!(
+            blocked,
+            Err(SaveAsDocumentError::ReadFailed { .. })
+        ));
+        assert_eq!(
+            fs::metadata(&target).unwrap().len(),
+            MAX_SAVE_AS_CONFIRMATION_BYTES + 1
+        );
+
+        let literal = "`![Example](photo.png)`";
+        let saved = save_as_flow(&state, caller, Some(target.clone()), literal, || {
+            panic!("code literals do not require confirmation")
+        });
+        expect_written(saved.unwrap());
+        assert_eq!(fs::read_to_string(&target).unwrap(), literal);
+    }
+
+    #[test]
+    fn image_confirmation_cannot_overwrite_a_destination_created_while_waiting() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let source_dir = test_dir("images-stale-source");
+        let destination = test_dir("images-stale-destination");
+        let markdown = IMAGE_WITH_SHARED_DESTINATION;
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        attach(&state, "editor-1", &source);
+        let target = destination.join("copy.md");
+        let result = save_as_flow(&state, "editor-1", Some(target.clone()), markdown, || {
+            fs::write(&target, "Created by another app").unwrap();
+            Ok(true)
+        });
+        assert_eq!(result, Err(image_save_target_changed()));
+        assert_eq!(fs::read_to_string(target).unwrap(), "Created by another app");
+    }
+
+    #[test]
+    fn image_confirmation_cannot_overwrite_an_existing_destination_that_changed() {
+        let state = AppState::new();
+        register(&state, "editor-1");
+        let source_dir = test_dir("images-revised-source");
+        let destination = test_dir("images-revised-destination");
+        let markdown = IMAGE_WITH_SHARED_DESTINATION;
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        attach(&state, "editor-1", &source);
+        let target = fixture(&destination, "copy.md", b"Old target");
+        let result = save_as_flow(&state, "editor-1", Some(target.clone()), markdown, || {
+            fs::write(&target, "Saved by another app").unwrap();
+            Ok(true)
+        });
+        assert_eq!(result, Err(image_save_target_changed()));
+        assert_eq!(fs::read_to_string(target).unwrap(), "Saved by another app");
+    }
+
+    #[test]
+    fn image_confirmation_does_not_follow_a_replaced_destination_with_identical_bytes() {
+        let state = AppState::new();
+        let caller = "editor-1";
+        register(&state, caller);
+        let source_dir = test_dir("images-replaced-source");
+        let destination = test_dir("images-replaced-destination");
+        let markdown = IMAGE_WITH_SHARED_DESTINATION;
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        attach(&state, caller, &source);
+        let original_bytes = b"Same bytes in both files";
+        let target = fixture(&destination, "copy.md", original_bytes);
+        let previous_target = destination.join("previous.md");
+        let result = save_as_flow(&state, caller, Some(target.clone()), markdown, || {
+            fs::rename(&target, &previous_target).unwrap();
+            fs::write(&target, original_bytes).unwrap();
+            Ok(true)
+        });
+        assert_eq!(result, Err(image_save_target_changed()));
+        assert_eq!(fs::read(&target).unwrap(), original_bytes);
+        assert_eq!(fs::read(&previous_target).unwrap(), original_bytes);
+        assert!(state.lock_documents().unwrap().pending_ops.is_empty());
+    }
+
+    #[test]
+    fn image_confirmation_expires_if_the_active_document_changes() {
+        let state = AppState::new();
+        let caller = "editor-1".to_owned();
+        register(&state, &caller);
+        let source_dir = test_dir("images-stale-document");
+        let destination = test_dir("images-stale-document-target");
+        let markdown = IMAGE_WITH_SHARED_DESTINATION;
+        let source = fixture(&source_dir, "original.md", markdown.as_bytes());
+        attach(&state, &caller, &source);
+        let target = destination.join("copy.md");
+        let result = save_as_flow(&state, &caller, Some(target.clone()), markdown, || {
+            state.lock_documents().unwrap().window_mut(&caller).unwrap().epoch += 1;
+            Ok(true)
+        });
+        assert_eq!(result, Err(SaveAsDocumentError::Superseded));
+        assert!(!target.exists());
+    }
+
+    #[test]
     fn save_as_flow_delegates_the_dialog_selection_to_the_core() {
         let state = AppState::new();
         register(&state, "editor-1");
@@ -973,7 +1446,9 @@ mod tests {
 
         // The seam receives the dialog selection exactly like the command
         // layer would and must hand it to the unchanged R4D1 core.
-        let result = save_as_flow(&state, "editor-1", Some(target.clone()), "# new\n");
+        let result = save_as_flow(&state, "editor-1", Some(target.clone()), "# new\n", || {
+            panic!("the document has no relative images")
+        });
         let (op_id, display_path) = expect_written(result.expect("written"));
 
         assert_eq!(display_path, "new.md");
@@ -2152,6 +2627,9 @@ mod tests {
             serde_json::to_string(&SaveAsDocumentResult::Written {
                 op_id: nil,
                 display_path: "new.md".to_owned(),
+                image_base_changed: false,
+                rewritten_markdown: None,
+                image_edits: Vec::new(),
             })
             .expect("serialize"),
             r#"{"kind":"written","opId":"00000000-0000-0000-0000-000000000000","displayPath":"new.md"}"#

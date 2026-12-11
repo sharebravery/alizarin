@@ -29,6 +29,7 @@
 // No watcher, polling, rename/delete/create, workspace, generic filesystem
 // API or new dependency is introduced (IMPLEMENTATION_PLAN.md §8).
 
+use std::cmp::Ordering;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::MutexGuard;
@@ -38,6 +39,7 @@ use serde::Serialize;
 use crate::documents::{FolderContext, WindowLabel};
 use crate::files::canonicalize_existing;
 use crate::open::{open_prepare_core, OpenDocumentError, OpenDocumentResult};
+use crate::quit::WindowInstanceId;
 use crate::state::AppState;
 
 /// One immediate folder child (R6_FOLDER_SIDEBAR.md §4).
@@ -341,28 +343,44 @@ pub fn open_folder_core(
     })
 }
 
-/// Lazy immediate-children listing inside the caller window's authoritative
-/// `FolderContext`.
-///
-/// `parent_entry_id` is a relative navigation id (`None` = the canonical
-/// root). Only the requested directory's immediate children are returned;
-/// nested content is listed only when the renderer expands it. Every parent
-/// id is re-resolved and re-validated under the canonical root at action
-/// time (containment + no symlink component + real directory).
-pub fn list_folder_children_core(
-    state: &AppState,
-    caller: &str,
-    parent_entry_id: Option<&str>,
-) -> Result<ListFolderChildrenResult, ListFolderChildrenError> {
-    let root = current_root(state, caller)?;
-    validate_stored_root(&root).map_err(ListFolderChildrenError::entry_unavailable)?;
-    let directory = match parent_entry_id {
-        None => root.clone(),
-        Some(entry_id) => resolve_directory(&root, entry_id)?,
-    };
-    let children =
-        list_children_under(&root, &directory).map_err(ListFolderChildrenError::read_failed)?;
-    Ok(ListFolderChildrenResult::Children { children })
+/// The caller's folder at admission, ready to list without holding app state.
+pub(crate) struct FolderListing {
+    root: PathBuf,
+}
+
+impl FolderListing {
+    pub(crate) fn admit(
+        state: &AppState,
+        caller: &WindowInstanceId,
+    ) -> Result<Self, ListFolderChildrenError> {
+        let root = current_root(state, &caller.label)?;
+        // The main label can be reused. Check the monotonic birth generation
+        // after cloning the root so a late call cannot use a replacement's root.
+        if caller
+            .generation
+            .is_some_and(|generation| state.coordinator().generation() != generation)
+        {
+            return Err(ListFolderChildrenError::NoFolderContext);
+        }
+        Ok(Self { root })
+    }
+
+    /// Re-validate the stored root and optional relative parent before listing
+    /// immediate children. These filesystem operations can block.
+    pub(crate) fn list(
+        self,
+        parent_entry_id: Option<&str>,
+    ) -> Result<ListFolderChildrenResult, ListFolderChildrenError> {
+        let Self { root } = self;
+        validate_stored_root(&root).map_err(ListFolderChildrenError::entry_unavailable)?;
+        let directory = match parent_entry_id {
+            None => root.clone(),
+            Some(entry_id) => resolve_directory(&root, entry_id)?,
+        };
+        let children =
+            list_children_under(&root, &directory).map_err(ListFolderChildrenError::read_failed)?;
+        Ok(ListFolderChildrenResult::Children { children })
+    }
 }
 
 /// Compute the caller window's folder/active-file presentation snapshot.
@@ -671,9 +689,9 @@ pub(crate) fn resolve_relative(root: &Path, entry_id: &str) -> Result<PathBuf, S
 /// regular files are returned; symlinks and all other file types are never
 /// exposed (R6_FOLDER_SIDEBAR.md §4-5).
 ///
-/// Ordering is deterministic: folders first, then files, each sorted by
-/// case-insensitive display name with the raw name as a stable fallback
-/// (R6_FOLDER_SIDEBAR.md §4). Entries whose file names are not valid UTF-8
+/// Ordering is deterministic: folders first, then files, with case-insensitive
+/// natural ordering for folder names and Markdown stems (R6_FOLDER_SIDEBAR.md §4).
+/// Entries whose file names are not valid UTF-8
 /// cannot round-trip as navigation ids and are conservatively not exposed.
 fn list_children_under(root: &Path, directory: &Path) -> Result<Vec<FolderChild>, String> {
     let mut children = Vec::new();
@@ -713,10 +731,64 @@ fn list_children_under(root: &Path, directory: &Path) -> Result<Vec<FolderChild>
     children.sort_by(|a, b| {
         a.kind
             .cmp(&b.kind)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| {
+                let left = a.name.to_lowercase();
+                let right = b.name.to_lowercase();
+                let (left_key, right_key) = match a.kind {
+                    FolderChildKind::Folder => (left.as_str(), right.as_str()),
+                    FolderChildKind::File => (
+                        left.rsplit_once('.')
+                            .map_or(left.as_str(), |(stem, _)| stem),
+                        right
+                            .rsplit_once('.')
+                            .map_or(right.as_str(), |(stem, _)| stem),
+                    ),
+                };
+                natural_name_order(left_key.as_bytes(), right_key.as_bytes())
+                    .then_with(|| left.cmp(&right))
+                    .then_with(|| a.name.cmp(&b.name))
+            })
     });
     Ok(children)
+}
+
+fn natural_name_order(mut left: &[u8], mut right: &[u8]) -> Ordering {
+    while let (Some((&a, next_left)), Some((&b, next_right))) =
+        (left.split_first(), right.split_first())
+    {
+        let order = if a.is_ascii_digit() && b.is_ascii_digit() {
+            let (left_digits, rest_left) = read_digits(left);
+            let (right_digits, rest_right) = read_digits(right);
+            left = rest_left;
+            right = rest_right;
+            left_digits
+                .len()
+                .cmp(&right_digits.len())
+                .then_with(|| left_digits.cmp(right_digits))
+        } else {
+            left = next_left;
+            right = next_right;
+            a.cmp(&b)
+        };
+        if !order.is_eq() {
+            return order;
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
+/// Stripping leading zeroes allows comparison at any length without integer parsing.
+fn read_digits(bytes: &[u8]) -> (&[u8], &[u8]) {
+    let end = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_digit())
+        .unwrap_or(bytes.len());
+    let (digits, rest) = bytes.split_at(end);
+    let significant = digits
+        .iter()
+        .position(|&byte| byte != b'0')
+        .unwrap_or(digits.len());
+    (&digits[significant..], rest)
 }
 
 /// Whether `path` names a `.md` / `.markdown` file. Extension matching is
@@ -823,7 +895,7 @@ mod tests {
     use crate::files::{DiskSnapshot, TextEnvelope};
     use crate::open::{commit_open_core, OpenDocumentResult};
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{PathBuf, MAIN_SEPARATOR_STR};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, OnceLock};
     use std::thread;
@@ -864,6 +936,14 @@ mod tests {
 
     fn open_folder(state: &AppState, label: &str, path: &Path) -> OpenFolderResult {
         open_folder_core(state, label, path).expect("open folder")
+    }
+
+    fn list_folder_children_core(
+        state: &AppState,
+        caller: &str,
+        parent_entry_id: Option<&str>,
+    ) -> Result<ListFolderChildrenResult, ListFolderChildrenError> {
+        FolderListing::admit(state, &WindowInstanceId::editor(caller))?.list(parent_entry_id)
     }
 
     fn child_ids(children: &[FolderChild]) -> Vec<String> {
@@ -1043,12 +1123,62 @@ mod tests {
         let ListFolderChildrenResult::Children { children } =
             list_folder_children_core(&state, "editor-1", Some("sub")).expect("list sub");
         assert_eq!(child_names(&children), vec!["inner", "nested.md"]);
-        assert_eq!(child_ids(&children), vec!["sub/inner", "sub/nested.md"]);
+        assert_eq!(
+            child_ids(&children),
+            vec![
+                ["sub", "inner"].join(MAIN_SEPARATOR_STR),
+                ["sub", "nested.md"].join(MAIN_SEPARATOR_STR),
+            ]
+        );
 
         // Nested expansion stays relative to the canonical root.
+        let inner_id = &children[0].id;
         let ListFolderChildrenResult::Children { children } =
-            list_folder_children_core(&state, "editor-1", Some("sub/inner")).expect("list inner");
-        assert_eq!(child_ids(&children), vec!["sub/inner/deep.md"]);
+            list_folder_children_core(&state, "editor-1", Some(inner_id)).expect("list inner");
+        assert_eq!(
+            child_ids(&children),
+            vec![["sub", "inner", "deep.md"].join(MAIN_SEPARATOR_STR)]
+        );
+    }
+
+    #[test]
+    fn listing_sorts_folders_and_markdown_names_naturally() {
+        let root = test_dir("natural-names");
+        let long_numbered_name = "Untitled 1000000000000000000000000000000000000000000000000.md";
+        for name in ["Folder 10", "folder 2"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        for name in [
+            "Untitled 10.md",
+            "章节10.md",
+            "Untitled 2.md",
+            "B.md",
+            "Untitled.md",
+            "a.markdown",
+            "章节2.md",
+            "Untitled 02.markdown",
+            long_numbered_name,
+        ] {
+            fs::write(root.join(name), "").unwrap();
+        }
+
+        let children = list_children_under(&root, &root).unwrap();
+        assert_eq!(
+            child_names(&children),
+            [
+                "folder 2",
+                "Folder 10",
+                "a.markdown",
+                "B.md",
+                "Untitled.md",
+                "Untitled 02.markdown",
+                "Untitled 2.md",
+                "Untitled 10.md",
+                long_numbered_name,
+                "章节2.md",
+                "章节10.md",
+            ],
+        );
     }
 
     #[test]
@@ -1059,6 +1189,48 @@ mod tests {
             list_folder_children_core(&state, "editor-1", None),
             Err(ListFolderChildrenError::NoFolderContext)
         );
+    }
+
+    #[test]
+    fn admitted_listing_keeps_its_root_when_main_is_recreated() {
+        let state = AppState::new();
+        let coordinator = state.coordinator();
+        let first_root = test_dir("first-workspace");
+        let second_root = test_dir("second-workspace");
+        fs::write(first_root.join("first.md"), "# First").unwrap();
+        fs::write(second_root.join("second.md"), "# Second").unwrap();
+
+        coordinator.prepare_ensure_main().unwrap();
+        let first_generation = coordinator.generation();
+        let first_window = WindowInstanceId::main(first_generation);
+        register(&state, "main");
+        open_folder(&state, "main", &first_root);
+        let first_listing = FolderListing::admit(&state, &first_window).unwrap();
+
+        coordinator.on_main_destroyed(first_generation);
+        assert!(state
+            .lock_documents()
+            .unwrap()
+            .remove_window(&first_window.label)
+            .is_some());
+        coordinator.finish_main_destruction(first_generation);
+        coordinator.prepare_ensure_main().unwrap();
+        let second_window = WindowInstanceId::main(coordinator.generation());
+        register(&state, "main");
+        open_folder(&state, "main", &second_root);
+
+        assert!(matches!(
+            FolderListing::admit(&state, &first_window),
+            Err(ListFolderChildrenError::NoFolderContext)
+        ));
+        let ListFolderChildrenResult::Children { children } = first_listing.list(None).unwrap();
+        assert_eq!(child_names(&children), vec!["first.md"]);
+        let ListFolderChildrenResult::Children { children } =
+            FolderListing::admit(&state, &second_window)
+                .unwrap()
+                .list(None)
+                .unwrap();
+        assert_eq!(child_names(&children), vec!["second.md"]);
     }
 
     #[test]
@@ -1657,7 +1829,7 @@ mod tests {
                     .expect("scratch dir has a file name")
                     .to_string_lossy()
                     .into_owned(),
-                active_entry_id: Some("sub/inner/deep.md".to_owned()),
+                active_entry_id: Some(["sub", "inner", "deep.md"].join(MAIN_SEPARATOR_STR)),
             })
         );
     }

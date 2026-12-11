@@ -181,4 +181,56 @@ describe('Sidebar shell', () => {
     })
     expect(onOpenSettings).toHaveBeenCalledTimes(1)
   })
+
+  it('remembers each pane scroll position across tab switches', async () => {
+    renderShell()
+    await flush()
+    const files = document.querySelector<HTMLElement>('[data-testid="sidebar-files-panel"]')!
+    const outline = document.querySelector<HTMLElement>('[data-testid="sidebar-outline-panel"]')!
+
+    act(() => {
+      files.scrollTop = 160
+      files.dispatchEvent(new Event('scroll'))
+      useUiStore.getState().setSidebarView('outline')
+    })
+    expect(outline.scrollTop).toBe(0)
+    act(() => {
+      outline.scrollTop = 90
+      outline.dispatchEvent(new Event('scroll'))
+      files.scrollTop = 0
+      useUiStore.getState().setSidebarView('files')
+    })
+    expect(files.scrollTop).toBe(160)
+    act(() => {
+      outline.scrollTop = 0
+      useUiStore.getState().setSidebarView('outline')
+    })
+    expect(outline.scrollTop).toBe(90)
+  })
+
+  it('refreshes the visible and expanded Files tree on window focus without moving focus', async () => {
+    renderShell()
+    await flush()
+    act(() => document.querySelector<HTMLElement>('[data-entry-id="sub"]')!.click())
+    await flush()
+    const nested = document.querySelector<HTMLElement>('[data-entry-id="sub/nested.md"]')!
+    act(() => nested.focus())
+    mockedInvoke.mockClear()
+    act(() => {
+      window.dispatchEvent(new FocusEvent('focus'))
+      window.dispatchEvent(new FocusEvent('focus'))
+    })
+    await flush()
+    expect(mockedInvoke.mock.calls.filter(([cmd]) => cmd === 'list_folder_children')).toEqual([
+      ['list_folder_children'],
+      ['list_folder_children', { parentEntryId: 'sub' }],
+    ])
+    expect(document.activeElement).toBe(nested)
+
+    act(() => useUiStore.getState().setSidebarView('outline'))
+    mockedInvoke.mockClear()
+    act(() => window.dispatchEvent(new FocusEvent('focus')))
+    await flush()
+    expect(mockedInvoke.mock.calls.filter(([cmd]) => cmd === 'list_folder_children')).toEqual([])
+  })
 })

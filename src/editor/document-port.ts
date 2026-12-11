@@ -30,13 +30,16 @@ import type { Editor } from '@milkdown/kit/core'
 import { EditorStatus, editorViewCtx } from '@milkdown/kit/core'
 import { $prose, getMarkdown, replaceAll } from '@milkdown/kit/utils'
 import { Fragment, Slice } from '@milkdown/kit/prose/model'
+import { historyProviderPlugin } from '@milkdown/kit/plugin/history'
 import { Plugin, PluginKey, Selection } from '@milkdown/kit/prose/state'
 import { closeHistory } from '@milkdown/kit/prose/history'
-import type { ImageAnchor, InsertionPoint } from './image-import'
+import { imageRangeTouched, type ImageAnchor, type ImageInsertionRange, type InsertionPoint } from './image-import'
 import type { MilkdownPlugin } from '@milkdown/kit/ctx'
-import type { DocumentPort, EditorReadResult, EditorResult, Unsubscribe } from './types'
+import type { DocumentPort, EditorReadResult, EditorResult, ImageLinkEdit, Unsubscribe } from './types'
 
-const userEditKey = new PluginKey('alizarin-user-edit')
+type ImageTargets = ReadonlyMap<symbol, ImageInsertionRange>
+type ImageTargetUpdate = { id: symbol; range?: ImageInsertionRange }
+const userEditKey = new PluginKey<ImageTargets>('alizarin-user-edit')
 
 export class MilkdownDocumentPort implements DocumentPort {
   private editor: Editor | null = null
@@ -48,6 +51,8 @@ export class MilkdownDocumentPort implements DocumentPort {
    *  first-party placeholder decoration (quiet at-rest surface). */
   private editable = true
   private destroyed = false
+
+  constructor(private readonly resetImagePreviews?: () => void) {}
 
   /** Bind the adapter to its Milkdown Editor. Called once during construction. */
   attach(editor: Editor): void {
@@ -65,30 +70,51 @@ export class MilkdownDocumentPort implements DocumentPort {
       const view = ctx.get(editorViewCtx)
       if (view.composing) return null
       const { doc, selection } = view.state
-      let position: number | undefined
+      const unchangedSelection = () => view.state.doc === doc && view.state.selection === selection
+      const requiresOriginalSelection = !point && selection.ranges.length > 1
+      let range: ImageInsertionRange = { from: selection.from, to: selection.to }
       if (point) {
         const box = view.dom.getBoundingClientRect()
         if (point.x < box.left || point.x >= box.right || point.y < box.top || point.y >= box.bottom) return null
-        position = view.posAtCoords({ left: point.x, top: point.y })?.pos
+        const position = view.posAtCoords({ left: point.x, top: point.y })?.pos
         if (position === undefined) return null
+        const drop = Selection.near(doc.resolve(position))
+        range = { from: drop.from, to: drop.to }
       }
 
+      const id = Symbol()
+      const target = () => userEditKey.getState(view.state)?.get(id)
+      const remove: ImageTargetUpdate = { id }
+      view.dispatch(view.state.tr.setMeta(userEditKey, { id, range } satisfies ImageTargetUpdate))
       const current = () => !this.destroyed && this.editable && !view.composing &&
-        view.state.doc === doc && view.state.selection === selection
+        target() !== undefined && (!requiresOriginalSelection || unchangedSelection())
       return {
         current,
         insert(sources) {
           if (!current()) return false
-          const image = view.state.schema.nodes.image
-          if (!image) return false
+          const { state } = view
+          const destination = target()
+          const image = state.schema.nodes.image
+          if (!image || !destination || !sources.length) return false
           const content = Fragment.fromArray(sources.map((src) => image.create({ src, alt: '', title: '' })))
-          const tr = closeHistory(view.state.tr)
-          if (position !== undefined) tr.setSelection(Selection.near(doc.resolve(position)))
-          tr.replaceSelection(new Slice(content, 0, 0))
+          const inserted = new Slice(content, 0, 0)
+          const keepNormalCaret = unchangedSelection() && view.hasFocus()
+          const tr = closeHistory(state.tr).setMeta(userEditKey, remove)
+          if (!point && unchangedSelection()) {
+            tr.replaceSelection(inserted)
+          } else {
+            tr.replaceRange(destination.from, destination.to, inserted)
+            if (keepNormalCaret) {
+              tr.setSelection(Selection.near(tr.doc.resolve(tr.mapping.map(destination.to, 1))))
+            }
+          }
           if (!tr.docChanged) return false
-          view.dispatch(tr.scrollIntoView())
-          view.focus()
-          return true
+          if (keepNormalCaret) tr.scrollIntoView()
+          view.dispatch(tr)
+          return target() === undefined && view.state.doc !== state.doc
+        },
+        release: () => {
+          if (!this.destroyed && target()) view.dispatch(view.state.tr.setMeta(userEditKey, remove))
         },
       }
     })
@@ -103,8 +129,39 @@ export class MilkdownDocumentPort implements DocumentPort {
     const port = this
     return $prose(
       () =>
-        new Plugin({
+        new Plugin<ImageTargets>({
           key: userEditKey,
+          state: {
+            init: () => new Map(),
+            apply(transaction, targets) {
+              const update = transaction.getMeta(userEditKey) as ImageTargetUpdate | null | undefined
+              if (update === null) return new Map()
+              if (!update && (!transaction.docChanged || !targets.size)) return targets
+              const next = new Map<symbol, ImageInsertionRange>()
+              for (const [id, captured] of targets) {
+                if (id === update?.id) continue
+                let range = captured
+                let touched = false
+                for (const step of transaction.mapping.maps) {
+                  step.forEach((from, to) => { touched ||= imageRangeTouched(range, from, to) })
+                  if (touched) break
+                  range = {
+                    from: step.map(range.from, range.from === range.to ? -1 : 1),
+                    to: step.map(range.to, -1),
+                  }
+                }
+                // Mark and attribute edits can change the selection without
+                // changing any positions in the transaction mapping.
+                if (!touched && transaction.docChanged && captured.from !== captured.to) {
+                  touched = !transaction.before.slice(captured.from, captured.to)
+                    .eq(transaction.doc.slice(range.from, range.to))
+                }
+                if (!touched) next.set(id, range)
+              }
+              if (update?.range) next.set(update.id, update.range)
+              return next
+            },
+          },
           props: {
             handleDOMEvents: {
               compositionend(_view, _event) {
@@ -167,6 +224,69 @@ export class MilkdownDocumentPort implements DocumentPort {
     }
   }
 
+  getImageLinkSources(): string[] | null {
+    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) return null
+    const view = this.editor.action((ctx) => ctx.get(editorViewCtx))
+    if (view.composing) return null
+    const sources = new Set<string>()
+    view.state.doc.descendants((node) => {
+      if (node.type.name === 'image') sources.add(node.attrs.src)
+    })
+    return [...sources]
+  }
+
+  applyImageLinkEdits(expectedMarkdown: string, edits: ImageLinkEdit[]): EditorResult {
+    if (!this.editor || this.destroyed || this.editable || this.editor.status !== EditorStatus.Created) {
+      return { ok: false, message: 'editor unavailable for the image link update' }
+    }
+    const read = this.getMarkdown()
+    if (!read.ok || read.markdown !== expectedMarkdown) {
+      return { ok: false, message: 'editor changed during document relocation' }
+    }
+
+    this.suppressing = true
+    try {
+      return this.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        if (view.composing) return { ok: false, message: 'composition changed during document relocation' }
+        const destinations = new Map(edits.map(({ oldSource, newSource }) => [oldSource, newSource]))
+        const seen = new Set<string>()
+        const tr = view.state.tr
+        tr.doc.descendants((node, position) => {
+          if (node.type.name !== 'image') return
+          const source = node.attrs.src
+          const destination = destinations.get(source)
+          if (destination === undefined) return
+          seen.add(source)
+          tr.setNodeAttribute(position, 'src', destination)
+        })
+        if (seen.size !== destinations.size) {
+          return { ok: false, message: 'image link changed during document relocation' }
+        }
+        if (tr.docChanged) {
+          view.dispatch(tr.setMeta('addToHistory', false))
+          if (!view.state.doc.eq(tr.doc)) {
+            return { ok: false, message: 'visual image link update was rejected' }
+          }
+        }
+        // Older undo steps can contain removed image nodes with the old base.
+        // Reset history separately from the content change so the view keeps
+        // its current selection and does not reset its scroll position.
+        const state = view.state
+        const history = historyProviderPlugin.key()?.get(state)
+        if (history) {
+          const withoutHistory = state.reconfigure({ plugins: state.plugins.filter((plugin) => plugin !== history) })
+          view.updateState(withoutHistory.reconfigure({ plugins: state.plugins }))
+        }
+        return { ok: true }
+      })
+    } catch {
+      return { ok: false, message: 'could not update visual image links' }
+    } finally {
+      this.suppressing = false
+    }
+  }
+
   replaceMarkdown(markdown: string): EditorResult {
     if (!this.editor || this.destroyed) {
       return { ok: false, message: 'editor unavailable' }
@@ -182,6 +302,7 @@ export class MilkdownDocumentPort implements DocumentPort {
       // synchronously inside this call, so the suppression flag below covers it
       // exactly like the transaction path.
       this.editor.action(replaceAll(markdown, true))
+      this.resetImagePreviews?.()
       return { ok: true }
     } catch (error) {
       return {
@@ -204,7 +325,11 @@ export class MilkdownDocumentPort implements DocumentPort {
         // `view.setProps({ editable })` actually blocks input, not just
         // presentation (same mechanism the Crepe builder used).
         this.editor.action((ctx) => {
-          ctx.get(editorViewCtx).setProps({ editable: () => editable })
+          const view = ctx.get(editorViewCtx)
+          if (!editable && userEditKey.getState(view.state)?.size) {
+            view.dispatch(view.state.tr.setMeta(userEditKey, null))
+          }
+          view.setProps({ editable: () => editable })
         })
       }
       return { ok: true }

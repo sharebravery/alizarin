@@ -600,18 +600,8 @@ fn publish_file(
 ) -> io::Result<()> {
     use fs_at::os::windows::{FileExt as _, OpenOptionsExt as _};
     use fs_at::OpenOptionsWriteMode;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FileRenameInfo, SetFileInformationByHandle, DELETE, FILE_GENERIC_WRITE, FILE_RENAME_INFO,
-    };
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_WRITE};
 
-    // A relative, no-replacement rename operates on the exact open temporary handle.
-    // The generated ASCII target has a fixed upper bound smaller than this buffer.
-    #[repr(C)]
-    struct RenameBuffer {
-        header: FILE_RENAME_INFO,
-        tail: [u16; 80],
-    }
     let stage_name = format!(".alizarin-image-{}.tmp", Uuid::new_v4().simple());
     let mut options = fs_at::OpenOptions::default();
     options
@@ -626,30 +616,7 @@ fn publish_file(
         if !current() {
             return Err(io::ErrorKind::NotFound.into());
         }
-        let mut buffer = RenameBuffer {
-            header: FILE_RENAME_INFO::default(),
-            tail: [0; 80],
-        };
-        buffer.header.RootDirectory = dir.as_raw_handle();
-        buffer.header.FileNameLength = (target.len() * 2) as u32;
-        let name = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-        // The C flexible array begins before the struct tail padding.
-        let ptr = (&mut buffer as *mut RenameBuffer).cast::<u8>();
-        for (index, ch) in target.encode_utf16().enumerate() {
-            unsafe { ptr.add(name).cast::<u16>().add(index).write(ch) };
-        }
-        if unsafe {
-            SetFileInformationByHandle(
-                file.as_raw_handle(),
-                FileRenameInfo,
-                ptr.cast(),
-                std::mem::size_of::<RenameBuffer>() as u32,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        scoped::rename_handle_noreplace(&file, dir, OsStr::new(target))
     })();
     if result.is_err() {
         let _ = file.delete_by_handle();

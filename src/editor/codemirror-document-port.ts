@@ -24,18 +24,43 @@
  *   explicitly.
  */
 
-import { isolateHistory } from '@codemirror/commands'
-import type { ImageAnchor, InsertionPoint } from './image-import'
+import { history, isolateHistory } from '@codemirror/commands'
+import { imageRangeTouched, type ImageAnchor, type ImageInsertionRange, type InsertionPoint } from './image-import'
 import type { Extension } from '@codemirror/state'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
-import type { DocumentPort, EditorReadResult, EditorResult, Unsubscribe } from './types'
+import type { DocumentPort, EditorReadResult, EditorResult, ImageLinkEdit, Unsubscribe } from './types'
 
 export type ExtensionsFactory = (editable: boolean) => Extension[]
+
+const updateImageTarget = StateEffect.define<{ id: symbol; range?: ImageInsertionRange } | null>()
+const imageTargets = StateField.define<ReadonlyMap<symbol, ImageInsertionRange>>({
+  create: () => new Map(),
+  update(targets, transaction) {
+    const effect = transaction.effects.find((item) => item.is(updateImageTarget))
+    if (effect?.value === null) return new Map()
+    if (!effect && (!transaction.docChanged || !targets.size)) return targets
+    const next = new Map<symbol, ImageInsertionRange>()
+    for (const [id, range] of targets) {
+      if (id === effect?.value.id) continue
+      let touched = false
+      transaction.changes.iterChangedRanges((from, to) => { touched ||= imageRangeTouched(range, from, to) })
+      if (!touched) {
+        next.set(id, {
+          from: transaction.changes.mapPos(range.from, range.from === range.to ? -1 : 1),
+          to: transaction.changes.mapPos(range.to, -1),
+        })
+      }
+    }
+    if (effect?.value.range) next.set(effect.value.id, effect.value.range)
+    return next
+  },
+})
 
 export class CodeMirrorDocumentPort implements DocumentPort {
   private view: EditorView | null = null
   private readonly editableCompartment = new Compartment()
+  private readonly historyCompartment = new Compartment()
   private extensionsFactory: ExtensionsFactory | null = null
 
   private readonly listeners = new Set<() => void>()
@@ -54,23 +79,33 @@ export class CodeMirrorDocumentPort implements DocumentPort {
       if (position === null) return null
       from = to = position
     }
-    const current = () => !this.destroyed && !view.state.readOnly && !view.composing &&
-      view.state.doc === doc && view.state.selection === selection
+    const id = Symbol()
+    const target = () => view.state.field(imageTargets).get(id)
+    const remove = updateImageTarget.of({ id })
+    view.dispatch({ effects: updateImageTarget.of({ id, range: { from, to } }) })
+    const current = () => !this.destroyed && !view.state.readOnly && !view.composing && target() !== undefined
 
     return {
       current,
       insert(sources) {
         if (!current()) return false
+        const destination = target()
+        if (!destination || !sources.length) return false
         const insert = sources.map((source) => `![](${source})`).join(' ')
+        const { state } = view
+        const keepNormalCaret = view.hasFocus && state.doc === doc && state.selection === selection
         view.dispatch({
-          changes: { from, to, insert },
-          selection: { anchor: from + insert.length },
+          changes: { ...destination, insert },
+          selection: keepNormalCaret ? { anchor: destination.from + insert.length } : undefined,
+          effects: remove,
           annotations: isolateHistory.of('full'),
           userEvent: 'input.paste',
-          scrollIntoView: true,
+          scrollIntoView: keepNormalCaret,
         })
-        view.focus()
-        return true
+        return target() === undefined && view.state.doc !== state.doc
+      },
+      release: () => {
+        if (!this.destroyed && target()) view.dispatch({ effects: remove })
       },
     }
   }
@@ -100,17 +135,21 @@ export class CodeMirrorDocumentPort implements DocumentPort {
     return this.editableCompartment
   }
 
+  historyExtension(): Extension {
+    return this.historyCompartment.of(history())
+  }
+
   /**
    * Extension that listens for document changes and dispatches `onUserEdit()`
    * synchronously, while respecting suppression.
    */
   userEditExtension(): Extension {
-    return EditorView.updateListener.of((update) => {
+    return [imageTargets, EditorView.updateListener.of((update) => {
       if (this.destroyed) return
       if (this.suppressing) return
       if (!update.docChanged) return
       this.fireUserEdit()
-    })
+    })]
   }
 
   /**
@@ -161,6 +200,49 @@ export class CodeMirrorDocumentPort implements DocumentPort {
     }
   }
 
+  applyImageLinkEdits(expectedMarkdown: string, edits: ImageLinkEdit[]): EditorResult {
+    const view = this.view
+    if (!view || this.destroyed || view.composing || !view.state.readOnly ||
+        view.state.doc.toString() !== expectedMarkdown) {
+      return { ok: false, message: 'editor changed during document relocation' }
+    }
+    let previousEnd = 0
+    for (const { fromUtf16, toUtf16 } of edits) {
+      if (fromUtf16 < previousEnd || toUtf16 < fromUtf16 || toUtf16 > view.state.doc.length) {
+        return { ok: false, message: 'image link edit is outside its expected range' }
+      }
+      previousEnd = toUtf16
+    }
+
+    this.suppressing = true
+    try {
+      const changes = view.state.changes(edits.map(({ fromUtf16, toUtf16, insert }) => ({
+        from: fromUtf16, to: toUtf16, insert,
+      })))
+      // Undo ranges from the old parent can recreate broken image references.
+      // Drop that history while letting CodeMirror map the current selection.
+      const enabled = this.historyCompartment.get(view.state)
+      if (!enabled) return { ok: false, message: 'source history extension unavailable' }
+      const disabled: Extension = []
+      const rewrite = view.state.update({
+        changes,
+        effects: this.historyCompartment.reconfigure(disabled),
+      })
+      const restoreHistory = rewrite.state.update({ effects: this.historyCompartment.reconfigure(enabled) })
+      if (!rewrite.newDoc.eq(changes.apply(view.state.doc)) || restoreHistory.docChanged ||
+          this.historyCompartment.get(rewrite.state) !== disabled ||
+          this.historyCompartment.get(restoreHistory.state) !== enabled) {
+        return { ok: false, message: 'source image link update was rejected' }
+      }
+      view.dispatch([rewrite, restoreHistory])
+      return { ok: true }
+    } catch {
+      return { ok: false, message: 'could not update source image links' }
+    } finally {
+      this.suppressing = false
+    }
+  }
+
   replaceMarkdown(markdown: string): EditorResult {
     if (!this.view || this.destroyed || !this.extensionsFactory) {
       return { ok: false, message: 'editor unavailable' }
@@ -194,11 +276,14 @@ export class CodeMirrorDocumentPort implements DocumentPort {
       return { ok: false, message: 'editor unavailable' }
     }
     try {
+      const editability = this.editableCompartment.reconfigure([
+        EditorView.editable.of(editable),
+        EditorState.readOnly.of(!editable),
+      ])
       this.view.dispatch({
-        effects: this.editableCompartment.reconfigure([
-          EditorView.editable.of(editable),
-          EditorState.readOnly.of(!editable),
-        ]),
+        effects: !editable && this.view.state.field(imageTargets).size
+          ? [editability, updateImageTarget.of(null)]
+          : editability,
       })
       return { ok: true }
     } catch (error) {

@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { undo } from '@codemirror/commands'
+import { redo, undo } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import {
   CodeMirrorDocumentPort,
@@ -124,6 +124,94 @@ describe('CodeMirrorDocumentPort', () => {
       ok: true,
       markdown: 'More # Replaced Content',
     })
+  })
+
+  it('updates the readonly image destination without leaving it in the old source undo stack', () => {
+    const oldSource = 'assets/旧.png'
+    const newSource = '../assets/旧.png'
+    const markdown = '🙂 '
+    handle = createSourceEditor(container, { defaultValue: markdown })
+    const onUserEdit = vi.fn()
+    handle.port.onUserEdit(onUserEdit)
+    const image = `![Image](${oldSource}) tail`
+    const current = markdown + image
+    handle.view.dispatch({
+      changes: { from: markdown.length, insert: image },
+      selection: { anchor: current.length - 4, head: current.length },
+    })
+    const from = current.indexOf(oldSource)
+    handle.port.setEditable(false)
+
+    expect(handle.port.applyImageLinkEdits?.(current, [{
+      fromUtf16: from, toUtf16: from + oldSource.length,
+      insert: newSource, oldSource, newSource,
+    }])).toEqual({ ok: true })
+    const rewritten = current.replace(oldSource, newSource)
+    expect(handle.view.state.doc.toString()).toBe(rewritten)
+    expect(handle.view.state.selection.main).toMatchObject({ from: rewritten.length - 4, to: rewritten.length })
+    expect(onUserEdit).toHaveBeenCalledTimes(1)
+
+    handle.port.setEditable(true)
+    expect(undo(handle.view)).toBe(false)
+    expect(redo(handle.view)).toBe(false)
+    handle.view.dispatch({ changes: { from: 0, insert: 'More ' } })
+    expect(undo(handle.view)).toBe(true)
+    expect(handle.view.state.doc.toString()).toBe(rewritten)
+  })
+
+  it('closes the old redo stack even when the relocated source has no remaining images', () => {
+    const markdown = '# Draft'
+    handle = createSourceEditor(container, { defaultValue: markdown })
+    handle.view.dispatch({ changes: { from: markdown.length, insert: '\n\n![](assets/photo.png)' } })
+    expect(undo(handle.view)).toBe(true)
+    handle.port.setEditable(false)
+
+    expect(handle.port.applyImageLinkEdits?.(markdown, [])).toEqual({ ok: true })
+    handle.port.setEditable(true)
+
+    expect(redo(handle.view)).toBe(false)
+    expect(handle.view.state.doc.toString()).toBe(markdown)
+  })
+
+  it('maps a pending image through typing without moving the source caret back', () => {
+    handle = createSourceEditor(container, { defaultValue: 'Original' })
+    const { view, port } = handle
+    const image = port.captureImageAnchor?.()
+    expect(image?.current()).toBe(true)
+    const typed = '继续 '
+    view.dispatch({ changes: { from: 0, insert: typed }, selection: { anchor: typed.length } })
+
+    const link = '![](assets/photo.png)'
+    const focus = vi.spyOn(view, 'focus')
+    expect(image?.insert(['assets/photo.png'])).toBe(true)
+    expect(focus).not.toHaveBeenCalled()
+    focus.mockRestore()
+    expect(view.state.doc.toString()).toBe(link + typed + 'Original')
+    expect(view.state.selection.main.head).toBe(link.length + typed.length)
+    expect(image?.insert(['assets/other.png'])).toBe(false)
+
+    expect(undo(view)).toBe(true)
+    expect(view.state.doc.toString()).toBe(typed + 'Original')
+  })
+
+  it('rejects a changed source selection and releases a canceled image anchor', () => {
+    handle = createSourceEditor(container, { defaultValue: 'Original' })
+    const { view, port } = handle
+    view.dispatch({ selection: { anchor: 0, head: 4 } })
+    const selected = port.captureImageAnchor?.()
+    view.dispatch({ changes: { from: 1, to: 2, insert: 'x' } })
+    expect(selected?.insert(['assets/photo.png'])).toBe(false)
+
+    view.dispatch({ selection: { anchor: 3 } })
+    const deleted = port.captureImageAnchor?.()
+    view.dispatch({ changes: { from: 2, to: 4 } })
+    expect(deleted?.insert(['assets/photo.png'])).toBe(false)
+
+    const canceled = port.captureImageAnchor?.()
+    expect(canceled?.current()).toBe(true)
+    canceled?.release?.()
+    expect(canceled?.insert(['assets/photo.png'])).toBe(false)
+    expect(view.state.doc.toString()).toBe('Oxinal')
   })
 
   it('replaceMarkdown() resets history so undo cannot revert to pre-replacement content', () => {

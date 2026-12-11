@@ -3,11 +3,14 @@ import type { Node } from '@milkdown/kit/prose/model'
 import { Plugin } from '@milkdown/kit/prose/state'
 import type { NodeView } from '@milkdown/kit/prose/view'
 import { $prose } from '@milkdown/kit/utils'
+import { captureVisualScrollAnchor } from './sidebar-scroll-anchor'
 
 export type ReadLocalImage = (source: string) => Promise<string | null>
 
 const INLINE_RASTER = /^data:image\/(?:png|apng|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon|avif)(?:;base64)?,/i
 const MAX_INLINE_LENGTH = 12 * 1024 * 1024
+const URL_SCHEME = /^[a-z][a-z\d+.-]*:/i
+const LOCAL_FILE_REFERENCE = /^(?:file:\/\/|[a-z]:[\\/])/i
 
 export function unavailableImageLabel(alt: string, language = currentUiLanguage()): string {
   if (language === 'zh-CN') return alt ? `${alt}（图片不可用）` : '图片不可用'
@@ -24,7 +27,10 @@ export async function createRasterImage(
   let dataUrl: string | null = null
   if (INLINE_RASTER.test(source)) {
     dataUrl = source
-  } else if (readLocalImage && source && !/^(?:[a-z][a-z\d+.-]*:|[/\\])/i.test(source)) {
+  } else if (
+    readLocalImage && source && !source.startsWith('//')
+    && (!URL_SCHEME.test(source) || LOCAL_FILE_REFERENCE.test(source))
+  ) {
     dataUrl = await readLocalImage(source).catch(() => null)
   }
   if (!dataUrl || dataUrl.length > MAX_INLINE_LENGTH || !INLINE_RASTER.test(dataUrl)) return null
@@ -41,29 +47,64 @@ export async function createRasterImage(
   }
 }
 
-export function createImagePreviews() {
+export function createImagePreviews(getScrollContainer?: () => HTMLElement | null) {
   let readLocalImage: ReadLocalImage | undefined
-  const refreshPreviews = new Set<() => void>()
+  let suspended = false
+  const refreshPreviews = new Set<(reset?: boolean) => void>()
 
   const plugin = $prose(() => new Plugin({
     props: {
       nodeViews: {
-        image: (initialNode): NodeView => {
+        image: (initialNode, view): NodeView => {
           let node = initialNode
           let request = 0
+          let displayed: { image: HTMLImageElement; source: string; reader: ReadLocalImage | undefined } | null = null
           const dom = document.createElement('span')
           dom.className = 'alizarin-image-preview'
           dom.contentEditable = 'false'
+          dom.textContent = node.attrs.alt
 
-          const refresh = () => {
+          const refresh = (reset = false) => {
             const attempt = ++request
             const { src, alt, title } = node.attrs
-            dom.textContent = alt
-            void createRasterImage(src, alt, title, readLocalImage).then((image) => {
+            const inline = INLINE_RASTER.test(src)
+            if (reset) {
+              displayed = null
+              dom.textContent = alt
+            }
+            if (suspended && !inline) return
+            const reader = inline ? undefined : readLocalImage
+            if (displayed && displayed.source === src && displayed.reader === reader && displayed.image.parentNode === dom) {
+              displayed.image.alt = alt
+              displayed.image.title = title ?? ''
+              return
+            }
+
+            if (displayed?.image.naturalWidth && displayed.image.naturalHeight) {
+              const placeholder = document.createElement('span')
+              placeholder.className = 'alizarin-image-loading'
+              placeholder.style.width = `${displayed.image.naturalWidth}px`
+              placeholder.style.aspectRatio = `${displayed.image.naturalWidth} / ${displayed.image.naturalHeight}`
+              placeholder.setAttribute('aria-hidden', 'true')
+              dom.replaceChildren(placeholder)
+            } else {
+              dom.textContent = alt
+            }
+            void createRasterImage(src, alt, title, reader).then((image) => {
               if (request !== attempt) return
+              const scroll = getScrollContainer?.()
+              const restore = scroll && scroll.scrollTop > 0 && dom.isConnected &&
+                dom.getBoundingClientRect().bottom <= scroll.getBoundingClientRect().top
+                ? captureVisualScrollAnchor(view, scroll) : undefined
               if (image) {
+                if (image.naturalWidth && image.naturalHeight) {
+                  image.width = image.naturalWidth
+                  image.height = image.naturalHeight
+                }
+                displayed = { image, source: src, reader }
                 dom.replaceChildren(image)
               } else {
+                displayed = null
                 const fallback = document.createElement('span')
                 fallback.className = 'alizarin-image-unavailable'
                 for (const language of ['en', 'zh-CN'] as const) {
@@ -74,6 +115,7 @@ export function createImagePreviews() {
                 }
                 dom.replaceChildren(fallback)
               }
+              restore?.()
             })
           }
 
@@ -101,9 +143,13 @@ export function createImagePreviews() {
 
   return {
     plugin,
-    setReader(reader: ReadLocalImage | undefined) {
-      if (reader === readLocalImage) return
+    reset() {
+      for (const refresh of refreshPreviews) refresh(true)
+    },
+    setReader(reader: ReadLocalImage | undefined, pause = false) {
+      if (reader === readLocalImage && pause === suspended) return
       readLocalImage = reader
+      suspended = pause
       for (const refresh of refreshPreviews) refresh()
     },
   }

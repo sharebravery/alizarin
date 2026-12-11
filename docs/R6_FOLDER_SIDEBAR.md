@@ -107,7 +107,7 @@ prepareOpenFolderEntry(entryId)
 - list only inside the caller window's authoritative FolderContext;
 - immediate children only (lazy tree, not eager full recursive scan);
 - return folders plus `.md` / `.markdown` regular files;
-- deterministic name ordering: folders first, then files; case-insensitive display sort with stable fallback;
+- deterministic name ordering: folders first, then files. Compare folder names and Markdown names before the extension case-insensitively, ordering digit runs by number. Use the case-insensitive full name, then the original name, to break ties;
 - hidden/system entries are not a special product feature in R6; follow normal directory listing unless unsafe/unreadable, but never expose unsupported files as selectable documents.
 
 `prepareOpenFolderEntry(entryId)`:
@@ -170,6 +170,8 @@ Do not duplicate:
 - recovery-error handling.
 
 If a folder entry is already actively owned by another window, preserve existing `already-open` semantics and focus that owner window through the existing platform window boundary. Do not open a second writable copy.
+
+Selecting the active file again preserves the editor history, caret, and scroll position. The lifecycle queue checks the Rust folder snapshot before starting another Open. A successful switch through Files opens the new document at its start.
 
 ## 7. Files UI
 

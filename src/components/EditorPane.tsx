@@ -34,12 +34,14 @@ export interface EditorPaneHandle {
   openReplace: () => void
   closeFind: () => void
   prepareSidebarChange: () => void
+  scrollToDocumentStart: () => void
 }
 
 export interface EditorPaneProps {
   host?: EditorDocumentHost | null
   sidebarOpen?: boolean
   readLocalImage?: ReadLocalImage
+  pauseLocalImages?: boolean
   onDocumentPort?: (port: DocumentPort) => void
   onOutlineReady?: (port: OutlinePort) => void
   onModeChange?: (mode: 'wysiwyg' | 'source') => void
@@ -66,6 +68,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       host,
       sidebarOpen,
       readLocalImage,
+      pauseLocalImages,
       onDocumentPort,
       onOutlineReady,
       onModeChange,
@@ -81,7 +84,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     const pendingSidebarAnchor = useRef<(() => void) | undefined>(undefined)
     const mountContainerRef = useRef<HTMLDivElement>(null)
     const activeEngineRef = useRef<ActiveEngine | null>(null)
-    const imageReaderRef = useRef(readLocalImage)
+    const imageReaderRef = useRef({ readLocalImage, pauseLocalImages })
     const hostRef = useRef(host)
     hostRef.current = host
     const onDocPortRef = useRef(onDocumentPort)
@@ -101,10 +104,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
     const [focusSignal, setFocusSignal] = useState(0)
 
     useLayoutEffect(() => {
-      imageReaderRef.current = readLocalImage
+      imageReaderRef.current = { readLocalImage, pauseLocalImages }
       const engine = activeEngineRef.current
-      if (engine?.kind === 'wysiwyg') engine.handle.setImageReader(readLocalImage)
-    }, [readLocalImage])
+      if (engine?.kind === 'wysiwyg') engine.handle.setImageReader(readLocalImage, pauseLocalImages)
+    }, [readLocalImage, pauseLocalImages])
 
     useLayoutEffect(() => {
       const engine = activeEngineRef.current
@@ -125,6 +128,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       container.appendChild(initialRoot)
 
       const handle = createEditor(initialRoot, {
+        getScrollContainer: () => scrollRef.current,
         onDiscardTransientImage: () => onDiscardTransientImageRef.current?.(),
         onReady: (port) => {
           if (!mounted) return
@@ -155,7 +159,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         root: initialRoot,
       }
 
-      handle.setImageReader(imageReaderRef.current)
+      handle.setImageReader(imageReaderRef.current.readLocalImage, imageReaderRef.current.pauseLocalImages)
 
       void handle.editor.create().catch(() => {
         /* destruction or mount race handled safely */
@@ -202,6 +206,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           host: currentHost,
           currentEngine,
           mountContainer: container,
+          scrollContainer: scrollRef.current ?? undefined,
           onOutlineReady: (outline) => {
             onOutlineRef.current?.(outline)
           },
@@ -213,7 +218,10 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         if (outcome.ok) {
           activeEngineRef.current = outcome.newEngine
           if (outcome.newEngine.kind === 'wysiwyg') {
-            outcome.newEngine.handle.setImageReader(imageReaderRef.current)
+            outcome.newEngine.handle.setImageReader(
+              imageReaderRef.current.readLocalImage,
+              imageReaderRef.current.pauseLocalImages,
+            )
             outcome.newEngine.handle.updateLinkTooltipLanguage()
           }
           // Close Find/Replace bar and update port to new active engine
@@ -238,6 +246,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       return {
         current,
         insert: (links: readonly string[]) => current() && anchor.insert(links),
+        release: () => anchor.release?.(),
       }
     }, [])
 
@@ -283,6 +292,12 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
       } : undefined
     }, [])
 
+    const scrollToDocumentStart = useCallback(() => {
+      scrollRef.current?.scrollTo(0, 0)
+      const engine = activeEngineRef.current
+      if (engine?.kind === 'source') engine.handle.view?.scrollDOM.scrollTo(0, 0)
+    }, [])
+
     useLayoutEffect(() => {
       const restore = pendingSidebarAnchor.current
       pendingSidebarAnchor.current = undefined
@@ -299,8 +314,9 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
         openReplace,
         closeFind,
         prepareSidebarChange,
+        scrollToDocumentStart,
       }),
-      [toggleMode, captureImageAnchor, locateSearchMatch, openFind, openReplace, closeFind, prepareSidebarChange],
+      [toggleMode, captureImageAnchor, locateSearchMatch, openFind, openReplace, closeFind, prepareSidebarChange, scrollToDocumentStart],
     )
 
     return (
@@ -316,7 +332,7 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(
           focusSignal={focusSignal}
           onClose={closeFind}
         />
-        <div ref={scrollRef} className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-width:thin] max-lg:px-6">
+        <div ref={scrollRef} className="h-full overflow-auto px-[50px] pb-[118px] pt-[68px] [scrollbar-gutter:stable_both-edges] [scrollbar-width:thin] max-lg:px-6">
           <div
             ref={mountContainerRef}
             onPasteCapture={handleImagePaste}

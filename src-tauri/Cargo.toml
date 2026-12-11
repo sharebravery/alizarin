@@ -1,8 +1,9 @@
 [package]
 name = "alizarin"
-version = "0.1.1"
+version = "0.1.5"
 description = "Alizarin - local-first Markdown desktop editor"
 authors = ["Alizarin Authors"]
+repository = "https://github.com/sharebravery/alizarin"
 license = "MIT"
 edition = "2021"
 rust-version = "1.88"
@@ -33,6 +34,7 @@ serde_json = "1"
 sha2 = "0.10"
 base64 = "0.22"
 percent-encoding = "2.3"
+pulldown-cmark = { version = "0.13", default-features = false }
 # R4A pending-op / FileSession identity (documents.rs). v4 for op/session ids,
 # serde so ids can cross the command boundary in later R4 phases.
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -54,8 +56,10 @@ tokio = { version = "1", features = ["sync"] }
 rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3.1"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSLocale", "NSArray", "NSString"] }
 
 [target.'cfg(windows)'.dependencies]
 fs_at = "0.2.1"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Globalization"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Globalization", "Wdk_Storage_FileSystem", "Win32_System_IO", "Win32_Security"] }

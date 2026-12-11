@@ -99,8 +99,9 @@ warn about the unsigned installer.
 
 The release job runs `cargo check --locked --all-targets` for
 `x86_64-pc-windows-msvc` and builds the production NSIS package using the
-frozen pnpm and Cargo locks. It downloads its own release ZIP and silently
-installs it in a temporary directory. The job verifies the NSIS setup
+frozen pnpm and Cargo locks. It silently installs the built ZIP in a temporary directory before upload.
+The assembly job downloads the uploaded ZIP by artifact ID after the
+Windows job completes. The job verifies the NSIS setup
 version, current-user registration, WebView2 Runtime registration, and
 the installed x64 executable's version and hash against the NSIS payload.
 When the runner has an

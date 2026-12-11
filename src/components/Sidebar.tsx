@@ -1,6 +1,6 @@
 import { useText } from '@/lib/locale'
 import { Folder, ListTree, Settings } from 'lucide-react'
-import { useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { useUiStore, type SidebarView } from '@/stores/ui-store'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -12,10 +12,9 @@ import {
   Sidebar as SidebarPrimitive,
   SidebarContent,
   SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
   SidebarHeader,
   SidebarResizeHandle,
+  useSidebar,
 } from '@/components/ui/sidebar'
 
 const TABS = [
@@ -31,10 +30,10 @@ const TABS = [
 function BrandMark() {
   return (
     <span
-      className="brand-mark grid size-[18px] shrink-0 place-items-center text-signal"
+      className="brand-mark grid size-3.5 shrink-0 place-items-center text-signal"
       aria-hidden="true"
     >
-      <svg className="size-[18px] overflow-visible" viewBox="0 0 24 24">
+      <svg className="size-full overflow-visible" viewBox="0 0 24 24">
         <ellipse className="petal" cx="12" cy="5.9" rx="2.1" ry="4.2" />
         <ellipse className="petal" cx="12" cy="18.1" rx="2.1" ry="4.2" />
         <ellipse className="petal" cx="5.9" cy="12" rx="4.2" ry="2.1" />
@@ -78,7 +77,18 @@ export function Sidebar({
   const isMac = document.documentElement.dataset.platform === 'darwin'
   const sidebarView = useUiStore((s) => s.sidebarView)
   const setSidebarView = useUiStore((s) => s.setSidebarView)
+  const { isMobile, open, openMobile } = useSidebar()
+  const sidebarVisible = isMobile ? openMobile : open
   const filesTabRef = useRef<HTMLButtonElement>(null)
+  const filesPanelRef = useRef<HTMLDivElement>(null)
+  const outlinePanelRef = useRef<HTMLDivElement>(null)
+  const scrollPositions = useRef<Record<SidebarView, number>>({ files: 0, outline: 0 })
+
+  useLayoutEffect(() => {
+    if (!sidebarVisible) return
+    const panel = sidebarView === 'files' ? filesPanelRef.current : outlinePanelRef.current
+    if (panel) panel.scrollTop = scrollPositions.current[sidebarView]
+  }, [sidebarView, sidebarVisible])
 
   const handleTabChange = (value: string) => {
     const nextView = value as SidebarView
@@ -123,31 +133,47 @@ export function Sidebar({
           </TabsList>
         </SidebarHeader>
 
-        <SidebarContent className="mr-2 overflow-y-auto">
-          <SidebarGroup className="grow p-0">
-            <SidebarGroupContent className="flex grow flex-col">
-              {/* Keep Files mounted so switching to Outline preserves expanded folders. */}
-              <TabsContent value="files" keepMounted tabIndex={-1} className="flex grow flex-col" data-testid="sidebar-files-panel">
-                <FilesSidebar
-                  isWorkspace={isWorkspace}
-                  onNewDocument={onNewDocument}
-                  rootMenuFocusRef={filesTabRef}
-                  sessionId={sessionId}
-                  revealPlan={revealPlan}
-                  onRevealHandled={onRevealHandled}
-                  onOpenFolderEntry={onOpenFolderEntry}
-                  onRenameEntry={onRenameEntry}
-                  onMoveEntry={onMoveEntry}
-                  onTrashActiveDocument={onTrashActiveDocument}
-                  onOpenInNewWindow={onOpenInNewWindow}
-                  onRecoveryError={onRecoveryError}
-                />
-              </TabsContent>
-              <TabsContent value="outline" keepMounted tabIndex={-1} className="px-2 pb-2" data-testid="sidebar-outline-panel">
-                <OutlineSidebar outlinePort={outlinePort ?? null} />
-              </TabsContent>
-            </SidebarGroupContent>
-          </SidebarGroup>
+        <SidebarContent className="mr-2 overflow-hidden">
+          <TabsContent
+            ref={filesPanelRef}
+            value="files"
+            keepMounted
+            tabIndex={-1}
+            className="no-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto [&[hidden]]:hidden"
+            data-testid="sidebar-files-panel"
+            onScroll={(event) => {
+              if (sidebarVisible && sidebarView === 'files') scrollPositions.current.files = event.currentTarget.scrollTop
+            }}
+          >
+            <FilesSidebar
+              isWorkspace={isWorkspace}
+              onNewDocument={onNewDocument}
+              rootMenuFocusRef={filesTabRef}
+              refreshOnFocus={sidebarVisible && sidebarView === 'files'}
+              sessionId={sessionId}
+              revealPlan={revealPlan}
+              onRevealHandled={onRevealHandled}
+              onOpenFolderEntry={onOpenFolderEntry}
+              onRenameEntry={onRenameEntry}
+              onMoveEntry={onMoveEntry}
+              onTrashActiveDocument={onTrashActiveDocument}
+              onOpenInNewWindow={onOpenInNewWindow}
+              onRecoveryError={onRecoveryError}
+            />
+          </TabsContent>
+          <TabsContent
+            ref={outlinePanelRef}
+            value="outline"
+            keepMounted
+            tabIndex={-1}
+            className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-2"
+            data-testid="sidebar-outline-panel"
+            onScroll={(event) => {
+              if (sidebarVisible && sidebarView === 'outline') scrollPositions.current.outline = event.currentTarget.scrollTop
+            }}
+          >
+            <OutlineSidebar outlinePort={outlinePort ?? null} />
+          </TabsContent>
         </SidebarContent>
       </Tabs>
 

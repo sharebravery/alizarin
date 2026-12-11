@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { ImageLinkEdit } from '@/editor/types'
 
 import type { OpenDocumentResult } from './open-document'
 
@@ -135,8 +136,15 @@ export type CreateOutcome = { kind: 'created'; entryId: string }
 
 /** Typed outcome of `renameEntry()` / `moveEntry()`. */
 export type MutationOutcome =
+  | { kind: 'canceled' }
   | { kind: 'unchanged'; entryId: string }
-  | { kind: 'moved'; entryId: string; sessionId: string | null }
+  | {
+      kind: 'moved'
+      entryId: string
+      sessionId: string | null
+      imageBaseChanged?: true
+      imageEdits?: ImageLinkEdit[]
+    }
   | { kind: 'already-open'; window: string; displayPath: string }
   | { kind: 'busy'; displayPath: string }
 
@@ -153,6 +161,9 @@ export type FilesMutationError =
   | { kind: 'active-descendant'; message: string }
   | { kind: 'cross-device'; message: string }
   | { kind: 'mutation-failed'; message: string }
+  | { kind: 'move-source-changed' }
+  | { kind: 'move-copy-retained' }
+  | { kind: 'move-editor-unavailable' }
   | { kind: 'exists'; entryId: string }
   | { kind: 'protection-required'; message: string }
   | { kind: 'reveal-failed'; message: string }
@@ -210,10 +221,17 @@ export function renameEntry(
 export function moveEntry(
   sourceEntryId: string,
   destinationParentEntryId?: string | null,
+  active?: {
+    sessionId: string
+    markdown: string | null
+    mode?: 'wysiwyg' | 'source'
+    imageSources?: string[] | null
+  } | null,
 ): Promise<MutationOutcome> {
   return invoke<MutationOutcome>('move_entry', {
     sourceEntryId,
     destinationParentEntryId: destinationParentEntryId ?? null,
+    active: active ?? null,
   })
 }
 

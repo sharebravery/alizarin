@@ -28,10 +28,15 @@ local `.md` or `.markdown` file.
 - If the file changes outside Alizarin, you can save your edits as a separate
   copy or keep editing. Alizarin can offer recovered edits after an interrupted
   session.
+- Link to a local image with a relative path, an absolute path, or a local
+  `file://` URL. Saving a copy or moving a Markdown file to another folder
+  within Alizarin updates its relative image links when possible. The image files
+  stay where they are. If a move cannot safely update the links while preserving
+  file properties, you can cancel or move the file with its existing links.
+  Undo and redo start fresh after a successful change of document folder.
 - Use **File → Export as HTML…** for standalone HTML. **Print…** and **Export as
-  PDF…** open the system print flow. Supported relative raster images are
-  resolved from the saved Markdown file's directory and embedded in the output.
-  Unavailable images are shown with their alternative text.
+  PDF…** open the system print flow. Supported local raster images are embedded
+  in the output. Unavailable images are shown with their alternative text.
 
 ## Download
 
@@ -60,7 +65,7 @@ the `.deb` and `SHA256SUMS` together from the private Ubuntu preview workflow.
 
 ```sh
 sha256sum -c SHA256SUMS
-sudo apt install ./Alizarin-v0.1.1-ubuntu-24.04-amd64.deb
+sudo apt install ./Alizarin-v0.1.5-ubuntu-24.04-amd64.deb
 ```
 
 Use **Open With → Alizarin** for local Markdown files. The default Workspace is
@@ -71,8 +76,9 @@ next launch. To uninstall the app, run
 
 Desktop verification uses real Ubuntu 24.04 packages and WebKitGTK 4.1 on an
 Xvfb X11 display with D-Bus. The preview verifies installation and uninstall,
-first writing, plain-text paste, Workspace fallback, cold and warm Markdown
-opens in Thunar, image drag-in, file reveal, XDG Trash, and printing to PDF.
+first writing and Ctrl+S, the Files sidebar after relaunch, plain-text paste,
+Workspace fallback, cold and warm Markdown opens in Thunar, image drag-in,
+file reveal, XDG Trash, and printing to PDF.
 The run's desktop logs record the package and interaction checks.
 
 Ubuntu's WebKitGTK 2.52.6 cannot supply clipboard PNG files to the editor.

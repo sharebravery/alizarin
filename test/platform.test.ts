@@ -61,6 +61,7 @@ import {
 } from '../src/platform'
 import { getCurrentWindow, Window } from '@tauri-apps/api/window'
 import { listen } from '@tauri-apps/api/event'
+import { openProjectRepository } from '../src/platform/smoke'
 
 const mockedInvoke = vi.mocked(invoke)
 const mockedGetCurrentWindow = vi.mocked(getCurrentWindow)
@@ -69,7 +70,16 @@ const mockedListen = vi.mocked(listen)
 
 // Default happy-path for the R0 smoke command. Per-call overrides
 // (mockResolvedValueOnce) drive the window-command assertions below.
-const smokeResult = { ok: true, app: 'alizarin', version: '0.1.0', platform: 'test' }
+const smokeResult = {
+  ok: true,
+  app: 'alizarin',
+  version: '0.1.0',
+  platform: 'test',
+  architecture: 'aarch64',
+  authors: 'Alizarin Authors',
+  repository: 'https://github.com/sharebravery/alizarin',
+  license: 'MIT',
+}
 
 describe('platform boundary (R0 smoke)', () => {
   beforeEach(() => {
@@ -88,6 +98,12 @@ describe('platform boundary (R0 smoke)', () => {
     expect(result.ok).toBe(true)
     expect(result.app).toBe('alizarin')
     expect(result.platform).toBe('test')
+    expect(result.architecture).toBe('aarch64')
+  })
+
+  it('opens the bundled project repository without passing a caller-supplied URL', async () => {
+    await openProjectRepository()
+    expect(mockedInvoke).toHaveBeenCalledWith('open_project_repository')
   })
 })
 

@@ -30,7 +30,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder};
-use tauri_plugin_dialog::{DialogExt, FilePath};
+use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
@@ -41,9 +41,8 @@ use crate::bootstrap::{
 use crate::error::{CommandError, CommandResult};
 use crate::files::canonicalize_existing;
 use crate::folder::{
-    folder_snapshot_core, list_folder_children_core, prepare_folder_entry_core, FolderSnapshot,
-    FolderSnapshotError, ListFolderChildrenError, ListFolderChildrenResult,
-    PrepareFolderEntryError,
+    folder_snapshot_core, prepare_folder_entry_core, FolderListing, FolderSnapshot,
+    FolderSnapshotError, ListFolderChildrenError, ListFolderChildrenResult, PrepareFolderEntryError,
 };
 #[cfg(feature = "e2e")]
 use crate::folder::{open_folder_core, OpenFolderError, OpenFolderResult};
@@ -52,9 +51,9 @@ use crate::materialize::{
     materialize_untitled_flow, MaterializeUntitledError, MaterializeUntitledResult,
 };
 use crate::mutation::{
-    create_folder_core, create_markdown_file_core, move_entry_core, rename_entry_core,
-    reveal_entry_core, trash_entry_core, CreateOutcome, FilesMutationError, MutationOutcome,
-    RevealOutcome, TrashOutcome,
+    create_folder_core, create_markdown_file_core, move_entry_with_image_warning, rename_entry_core,
+    reveal_entry_core, trash_entry_core, ActiveMoveMarkdown, CreateOutcome, FilesMutationError,
+    MoveAttempt, MoveImageWarning, MutationOutcome, RevealOutcome, TrashOutcome,
 };
 use crate::new::{clear_active_core, ClearActiveError, ClearActiveResult};
 use crate::open::{
@@ -764,12 +763,19 @@ pub fn abort_open(
 /// `.markdown` regular files are returned, symlinks are never traversed and
 /// containment is enforced (R6_FOLDER_SIDEBAR.md §4-5).
 #[tauri::command]
-pub fn list_folder_children(
+pub async fn list_folder_children(
     window: WebviewWindow,
     state: State<'_, AppState>,
     parent_entry_id: Option<String>,
 ) -> Result<ListFolderChildrenResult, ListFolderChildrenError> {
-    list_folder_children_core(&state, window.label(), parent_entry_id.as_deref())
+    let caller = crate::directory_search::window_instance(&window)
+        .map_err(|_| ListFolderChildrenError::NoFolderContext)?;
+    let listing = FolderListing::admit(&state, &caller)?;
+    tauri::async_runtime::spawn_blocking(move || listing.list(parent_entry_id.as_deref()))
+        .await
+        .map_err(|error| ListFolderChildrenError::ReadFailed {
+            message: format!("folder listing worker failed: {error}"),
+        })?
 }
 
 /// Return the caller window's folder/active-file presentation snapshot.
@@ -859,21 +865,52 @@ pub fn rename_entry(
 
 /// Drag-to-move a Files entry to a destination parent/root, through the
 /// shared rename/move core. The renderer passes only Rust-issued relative
-/// entry ids; Move, never Copy; collisions never overwrite.
+/// entry ids and an optional readonly draft snapshot for image link updates.
+/// Only Markdown references change. An updated document is published without
+/// replacing any destination before removing its original entry.
 #[tauri::command]
-pub fn move_entry(
+pub async fn move_entry(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     source_entry_id: String,
     destination_parent_entry_id: Option<String>,
+    active: Option<ActiveMoveMarkdown>,
 ) -> Result<MutationOutcome, FilesMutationError> {
-    let outcome = move_entry_core(
-        &state,
-        window.label(),
-        &source_entry_id,
-        destination_parent_entry_id.as_deref(),
-    )?;
+    let instance = crate::directory_search::window_instance(&window).map_err(|error| {
+        FilesMutationError::EntryUnavailable {
+            message: format!("{error:?}"),
+        }
+    })?;
+    let run_move = |approved| {
+        move_entry_with_image_warning(
+            &state,
+            &instance,
+            &source_entry_id,
+            destination_parent_entry_id.as_deref(),
+            active.as_ref(),
+            approved,
+        )
+    };
+    let attempt = match run_move(None)? {
+        MoveAttempt::ConfirmImages(approval) => {
+            let language = state.preferences().get().language.effective();
+            let action = match approval.reason {
+                MoveImageWarning::UnresolvedLinks => RelativeImageAction::Move,
+                MoveImageWarning::PreserveMetadata => RelativeImageAction::MoveKeepingMetadata,
+            };
+            if !confirm_relative_image_effect(&window, &app, language, action) {
+                return Ok(MutationOutcome::Canceled);
+            }
+            run_move(Some(&approval))?
+        }
+        completed => completed,
+    };
+    let MoveAttempt::Completed(outcome) = attempt else {
+        return Err(FilesMutationError::EntryUnavailable {
+            message: "Move confirmation no longer applies".into(),
+        });
+    };
     let _ = crate::menu::refresh_app_menu(&app);
     Ok(outcome)
 }
@@ -1197,12 +1234,68 @@ pub async fn save_as_document(
     state: State<'_, AppState>,
     markdown: String,
 ) -> Result<SaveAsDocumentResult, SaveAsDocumentError> {
+    let caller = crate::directory_search::window_instance(&window)
+        .map_err(|_| SaveAsDocumentError::Superseded)?;
+    let window_is_current = || {
+        app.get_webview_window(window.label())
+            .and_then(|current| crate::directory_search::window_instance(&current).ok())
+            .is_some_and(|current| caller.matches(&current))
+    };
     let picked = pick_save_target(&window, &app, &state).await?;
-    let result = save_as_flow(&state, window.label(), picked, &markdown)?;
+    if picked.is_some() && !window_is_current() {
+        return Err(SaveAsDocumentError::Superseded);
+    }
+    let result = save_as_flow(&state, window.label(), picked, &markdown, || {
+        let language = state.preferences().get().language.effective();
+        let proceed =
+            confirm_relative_image_effect(&window, &app, language, RelativeImageAction::SaveAs);
+        if proceed && !window_is_current() {
+            return Err(SaveAsDocumentError::Superseded);
+        }
+        Ok(proceed)
+    })?;
     if let SaveAsDocumentResult::SavedCurrent { .. } = &result {
         crate::recent::handle_saved_current_recent_record(&app, &state, window.label()).await;
     }
     Ok(result)
+}
+
+enum RelativeImageAction {
+    SaveAs,
+    Move,
+    MoveKeepingMetadata,
+}
+
+fn confirm_relative_image_effect(
+    window: &WebviewWindow,
+    app: &AppHandle,
+    language: UiLanguage,
+    action: RelativeImageAction,
+) -> bool {
+    let (message, proceed) = match action {
+        RelativeImageAction::SaveAs => (
+            "Some image links cannot be updated for the chosen folder. Choose Cancel to keep editing, or save a copy with the existing links.",
+            "Save Anyway",
+        ),
+        RelativeImageAction::Move => (
+            "Some image links cannot be updated for the chosen folder. Choose Cancel to leave the document in place, or move it with the existing links.",
+            "Move Anyway",
+        ),
+        RelativeImageAction::MoveKeepingMetadata => (
+            "Updating the image links would change file properties the system cannot preserve. Choose Cancel to leave the document in place, or move it with its existing links and file properties.",
+            "Move Anyway",
+        ),
+    };
+    app.dialog()
+        .message(language.text(message))
+        .title(language.text("Some Image Links Cannot Be Updated"))
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            language.text(proceed).into(),
+            language.text("Cancel").into(),
+        ))
+        .parent(window)
+        .blocking_show()
 }
 
 /// Commit a Written Save As: attach the new `FileSession`, move path
@@ -1534,19 +1627,27 @@ pub(crate) fn build_editor_window<R: tauri::Runtime>(
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
-        // Wry sets the container height and preserves AppKit's button origins.
-        // On macOS 26, y=23 puts the native centers 21 points below the window
-        // top, on the same axis as the 42-point WebView titlebar.
-        .traffic_light_position(tauri::LogicalPosition::new(9.0, 23.0))
         .hidden_title(true);
 
     let window = builder.build().map_err(|err| {
         CommandError::window_create(format!("failed to build editor window {label}: {err}"))
     })?;
+    #[cfg(target_os = "macos")]
+    crate::macos_chrome::align_traffic_lights(&window);
+
     let exact_window = window.clone();
     window.on_window_event(move |event| {
-        if let tauri::WindowEvent::DragDrop(drop) = event {
-            crate::attachment::on_window_drop(&exact_window, drop);
+        match event {
+            tauri::WindowEvent::DragDrop(drop) => {
+                crate::attachment::on_window_drop(&exact_window, drop);
+            }
+            #[cfg(target_os = "macos")]
+            tauri::WindowEvent::Resized(_)
+            | tauri::WindowEvent::ScaleFactorChanged { .. }
+            | tauri::WindowEvent::Focused(_) => {
+                crate::macos_chrome::align_traffic_lights(&exact_window);
+            }
+            _ => {}
         }
     });
     Ok(window)
@@ -2045,7 +2146,10 @@ mod tests {
 
         // 2. Nested file reveal plan: ancestor_ids contains parent folder
         let nested_plan_target_id = crate::folder::relative_id(&canonical_root, &canonical_nested_file);
-        assert_eq!(nested_plan_target_id, "nested/deep.md");
+        assert_eq!(
+            nested_plan_target_id,
+            ["nested", "deep.md"].join(std::path::MAIN_SEPARATOR_STR)
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

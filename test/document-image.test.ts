@@ -31,7 +31,7 @@ describe('Document image previews', () => {
   it('keeps the Markdown reference and drops the old reader result after a document switch', async () => {
     const root = document.createElement('div')
     let port: DocumentPort | undefined
-    const markdown = '![Local image](assets/photo.png)\n'
+    const markdown = '![Local image](../images/photo.png)\n'
     const handle = createEditor(root, {
       defaultValue: markdown,
       autoFocus: false,
@@ -43,7 +43,7 @@ describe('Document image previews', () => {
     await handle.editor.create()
 
     try {
-      expect(previous).toHaveBeenCalledWith('assets/photo.png')
+      expect(previous).toHaveBeenCalledWith('../images/photo.png')
       handle.setImageReader(vi.fn().mockResolvedValue(otherRaster))
       await vi.waitFor(() => {
         expect(root.querySelector('img')?.getAttribute('src')).toBe(otherRaster)
@@ -94,23 +94,95 @@ describe('Document image previews', () => {
     }
   })
 
+  it('holds rendered images still while Save As pauses and resumes local reads', async () => {
+    const root = document.createElement('div')
+    const handle = createEditor(root, {
+      defaultValue: '![Photo](photo.png)\n',
+      autoFocus: false,
+    })
+    const read = vi.fn().mockResolvedValue(raster)
+    handle.setImageReader(read)
+    await handle.editor.create()
+
+    try {
+      const image = await vi.waitFor(() => {
+        const rendered = root.querySelector('img')
+        expect(rendered).not.toBeNull()
+        return rendered
+      })
+
+      handle.setImageReader(read, true)
+      expect(root.querySelector('img')).toBe(image)
+      handle.setImageReader(read, false)
+      expect(root.querySelector('img')).toBe(image)
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally {
+      await handle.editor.destroy()
+    }
+  })
+
+  it('clears pixels from the old document before a replacement can reuse its relative image node', async () => {
+    const root = document.createElement('div')
+    let port: DocumentPort | undefined
+    const handle = createEditor(root, {
+      defaultValue: '# Draft\n\n![Photo](photo.png)\n',
+      autoFocus: false,
+      onReady: (ready) => { port = ready },
+    })
+    const firstReader = vi.fn().mockResolvedValue(raster)
+    handle.setImageReader(firstReader)
+    await handle.editor.create()
+
+    try {
+      await vi.waitFor(() => expect(root.querySelector('.alizarin-image-preview img')).not.toBeNull())
+      handle.setImageReader(firstReader, true)
+      expect(port?.replaceMarkdown('# Another draft\n\n![Photo](photo.png)\n')).toEqual({ ok: true })
+      expect(root.querySelector('.alizarin-image-preview img')).toBeNull()
+
+      const nextReader = vi.fn().mockResolvedValue(otherRaster)
+      handle.setImageReader(nextReader, true)
+      expect(root.querySelector('.alizarin-image-preview img')).toBeNull()
+      handle.setImageReader(nextReader, false)
+      await vi.waitFor(() => expect(root.querySelector('.alizarin-image-preview img')?.getAttribute('src')).toBe(otherRaster))
+    } finally {
+      await handle.editor.destroy()
+    }
+  })
+
   it('embeds resolved and inline rasters with readable fallbacks in standalone HTML', async () => {
-    const read = vi.fn(async (path: string) => path === 'assets/photo.png' ? raster : null)
+    const read = vi.fn(async (path: string) => path === 'missing.png' ? null : raster)
     const html = await renderMarkdownToHtml([
       '![Local image](assets/photo.png "Figure")',
+      '![Parent folder](../images/photo.png)',
+      '![Absolute path](/Volumes/Pictures/photo.png)',
+      '![Windows absolute path](C:/Pictures/photo.png)',
+      '![File URL](file:///Volumes/Pictures/photo.png)',
       '![Missing photo](missing.png)',
       '![Remote photo](https://example.com/remote.png)',
+      '![Protocol-relative photo](//example.com/remote.png)',
       `![Inline image](${otherRaster})`,
     ].join('\n\n'), 'Export', read)
     const parsed = new DOMParser().parseFromString(html, 'text/html')
     expect(Array.from(parsed.images, (image) => [image.getAttribute('src'), image.alt])).toEqual([
       [raster, 'Local image'],
+      [raster, 'Parent folder'],
+      [raster, 'Absolute path'],
+      [raster, 'Windows absolute path'],
+      [raster, 'File URL'],
       [otherRaster, 'Inline image'],
     ])
     expect(parsed.images[0].title).toBe('Figure')
     expect(parsed.body.textContent).toContain('Missing photo (image unavailable)')
     expect(parsed.body.textContent).toContain('Remote photo (image unavailable)')
-    expect(read.mock.calls).toEqual([['assets/photo.png'], ['missing.png']])
+    expect(parsed.body.textContent).toContain('Protocol-relative photo (image unavailable)')
+    expect(read.mock.calls).toEqual([
+      ['assets/photo.png'],
+      ['../images/photo.png'],
+      ['/Volumes/Pictures/photo.png'],
+      ['C:/Pictures/photo.png'],
+      ['file:///Volumes/Pictures/photo.png'],
+      ['missing.png'],
+    ])
     expect(html).not.toContain('assets/photo.png')
   })
 })

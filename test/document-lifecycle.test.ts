@@ -1164,10 +1164,10 @@ describe('DocumentLifecycleController identity lane + New', () => {
     expect(port.focus).toHaveBeenCalledTimes(1)
   })
 
-  it('protection failure on dirty New with Save As choice runs Save As, then New continues', async () => {
-    const { controller, setMarkdown, emitUserEdit } =
+  it.each([false, true])('preserves the Save As image paths if New must roll back (clear fails=%s)', async (clearFails) => {
+    const { controller, port, setMarkdown, emitUserEdit } =
       makeActiveController('old identity')
-    setMarkdown('unsaved edits')
+    setMarkdown('![Photo](photo.png)')
     emitUserEdit()
     const guard = makeDirtyGuardHarness()
     controller.bindDirtyGuardPresenter(guard.presenter)
@@ -1186,12 +1186,14 @@ describe('DocumentLifecycleController identity lane + New', () => {
       kind: 'written',
       opId: 'op-1',
       displayPath: 'saved.md',
+      rewrittenMarkdown: '![Photo](../notes/photo.png)',
     })
     mockedCommitSaveAs.mockResolvedValue({
       kind: 'committed',
       sessionId: 'session-saved',
       displayPath: 'saved.md',
     })
+    if (clearFails) mockedClearActive.mockRejectedValueOnce(new Error('clear failed'))
 
     const newPromise = controller.newDocument()
     await flush()
@@ -1202,16 +1204,17 @@ describe('DocumentLifecycleController identity lane + New', () => {
     errors.requests[0].resolve('save-as')
     await flush(2)
 
-    await expect(newPromise).resolves.toEqual({ kind: 'completed' })
-    expect(mockedSaveAsDocument).toHaveBeenCalledWith('unsaved edits')
+    await expect(newPromise).resolves.toEqual({ kind: clearFails ? 'recovery-error' : 'completed' })
+    expect(mockedSaveAsDocument).toHaveBeenCalledWith('![Photo](photo.png)')
     expect(mockedCommitSaveAs).toHaveBeenCalledWith('op-1')
     expect(mockedClearActive).toHaveBeenCalledTimes(1)
+    expect(port.replaceMarkdown).toHaveBeenLastCalledWith(clearFails ? '![Photo](../notes/photo.png)' : '')
     expect(controller.getState()).toMatchObject({
-      sessionId: null,
-      displayPath: null,
+      sessionId: clearFails ? 'session-saved' : null,
+      displayPath: clearFails ? 'saved.md' : null,
       dirty: false,
       editRevision: 0,
-      transitionState: 'idle',
+      transitionState: clearFails ? 'recovery-error' : 'idle',
     })
   })
 
@@ -2247,6 +2250,8 @@ describe('DocumentLifecycleController Open orchestration', () => {
 })
 
 describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', () => {
+  const mockedFolderSnapshot = vi.mocked(platform.folders.snapshot)
+
   beforeEach(() => {
     mockedSaveDocument.mockReset()
     mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
@@ -2255,6 +2260,8 @@ describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', ()
     mockedOpenDocument.mockReset()
     mockedCommitOpen.mockReset()
     mockedAbortOpen.mockReset()
+    mockedFolderSnapshot.mockReset()
+    mockedFolderSnapshot.mockResolvedValue({ kind: 'none' })
     mockedPrepareOpenFolderEntry.mockReset()
     mockedFocusByLabel.mockReset()
     mockedFocusByLabel.mockResolvedValue(undefined)
@@ -2274,6 +2281,45 @@ describe('DocumentLifecycleController folder-entry Open orchestration (R6B)', ()
     markdown: '# folder content',
     displayPath: 'folder.md',
   }
+
+  it('keeps the current editor and unsaved changes when its file is selected again', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } = makeActiveController('old content')
+    setMarkdown('latest edits')
+    emitUserEdit()
+    const before = controller.getState()
+    mockedFolderSnapshot.mockResolvedValue({
+      kind: 'ready',
+      displayName: 'Workspace',
+      activeEntryId: 'old.md',
+    })
+    mockedPrepareOpenFolderEntry.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockResolvedValue({ kind: 'committed', sessionId: 'session-2', displayPath: 'old.md' })
+
+    await expect(controller.openFolderEntry('old.md')).resolves.toEqual({ kind: 'already-current' })
+
+    expect(controller.getState()).toEqual(before)
+    expect(mockedPrepareOpenFolderEntry).not.toHaveBeenCalled()
+    expect(mockedSaveDocument).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(port.setEditable).not.toHaveBeenCalled()
+    expect(port.focus).not.toHaveBeenCalled()
+  })
+
+  it('resolves a repeat selection after the preceding file switch commits', async () => {
+    const { controller, port } = makeActiveController('old content')
+    mockedFolderSnapshot
+      .mockResolvedValueOnce({ kind: 'ready', displayName: 'Workspace', activeEntryId: 'old.md' })
+      .mockResolvedValueOnce({ kind: 'ready', displayName: 'Workspace', activeEntryId: 'folder.md' })
+    mockedPrepareOpenFolderEntry.mockResolvedValue(preparedResult)
+    mockedCommitOpen.mockResolvedValue({ kind: 'committed', sessionId: 'session-2', displayPath: 'folder.md' })
+
+    await expect(Promise.all([
+      controller.openFolderEntry('folder.md'),
+      controller.openFolderEntry('folder.md'),
+    ])).resolves.toEqual([{ kind: 'completed' }, { kind: 'already-current' }])
+    expect(port.replaceMarkdown).toHaveBeenCalledTimes(1)
+    expect(mockedCommitOpen).toHaveBeenCalledTimes(1)
+  })
 
   it('clean folder file switch reuses the prepared Open commit path', async () => {
     const { controller, port } = makeActiveController('old content')
@@ -2918,8 +2964,10 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     },
   )
 
-  it('commits a Written Save As and applies the new identity', async () => {
+  it('commits a same-folder Save As and applies the new identity without clearing history', async () => {
     const { controller, port } = makeActiveController('old content')
+    const applyImageLinkEdits = vi.fn()
+    Object.assign(port, { applyImageLinkEdits })
     mockedSaveAsDocument.mockResolvedValue({
       kind: 'written',
       opId: 'op-1',
@@ -2937,6 +2985,7 @@ describe('DocumentLifecycleController Save As orchestration', () => {
 
     expect(mockedCommitSaveAs).toHaveBeenCalledWith('op-1')
     expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(applyImageLinkEdits).not.toHaveBeenCalled()
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-2',
       displayPath: 'new.md',
@@ -2949,12 +2998,55 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     expect(port.focus).toHaveBeenCalledTimes(1)
   })
 
+  it('applies rebased image references only after committing the destination', async () => {
+    const originalMarkdown = '![Photo](assets/photo.png)'
+    const { controller, port, setMarkdown } = makeActiveController(originalMarkdown)
+    const rewrittenMarkdown = '![Photo](../drafts/assets/photo.png)'
+    const imageEdits = [{
+      fromUtf16: 9,
+      toUtf16: 25,
+      insert: '../drafts/assets/photo.png',
+      oldSource: 'assets/photo.png',
+      newSource: '../drafts/assets/photo.png',
+    }]
+    const applyImageLinkEdits = vi.fn((): EditorResult => {
+      setMarkdown(rewrittenMarkdown)
+      return { ok: true }
+    })
+    Object.assign(port, { applyImageLinkEdits })
+    const commit = deferred<SaveAsCommitResult>()
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'copy.md',
+      rewrittenMarkdown,
+      imageEdits,
+    })
+    mockedCommitSaveAs.mockReturnValueOnce(commit.promise)
+
+    const pending = controller.saveAsDocument()
+    await flush()
+    expect(applyImageLinkEdits).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState().sessionId).toBe('session-1')
+
+    commit.resolve({ kind: 'committed', sessionId: 'session-2', displayPath: 'copy.md' })
+    await expect(pending).resolves.toEqual({ kind: 'completed' })
+    expect(applyImageLinkEdits).toHaveBeenCalledWith(originalMarkdown, imageEdits)
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toMatchObject({ sessionId: 'session-2', dirty: false })
+  })
+
   it('keeps old identity and editor content when commit resolves already-open', async () => {
     const { controller, port } = makeActiveController('old content')
+    const applyImageLinkEdits = vi.fn()
+    Object.assign(port, { applyImageLinkEdits })
     mockedSaveAsDocument.mockResolvedValue({
       kind: 'written',
       opId: 'op-1',
       displayPath: 'new.md',
+      imageBaseChanged: true,
+      rewrittenMarkdown: '![Photo](../drafts/assets/photo.png)',
     })
     mockedCommitSaveAs.mockResolvedValue({
       kind: 'already-open',
@@ -2969,12 +3061,58 @@ describe('DocumentLifecycleController Save As orchestration', () => {
     })
 
     expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(applyImageLinkEdits).not.toHaveBeenCalled()
     expect(mockedAbortSaveAs).not.toHaveBeenCalled()
     expect(controller.getState()).toMatchObject({
       sessionId: 'session-1',
       displayPath: '/tmp/old.md',
       transitionState: 'idle',
     })
+  })
+
+  it('closes Save As history for a committed folder change without image edits', async () => {
+    const { controller, port } = makeActiveController('old content')
+    const applyImageLinkEdits = vi.fn((): EditorResult => ({ ok: true }))
+    Object.assign(port, { applyImageLinkEdits })
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'new.md',
+      imageBaseChanged: true,
+    })
+    mockedCommitSaveAs.mockResolvedValue({
+      kind: 'committed',
+      sessionId: 'session-2',
+      displayPath: 'new.md',
+    })
+
+    await expect(controller.saveAsDocument()).resolves.toEqual({ kind: 'completed' })
+
+    expect(applyImageLinkEdits).toHaveBeenCalledWith('old content', [])
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+  })
+
+  it('does not replace a changed editor with a completed Save As rewrite', async () => {
+    const { controller, port, setMarkdown } = makeActiveController('old content')
+    mockedSaveAsDocument.mockResolvedValue({
+      kind: 'written',
+      opId: 'op-1',
+      displayPath: 'new.md',
+      imageBaseChanged: true,
+      rewrittenMarkdown: '![Photo](../drafts/assets/photo.png)',
+    })
+    const commit = deferred<SaveAsCommitResult>()
+    mockedCommitSaveAs.mockReturnValueOnce(commit.promise)
+
+    const pending = controller.saveAsDocument()
+    await flush()
+    expect(mockedCommitSaveAs).toHaveBeenCalledWith('op-1')
+    setMarkdown('changed editor contents')
+    commit.resolve({ kind: 'committed', sessionId: 'session-2', displayPath: 'new.md' })
+
+    await expect(pending).resolves.toEqual({ kind: 'recovery-error' })
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(port.getMarkdown()).toEqual({ ok: true, markdown: 'changed editor contents' })
   })
 
   it('keeps old identity and editor content when commit returns superseded', async () => {
@@ -5609,6 +5747,8 @@ describe('DocumentLifecycleController — R8B2 Files rename/move identity lane',
 
   it('preserves active session, dirty revision, Markdown and history boundary while projecting a renamed filename', async () => {
     const { controller, port } = makeFilesController()
+    const applyImageLinkEdits = vi.fn()
+    Object.assign(port, { applyImageLinkEdits })
     const before = controller.getState()
     mockedSaveDocument.mockResolvedValue({ kind: 'saved' })
     mockedRenameEntry.mockResolvedValue({
@@ -5631,6 +5771,7 @@ describe('DocumentLifecycleController — R8B2 Files rename/move identity lane',
     expect(after.dirty).toBe(before.dirty)
     expect(after.editRevision).toBe(before.editRevision)
     expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(applyImageLinkEdits).not.toHaveBeenCalled()
     expect(mockedRenameEntry).toHaveBeenCalledWith(
       'notes/Original.md',
       'Renamed.md',
@@ -5656,7 +5797,62 @@ describe('DocumentLifecycleController — R8B2 Files rename/move identity lane',
       editRevision: before.editRevision,
     })
     expect(port.replaceMarkdown).not.toHaveBeenCalled()
-    expect(mockedMoveEntry).toHaveBeenCalledWith('Original.md', 'archive')
+    expect(mockedMoveEntry).toHaveBeenCalledWith('Original.md', 'archive', {
+      sessionId: 'session-files-1',
+      markdown: '# Dirty edit\n',
+    })
+  })
+
+  it('restores editor focus and draft after the native Move warning is canceled', async () => {
+    const { controller, port } = makeFilesController()
+    const applyImageLinkEdits = vi.fn()
+    Object.assign(port, { applyImageLinkEdits })
+    const before = controller.getState()
+    mockedMoveEntry.mockResolvedValue({ kind: 'canceled' })
+
+    await expect(controller.moveFilesEntry('Original.md', 'archive')).resolves.toEqual({
+      kind: 'canceled',
+    })
+
+    expect(controller.getState()).toEqual(before)
+    expect(port.getMarkdown()).toEqual({ ok: true, markdown: '# Dirty edit\n' })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(applyImageLinkEdits).not.toHaveBeenCalled()
+  })
+
+  it('closes Move history when an active file changes folders without image edits', async () => {
+    const { controller, port } = makeFilesController()
+    const applyImageLinkEdits = vi.fn((): EditorResult => ({ ok: true }))
+    Object.assign(port, { applyImageLinkEdits })
+    const before = controller.getState()
+    mockedMoveEntry.mockResolvedValue({
+      kind: 'moved',
+      entryId: 'archive/Original.md',
+      sessionId: 'session-files-1',
+      imageBaseChanged: true,
+    })
+
+    await expect(controller.moveFilesEntry('Original.md', 'archive')).resolves.toMatchObject({ kind: 'moved' })
+
+    expect(applyImageLinkEdits).toHaveBeenCalledWith('# Dirty edit\n', [])
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState()).toEqual(before)
+  })
+
+  it('passes the readonly editor snapshot for clean moves as well', async () => {
+    const { controller, port } = makeFilesController()
+    controller.applyCommittedFileIdentity('session-files-1', 'Original.md')
+    mockedMoveEntry.mockResolvedValue({ kind: 'canceled' })
+
+    await controller.moveFilesEntry('Original.md', 'archive')
+
+    expect(mockedMoveEntry).toHaveBeenCalledWith('Original.md', 'archive', {
+      sessionId: 'session-files-1',
+      markdown: '# Dirty edit\n',
+    })
+    expect(port.getMarkdown).toHaveBeenCalledTimes(1)
   })
 
   it('enters existing recovery-error when Rust active session does not match the controller session', async () => {
@@ -5758,12 +5954,43 @@ describe('Local image import lifecycle', () => {
     expect(anchor.insert).toHaveBeenCalledWith(['assets/photo.png'])
   })
 
-  it('does not insert a published asset after a competing edit or move of the insertion anchor', async () => {
+  it('keeps a mapped image paste active while typing and releases its anchor once', async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = new DocumentLifecycleController()
+      const { port, setMarkdown, emitUserEdit } = makePort('Existing draft')
+      controller.bindDocumentPort(port)
+      controller.applyCommittedFileIdentity('original', '/workspace/Current.md')
+      const anchor = { current: () => true, insert: vi.fn(() => true), release: vi.fn() }
+      const publication = deferred<string[]>()
+      const entered = deferred<void>()
+      publish.mockImplementation(() => {
+        entered.resolve()
+        return publication.promise
+      })
+
+      const result = controller.importImages(anchor, input, () => true)
+      await entered.promise
+      setMarkdown('Existing draft, still typing')
+      emitUserEdit()
+      expect(controller.getState().editRevision).toBe(1)
+      publication.resolve(['assets/photo.png'])
+
+      await expect(result).resolves.toBe('inserted')
+      expect(publish).toHaveBeenCalledTimes(1)
+      expect(anchor.insert).toHaveBeenCalledExactlyOnceWith(['assets/photo.png'])
+      expect(anchor.release).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not insert a published asset after the captured insertion anchor is invalidated', async () => {
     const controller = new DocumentLifecycleController()
     controller.bindDocumentPort(makePort('Existing draft').port)
     controller.applyCommittedFileIdentity('original', '/workspace/Current.md')
     let current = true
-    const anchor = { current: () => current, insert: vi.fn(() => true) }
+    const anchor = { current: () => current, insert: vi.fn(() => true), release: vi.fn() }
     const publication = deferred<string[]>()
     const entered = deferred<void>()
     publish.mockImplementation(() => {
@@ -5777,6 +6004,7 @@ describe('Local image import lifecycle', () => {
     publication.resolve(['assets/photo.png'])
     await expect(result).resolves.toBe('superseded')
     expect(anchor.insert).not.toHaveBeenCalled()
+    expect(anchor.release).toHaveBeenCalledTimes(1)
     expect(discard).not.toHaveBeenCalled()
     expect(controller.getState().sessionId).toBe('original')
   })

@@ -16,8 +16,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { editorViewCtx } from '@milkdown/kit/core'
 import { replaceAll } from '@milkdown/kit/utils'
-import { undo, undoDepth } from '@milkdown/kit/prose/history'
-import { TextSelection } from '@milkdown/kit/prose/state'
+import { redo, undo, undoDepth } from '@milkdown/kit/prose/history'
+import { AllSelection, TextSelection } from '@milkdown/kit/prose/state'
+import { CellSelection, TableMap } from '@milkdown/kit/prose/tables'
 import {
   commonmark,
   docSchema,
@@ -165,6 +166,139 @@ describe('DocumentPort adapter', () => {
     } catch {
       /* already destroyed in some tests */
     }
+  })
+
+  it('updates readonly visual image nodes without reviving a deleted image from the old folder', () => {
+    const oldSource = 'assets/photo.png'
+    const newSource = '../assets/photo.png'
+    port.replaceMarkdown(`A photo ![first](${oldSource}) and ![second](${oldSource})`)
+    const view = viewOf(handle)
+    const onUserEdit = vi.fn()
+    port.onUserEdit(onUserEdit)
+    let firstImagePosition = -1
+    view.state.doc.descendants((node, position) => {
+      if (node.type.name === 'image' && firstImagePosition < 0) firstImagePosition = position
+    })
+    expect(firstImagePosition).toBeGreaterThan(0)
+    const deletion = view.state.tr.delete(firstImagePosition, firstImagePosition + 1)
+    view.dispatch(deletion.setSelection(TextSelection.create(deletion.doc, 1, 5)))
+    const selection = view.state.selection
+    const current = md(port)
+    const from = current.indexOf(oldSource)
+    expect(port.getImageLinkSources?.()).toEqual([oldSource])
+    port.setEditable(false)
+
+    expect(port.applyImageLinkEdits?.(current, [{
+      fromUtf16: from, toUtf16: from + oldSource.length,
+      insert: newSource, oldSource, newSource,
+    }])).toEqual({ ok: true })
+    const rewritten = current.replace(oldSource, newSource)
+    expect(md(port)).toBe(rewritten)
+    expect(view.state.selection.eq(selection)).toBe(true)
+    expect(onUserEdit).toHaveBeenCalledTimes(1)
+
+    port.setEditable(true)
+    expect(undo(view.state, view.dispatch)).toBe(false)
+    expect(redo(view.state, view.dispatch)).toBe(false)
+    view.dispatch(view.state.tr.insertText('Draft ', 1))
+    expect(undo(view.state, view.dispatch)).toBe(true)
+    expect(md(port)).toBe(rewritten)
+  })
+
+  it('inserts a waiting image before intervening typing and preserves the visual caret', () => {
+    port.replaceMarkdown('Original')
+    const view = viewOf(handle)
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)))
+    const image = port.captureImageAnchor?.()
+    expect(image?.current()).toBe(true)
+
+    view.dispatch(view.state.tr.insertText('继续 '))
+    const typedCaret = view.state.selection.from
+    const focus = vi.spyOn(view, 'focus')
+    expect(image?.insert(['assets/photo.png'])).toBe(true)
+    expect(focus).not.toHaveBeenCalled()
+    focus.mockRestore()
+    expect(view.state.doc.firstChild?.firstChild?.attrs.src).toBe('assets/photo.png')
+    expect(view.state.doc.textContent).toBe('继续 Original')
+    expect(view.state.selection.from).toBe(typedCaret + 1)
+    expect(image?.insert(['assets/other.png'])).toBe(false)
+
+    expect(undo(view.state, view.dispatch)).toBe(true)
+    expect(view.state.doc.textContent).toBe('继续 Original')
+    expect(md(port)).not.toContain('photo.png')
+  })
+
+  it('abandons image insertion when its selection is edited or the editor becomes readonly', () => {
+    port.replaceMarkdown('Original')
+    const view = viewOf(handle)
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, 5)))
+    const selected = port.captureImageAnchor?.()
+    view.dispatch(view.state.tr.insertText('x', 2, 3))
+    expect(selected?.insert(['assets/photo.png'])).toBe(false)
+
+    const formatted = port.captureImageAnchor?.()
+    view.dispatch(view.state.tr.addMark(2, 3, view.state.schema.marks.strong.create()))
+    expect(formatted?.insert(['assets/photo.png'])).toBe(false)
+
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 4)))
+    const deleted = port.captureImageAnchor?.()
+    view.dispatch(view.state.tr.delete(3, 5))
+    expect(deleted?.insert(['assets/photo.png'])).toBe(false)
+
+    const preempted = port.captureImageAnchor?.()
+    expect(preempted?.current()).toBe(true)
+    port.setEditable(false)
+    port.setEditable(true)
+    expect(preempted?.insert(['assets/photo.png'])).toBe(false)
+    expect(view.state.doc.textContent).toBe('Oxinal')
+  })
+
+  it('reports a refused image insertion when the selection includes protected frontmatter', () => {
+    const markdown = '---\ntitle: Notes\n---\n\nOriginal\n'
+    expect(port.replaceMarkdown(markdown).ok).toBe(true)
+    const view = viewOf(handle)
+    view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)))
+    const target = port.captureImageAnchor?.()
+    expect(target?.insert(['assets/photo.png'])).toBe(false)
+    expect(md(port)).toBe(markdown)
+    target?.release?.()
+  })
+
+  it('pastes into the exact table-cell selection and rejects a changed multi-range selection', () => {
+    const markdown = '| First | Second |\n| --- | --- |\n| Left | Right |\n\nDraft\n'
+    expect(port.replaceMarkdown(markdown).ok).toBe(true)
+    const view = viewOf(handle)
+    const selectRow = () => {
+      const { doc } = view.state
+      const table = doc.firstChild!
+      const [, , left, right] = TableMap.get(table).map
+      view.dispatch(view.state.tr.setSelection(
+        new CellSelection(doc.resolve(1 + left), doc.resolve(1 + right)),
+      ))
+    }
+
+    selectRow()
+    const exactSelection = port.captureImageAnchor?.()
+    expect(exactSelection?.insert(['assets/photo.png'])).toBe(true)
+    const rewritten = md(port)
+    expect(rewritten).toContain('assets/photo.png')
+    expect(rewritten).not.toContain('Left')
+    expect(rewritten).not.toContain('Right')
+
+    expect(port.replaceMarkdown(markdown).ok).toBe(true)
+    selectRow()
+    const oldSelection = port.captureImageAnchor?.()
+    const paragraphEnd = view.state.doc.content.size - 1
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, paragraphEnd)))
+    view.dispatch(view.state.tr.insertText(' continued'))
+    const caret = view.state.selection
+    expect(oldSelection?.insert(['assets/photo.png'])).toBe(false)
+    oldSelection?.release?.()
+    expect(view.state.selection).toEqual(caret)
+    const kept = md(port)
+    expect(kept).toMatch(/Left\s+\|\s+Right/)
+    expect(kept).toContain('Draft continued')
+    expect(kept).not.toContain('assets/photo.png')
   })
 
   it('getMarkdown reads the live document', () => {

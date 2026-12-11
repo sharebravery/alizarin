@@ -8,7 +8,7 @@ export function EditorNoticeBanner({
 }: {
   message: string | null
   testId: string
-  onDismiss: () => void
+  onDismiss?: () => void
 }) {
   const text = useText()
   if (!message) {
@@ -16,25 +16,25 @@ export function EditorNoticeBanner({
   }
   return (
     <div
-      className="flex items-center justify-between border-b border-hairline bg-muted/60 px-4 py-1.5 text-[11px] text-foreground"
+      className="pointer-events-auto flex items-center gap-1 rounded-md border border-hairline bg-background px-2.5 py-1.5 text-[11px] text-foreground shadow-menu"
       data-testid={testId}
-      role="status"
-      aria-label={message}
     >
-      <div className="flex items-center gap-2">
+      <div role="status" aria-label={message} className="flex min-w-0 flex-1 items-center gap-2">
         <AlertCircle className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span>{message}</span>
+        <span className="min-w-0 break-words">{message}</span>
       </div>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        className="size-6 shrink-0 hover:bg-muted"
-        aria-label={text('Dismiss')}
-        onClick={onDismiss}
-      >
-        <X className="size-3" aria-hidden="true" />
-      </Button>
+      {onDismiss && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="size-6 shrink-0 hover:bg-muted"
+          aria-label={text('Dismiss')}
+          onClick={onDismiss}
+        >
+          <X className="size-3" aria-hidden="true" />
+        </Button>
+      )}
     </div>
   )
 }

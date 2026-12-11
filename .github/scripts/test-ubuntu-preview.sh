@@ -188,6 +188,14 @@ editor)
     xclip -selection clipboard -i -t text/html
   xdotool key End Return ctrl+v
   wait_for "Mixed HTML paste kept its text." markdown_has_line 'Mixed clipboard text on Ubuntu' "$doc"
+  xdotool key End Return
+  xdotool type 'Saved with Ctrl+S on Ubuntu'
+  xdotool key ctrl+s
+  wait_for "Ctrl+S saved into the same Workspace document." \
+    markdown_has_line 'Saved with Ctrl+S on Ubuntu' "$doc"
+  xdotool key ctrl+shift+l
+  wait_for "Files showed the new document after materialization." \
+    control alizarin '^Untitled\.md$' 'push button'
   close_active
   wait_for "The edited document closed normally." app_stopped
   cp "$doc" "$output/image-clipboard-result.md"
@@ -201,6 +209,19 @@ editor)
     test ! -e "$(dirname "$doc")/assets"
   fi
   echo "The saved Markdown preserves both text pastes and contains no transient references."
+
+  launch
+  wait_for "The editor relaunched normally." app_window
+  xdotool windowactivate --sync "$(app_window)"
+  wait_for "After relaunch, the restored Files sidebar listed the saved file." \
+    control alizarin '^Untitled\.md$' 'push button'
+  click_control alizarin '^Untitled\.md$' 'push button' 1
+  wait_for "Opening the file restored the saved editor text." \
+    control alizarin 'Saved with Ctrl\+S on Ubuntu' --present
+  cmp "$output/image-clipboard-result.md" "$doc"
+  scrot -o "$output/workspace-relaunch.png"
+  close_active
+  wait_for "The relaunched session closed normally." app_stopped
   ;;
 drag)
   launch
