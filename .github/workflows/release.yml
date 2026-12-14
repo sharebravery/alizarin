@@ -90,7 +90,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Build, sign and verify ZIP
+      - name: Build, sign and verify DMG
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: bash .github/scripts/package-macos.sh "$RELEASE_TAG" "$RUNNER_TEMP/alizarin-release"
@@ -160,7 +160,7 @@ jobs:
         working-directory: src-tauri
         run: cargo check --locked --all-targets --target x86_64-pc-windows-msvc
 
-      - name: Build production NSIS ZIP
+      - name: Build production NSIS installer
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: .github/scripts/package-windows.ps1 $env:RELEASE_TAG "$env:RUNNER_TEMP/alizarin-release"
@@ -172,9 +172,9 @@ jobs:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: |
           .github/scripts/verify-windows-package.ps1 -Tag $env:RELEASE_TAG `
-            -Archive "$env:RUNNER_TEMP/alizarin-release/Alizarin-$env:RELEASE_TAG-windows-x64.zip"
+            -Installer "$env:RUNNER_TEMP/alizarin-release/Alizarin-$env:RELEASE_TAG-windows-x64-setup.exe"
 
-      - name: Retain Windows ZIP
+      - name: Retain verified Windows installer
         id: artifact
         uses: actions/upload-artifact@v7
         with:
@@ -217,8 +217,8 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: |
-          mac="Alizarin-$RELEASE_TAG-macos-arm64-adhoc.zip"
-          windows="Alizarin-$RELEASE_TAG-windows-x64.zip"
+          mac="Alizarin-$RELEASE_TAG-macos-arm64.dmg"
+          windows="Alizarin-$RELEASE_TAG-windows-x64-setup.exe"
           ubuntu="Alizarin-$RELEASE_TAG-ubuntu-24.04-amd64.deb"
           (
             cd "$RUNNER_TEMP/release-input/ubuntu"

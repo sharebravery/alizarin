@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Tag,
-    [Parameter(Mandatory)][string]$Archive
+    [Parameter(Mandatory)][string]$Installer
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,14 +26,24 @@ function Assert-PE($Path, $Machine) {
 }
 
 $stage = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))).FullName
-$unpacked = Join-Path $stage 'download'
 $install = Join-Path $stage 'Alizarin install'
 $app = $null
 try {
-    Write-Host "Downloaded ZIP SHA-256: $((Get-FileHash -LiteralPath $Archive).Hash)"
-    Expand-Archive -LiteralPath $Archive -DestinationPath $unpacked
-    $setup = Join-Path $unpacked "Alizarin-$Tag-windows-x64-setup.exe"
-    foreach ($notice in @(
+    $setup = (Get-Item -LiteralPath $Installer).FullName
+    Write-Host "Installer SHA-256: $((Get-FileHash -LiteralPath $setup).Hash)"
+
+    # The standard NSIS bootstrap executable is x86. Its installed payload must be x64.
+    Assert-PE $setup 0x014c
+    $setupProcess = Start-Process -FilePath $setup -ArgumentList "/S /D=$install" -Wait -PassThru
+    if ($setupProcess.ExitCode -ne 0) { throw "Silent setup exited with code $($setupProcess.ExitCode)." }
+    Write-Host "Silent installation exited successfully: $install"
+
+    $registration = Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/Alizarin'
+    if ($registration.DisplayVersion -ne $Tag.Substring(1) -or $registration.InstallLocation.Trim('"') -ne $install) {
+        throw 'The current-user registration did not match the test installation.'
+    }
+
+    $notices = @(
         'LICENSE'
         'Third-Party-Notices/SHADCN.txt'
         'Third-Party-Notices/FORMAT.txt'
@@ -45,33 +55,34 @@ try {
         'Third-Party-Notices/RUST-STANDARD-LIBRARY.html'
         'Third-Party-Notices/native-licenses.md'
         'Third-Party-Notices/renderer-licenses.md'
-    )) {
-        $file = Get-Item -LiteralPath (Join-Path $unpacked $notice)
-        if ($file.Length -eq 0) { throw "Missing notice content: $notice." }
-    }
-
-    # The standard NSIS bootstrap executable is x86. Its installed payload must be x64.
-    Assert-PE $setup 0x014c
-    $installer = Start-Process -FilePath $setup -ArgumentList "/S /D=$install" -Wait -PassThru
-    if ($installer.ExitCode -ne 0) { throw "Silent setup exited with code $($installer.ExitCode)." }
-    Write-Host "Silent installation exited successfully: $install"
-
-    $registration = Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/Alizarin'
-    if ($registration.DisplayVersion -ne $Tag.Substring(1) -or $registration.InstallLocation.Trim('"') -ne $install) {
-        throw 'The current-user registration did not match the test installation.'
-    }
+    )
 
     $installed = Join-Path $install 'alizarin.exe'
     Assert-PE $installed 0x8664
     # Tauri adds NSIS metadata to the bundled binary and restores the Cargo output.
     $payload = Join-Path $stage 'payload'
-    & (Join-Path $env:ProgramFiles '7-Zip/7z.exe') e $setup "-o$payload" alizarin.exe
+    $noticeNames = $notices | ForEach-Object { Split-Path -Leaf $_ }
+    & (Join-Path $env:ProgramFiles '7-Zip/7z.exe') e $setup "-o$payload" -r alizarin.exe @noticeNames
     if ($LASTEXITCODE -ne 0) { throw 'Could not extract the NSIS payload for comparison.' }
     $installedHash = (Get-FileHash -LiteralPath $installed).Hash
     if ($installedHash -ne (Get-FileHash -LiteralPath (Join-Path $payload 'alizarin.exe')).Hash) {
         throw 'The installed executable differs from the NSIS payload.'
     }
     Write-Host "Installed executable SHA-256 matches the NSIS payload: $installedHash"
+
+    foreach ($notice in $notices) {
+        $file = Get-Item -LiteralPath (Join-Path $install $notice)
+        if ($file.PSIsContainer -or $file.Length -eq 0) { throw "Missing installed notice content: $notice." }
+        $bundled = Join-Path $payload (Split-Path -Leaf $notice)
+        if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $bundled).Hash) {
+            throw "The installed notice differs from the NSIS payload: $notice."
+        }
+    }
+    $sourceLicense = Join-Path $PSScriptRoot '../../LICENSE'
+    if ((Get-FileHash -LiteralPath (Join-Path $install 'LICENSE')).Hash -ne (Get-FileHash -LiteralPath $sourceLicense).Hash) {
+        throw 'The installed project license differs from the repository license.'
+    }
+    Write-Host "Verified $($notices.Count) installed license and notice files against the NSIS payload."
 
     $webviewVersions = foreach ($key in @(
         'HKLM:/SOFTWARE/WOW6432Node/Microsoft/EdgeUpdate/Clients/{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
