@@ -53,7 +53,7 @@ pub fn parse_cli_arg(arg: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     }
 
     // Filter out CLI flags
-    if trimmed.starts_with('-') || trimmed.starts_with("--") {
+    if arg.starts_with('-') {
         return None;
     }
 
@@ -69,7 +69,8 @@ pub fn parse_cli_arg(arg: &str, cwd: Option<&Path>) -> Option<PathBuf> {
         return None;
     }
 
-    let raw_path = Path::new(trimmed);
+    // Filesystem arguments preserve spaces in filenames.
+    let raw_path = Path::new(arg);
     if !is_markdown_extension(raw_path) {
         return None;
     }
@@ -630,6 +631,17 @@ mod tests {
         let file_url = Url::from_file_path(&target).unwrap();
         let url_parsed = parse_cli_arg(file_url.as_str(), Some(cwd));
         assert_eq!(url_parsed, Some(target));
+    }
+
+    #[test]
+    fn cli_paths_keep_significant_whitespace() {
+        let cwd = std::env::temp_dir().join("external-open");
+        assert_eq!(
+            parse_cli_arg(" note.md", Some(&cwd)),
+            Some(cwd.join(" note.md")),
+        );
+        // A trailing space changes the extension. Do not open note.md in its place.
+        assert_eq!(parse_cli_arg("note.md ", Some(&cwd)), None);
     }
 
     #[cfg(target_os = "linux")]
