@@ -40,9 +40,9 @@ local `.md` or `.markdown` file.
 
 ## Download
 
-Choose your platform's ZIP and `SHA256SUMS` from the same release. Compare
-the SHA-256 of your ZIP with its line in `SHA256SUMS` before extracting it.
-Both ZIPs include the MIT license and third-party notices.
+Download your platform's installer and `SHA256SUMS` from the same release.
+Compare your download's SHA-256 with its line in `SHA256SUMS` before installing.
+Each package includes the MIT license and third-party notices.
 [GitHub Releases](https://github.com/sharebravery/alizarin/releases)
 
 - **macOS 14+ on Apple Silicon**. Download the `macos-arm64-adhoc.zip` asset
@@ -60,12 +60,13 @@ Both ZIPs include the MIT license and third-party notices.
 ### Ubuntu preview
 
 The Linux preview targets **Ubuntu 24.04 Desktop on x86_64 (amd64)**. Download
-the `.deb` and `SHA256SUMS` together from the private Ubuntu preview workflow.
-[Ubuntu preview runs](https://github.com/sharebravery/alizarin/actions/workflows/ubuntu-preview.yml)
+the `.deb` and `SHA256SUMS` from the same release. In this example, change
+`v0.1.6` to match the version you downloaded.
+[GitHub Releases](https://github.com/sharebravery/alizarin/releases)
 
 ```sh
-sha256sum -c SHA256SUMS
-sudo apt install ./Alizarin-v0.1.5-ubuntu-24.04-amd64.deb
+sha256sum --ignore-missing -c SHA256SUMS
+sudo apt install ./Alizarin-v0.1.6-ubuntu-24.04-amd64.deb
 ```
 
 Use **Open With → Alizarin** for local Markdown files. The default Workspace is
@@ -89,7 +90,7 @@ acceptance remain pending. [WebKitGTK 2.54.1 release notes](https://webkitgtk.or
 
 ## Preview or run locally
 
-Open the [editor design preview](designs/alizarin/Alizarin%20Prototype%20v6.html)
+Download or clone the repository, then open the [editor design preview](designs/alizarin/Alizarin%20Prototype%20v6.html)
 or [desktop interaction preview](designs/alizarin/Alizarin%20R8%20Prototype%20v6.html)
 in a browser. These interactive design references use sample documents.
 
@@ -114,7 +115,7 @@ version for the commands above. For a local production build, run
 | --- | --- |
 | Apple Silicon | macOS 14 deployment target. Production builds and WKWebView checks have run on macOS 26.6. |
 | Windows x64 with Evergreen WebView2 | Windows Server 2025 hosted release CI checks native Cargo targets, silently installs the production ZIP and verifies its installed executable. The workflow checks the WebView2 editor window and clean exit when the runner has an interactive desktop. Physical Windows 11 acceptance is pending. |
-| Ubuntu 24.04 Desktop x86_64 | Private `.deb` preview. See the Actions run for package, install and X11 desktop evidence. |
+| Ubuntu 24.04 Desktop x86_64 | `.deb` preview in GitHub Releases. See the release workflow for installation and X11 desktop evidence. |
 
 For workflow triggers and verification, see the [release instructions](docs/RELEASING.md).
 

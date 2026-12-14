@@ -22,7 +22,7 @@ Alizarin 是一款用于 Markdown 写作的桌面编辑器。打开就能开始�
 
 ## 下载
 
-从同一个发布版本下载适用于你平台的 ZIP 和 `SHA256SUMS`。解压前，计算 ZIP 的 SHA-256，并与 `SHA256SUMS` 中对应的值核对。两个 ZIP 都包含 MIT 许可证和第三方声明。
+从同一个发布版本下载安装包和 `SHA256SUMS`。安装前，计算安装包的 SHA-256，并与 `SHA256SUMS` 中对应的值核对。各平台的安装包均附带 MIT 许可证和第三方声明。
 [GitHub Releases](https://github.com/sharebravery/alizarin/releases)
 
 - **Apple Silicon 芯片的 Mac，macOS 14 或更高版本**。下载 `macos-arm64-adhoc.zip` 并解压出 `Alizarin.app`。运行 `shasum -a 256 <ZIP>` 计算哈希值。该应用使用临时签名（ad hoc），未使用 Developer ID 签名，也未经过 Apple 公证，因此 Gatekeeper 可能会发出警告或阻止打开。
@@ -32,12 +32,12 @@ Alizarin 是一款用于 Markdown 写作的桌面编辑器。打开就能开始�
 
 ### Ubuntu 预览
 
-预览面向 **Ubuntu 24.04 Desktop x86_64（amd64）**。从私有 Ubuntu 预览工作流同时下载 `.deb` 和 `SHA256SUMS`。
-[Ubuntu 预览运行记录](https://github.com/sharebravery/alizarin/actions/workflows/ubuntu-preview.yml)
+预览面向 **Ubuntu 24.04 Desktop x86_64（amd64）**。从同一个发布版本下载 `.deb` 和 `SHA256SUMS`。示例中的 `v0.1.6` 请换成实际下载的版本。
+[GitHub Releases](https://github.com/sharebravery/alizarin/releases)
 
 ```sh
-sha256sum -c SHA256SUMS
-sudo apt install ./Alizarin-v0.1.5-ubuntu-24.04-amd64.deb
+sha256sum --ignore-missing -c SHA256SUMS
+sudo apt install ./Alizarin-v0.1.6-ubuntu-24.04-amd64.deb
 ```
 
 在文件管理器中用 **打开方式 → Alizarin** 打开本地 Markdown 文件。默认工作区优先使用「文档」文件夹下的 `Alizarin`，不可用时使用 `~/Alizarin`。可在 **设置 → 工作区文件夹** 中选择下次启动时使用的目录。运行 `sudo apt remove alizarin` 卸载。
@@ -48,7 +48,7 @@ Ubuntu 的 WebKitGTK 2.52.6 无法向编辑器提供剪贴板 PNG 文件，此�
 
 ## 预览或本地运行
 
-在浏览器中打开[编辑器设计预览](designs/alizarin/Alizarin%20Prototype%20v6.html)或[桌面交互预览](designs/alizarin/Alizarin%20R8%20Prototype%20v6.html)。这两个交互式设计预览使用示例文档。
+下载或克隆仓库后，在浏览器中打开[编辑器设计预览](designs/alizarin/Alizarin%20Prototype%20v6.html)或[桌面交互预览](designs/alizarin/Alizarin%20R8%20Prototype%20v6.html)。这两个交互式设计预览使用示例文档。
 
 要构建并运行编辑器，请安装 Node.js 24、pnpm 10.34.5 和 Rust 1.88 或更高版本。macOS 需要安装 Xcode 命令行工具。Windows 开发环境需要 Microsoft C++ 生成工具和 Evergreen WebView2。
 
@@ -66,7 +66,7 @@ pnpm tauri dev
 | --- | --- |
 | Apple Silicon | 部署目标为 macOS 14。已在 macOS 26.6 上执行生产构建和 WKWebView 检查。 |
 | Windows x64（Evergreen WebView2） | 发布 CI 在托管的 Windows Server 2025 上检查原生 Cargo 目标，从生产版 ZIP 静默安装并验证已安装的可执行文件。如果运行器有交互式桌面，工作流还会检查 WebView2 编辑器窗口和正常退出。实体 Windows 11 设备的验收尚未进行。 |
-| Ubuntu 24.04 Desktop x86_64 | 私有 `.deb` 预览。安装包和 X11 实测证据见 Actions 运行记录。 |
+| Ubuntu 24.04 Desktop x86_64 | 在 GitHub Releases 提供 `.deb` 预览。安装与 X11 实测证据见发布工作流。 |
 
 工作流触发条件和验证方式见[发布说明](docs/RELEASING.md)。
 

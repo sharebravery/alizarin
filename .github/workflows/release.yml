@@ -174,9 +174,16 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  ubuntu:
+    name: Package and verify Ubuntu 24.04 amd64 preview
+    needs: validate
+    uses: ./.github/workflows/ubuntu-preview.yml
+    with:
+      commit: ${{ needs.validate.outputs.commit }}
+
   assemble:
-    name: Verify and assemble both release downloads
-    needs: [validate, macos, windows]
+    name: Verify and assemble the three platform packages
+    needs: [validate, macos, windows, ubuntu]
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.artifact.outputs.artifact-id }}
@@ -191,17 +198,29 @@ jobs:
           artifact-ids: ${{ needs.windows.outputs.artifact-id }}
           path: ${{ runner.temp }}/release-input/windows
 
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.ubuntu.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-input/ubuntu
+
       - name: Generate the shared SHA256SUMS
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: |
           mac="Alizarin-$RELEASE_TAG-macos-arm64-adhoc.zip"
           windows="Alizarin-$RELEASE_TAG-windows-x64.zip"
+          ubuntu="Alizarin-$RELEASE_TAG-ubuntu-24.04-amd64.deb"
+          (
+            cd "$RUNNER_TEMP/release-input/ubuntu"
+            checksum="$(sha256sum "$ubuntu")"
+            printf '%s\n' "$checksum" | cmp - SHA256SUMS
+          )
           mkdir "$RUNNER_TEMP/alizarin-release"
           cd "$RUNNER_TEMP/alizarin-release"
           cp "$RUNNER_TEMP/release-input/macos/$mac" "$mac"
           cp "$RUNNER_TEMP/release-input/windows/$windows" "$windows"
-          sha256sum "$mac" "$windows" > SHA256SUMS
+          cp "$RUNNER_TEMP/release-input/ubuntu/$ubuntu" "$ubuntu"
+          sha256sum "$mac" "$windows" "$ubuntu" > SHA256SUMS
           sha256sum --strict -c SHA256SUMS
 
       - name: Retain complete release files

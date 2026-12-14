@@ -4,16 +4,15 @@
 | --- | --- | --- |
 | CI | Pull requests targeting `main`, pushes to `main`, or manual dispatch | One Linux job runs TypeScript checks, Vitest, the production frontend build and `cargo check --locked --all-targets`. |
 | Platform CI | Manual dispatch | Native macOS and Windows `cargo test --locked`. Both jobs use the default Cargo features and skip the shared frontend setup and checks. |
-| Release | Initial version tag push, or manual dispatch from Actions | Validates versions, builds and verifies both desktop packages, and keeps the ZIPs and shared checksum as Actions artifacts for 7 days. Only a tag push to `sharebravery/alizarin` can publish a Release. |
-| Ubuntu 24.04 preview | Push to `sharebravery/alizarin-ubuntu-lts` in the private repository | Builds the native x86_64 production `.deb`, validates the bundle and runs an installed-app smoke test plus a focused WebKitGTK WDIO spec. Artifacts are retained for 90 days. |
+| Release | Initial version tag push, or manual dispatch from Actions | Validates versions, builds and verifies the macOS and Windows ZIPs and the Ubuntu preview `.deb`, and keeps the three packages and shared checksum as Actions artifacts for 7 days. Only a tag push to `sharebravery/alizarin` can publish a Release. |
+| Ubuntu 24.04 preview | Push to `sharebravery/alizarin-ubuntu-lts`, or called by the Release workflow | Builds the native x86_64 production `.deb`, validates the bundle and runs an installed-app smoke test plus a focused WebKitGTK WDIO spec. Artifacts are retained for 90 days. |
 
 For a packaging preview, use **Actions → Release → Run workflow** and select
 the branch to build. Its checked-in version determines the filenames. The
 read-only preview creates no tag or GitHub Release. Download the
-`release-files-attempt-*` artifact for both verified platform ZIPs and their
-shared `SHA256SUMS`. The workflow builds on `macos-15` (Apple Silicon) and
-`windows-2025` (x64). Hosted jobs in the private repository draw from the
-account's Actions allowance.
+`release-files-attempt-*` artifact for the three verified packages and their
+shared `SHA256SUMS`. The workflow builds on `macos-15` (Apple Silicon),
+`windows-2025` (x64) and `ubuntu-24.04` (amd64).
 [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
 ## Publish a version
@@ -29,11 +28,11 @@ account's Actions allowance.
    setting can protect a published release's tag and assets.
    [Tag rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) · [Immutable releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
 3. The workflow checks the tag, event and checked-out commit against each
-   other, and checks that the commit is in `main` history. Both packaging jobs
-   check out that commit. After both pass, the assembly job downloads their
-   exact artifact IDs from the current run, reads each ZIP from its own
+   other, and checks that the commit is in `main` history. All three packaging
+   jobs check out that commit. After they pass, the assembly job downloads the
+   exact artifact IDs from the current run, reads each package from its own
    directory, and generates the single checksum file. The publishing job
-   alone has `contents: write`. It stages the three verified assets in a
+   alone has `contents: write`. It stages the four verified assets in a
    GitHub draft with generated release notes and makes the whole release
    visible after checking all uploaded digests and rechecking the tag.
    A prerelease version creates a GitHub prerelease. The published Release
@@ -52,10 +51,11 @@ active publisher to stop before editing an unfinished draft.
 ## Assets and platform coverage
 
 The release contains `Alizarin-vX.Y.Z-macos-arm64-adhoc.zip`,
-`Alizarin-vX.Y.Z-windows-x64.zip` and `SHA256SUMS`. Each ZIP includes
-the project license and third-party notices. When downloading one platform,
-compare the hash of that ZIP with its line in `SHA256SUMS`. To verify both
-ZIPs together on macOS, place them beside the checksum file and run
+`Alizarin-vX.Y.Z-windows-x64.zip`, `Alizarin-vX.Y.Z-ubuntu-24.04-amd64.deb`
+and `SHA256SUMS`. Each package includes the project license and third-party
+notices. When downloading one platform, compare the hash of that package
+with its line in `SHA256SUMS`. To verify all three packages at once on macOS,
+place them beside the checksum file and run
 `shasum -a 256 -c SHA256SUMS`.
 
 ### macOS arm64
@@ -112,16 +112,15 @@ and Authenticode signing pending.
 
 ### Ubuntu 24.04 preview
 
-The dedicated Ubuntu preview workflow uses read-only repository permissions
-and publishes an Actions artifact for repository members. Open the run and
-download `alizarin-ubuntu-24.04-x64-attempt-*` before the 90-day retention
-period ends. The archive includes `Alizarin-vX.Y.Z-ubuntu-24.04-amd64.deb`,
-`SHA256SUMS` and the package, installation and desktop verification logs.
-The run also retains a separate WebdriverIO log artifact.
-The Ubuntu preview runs independently of the tag release workflow.
+The same read-only Ubuntu workflow verifies the `.deb` for each release and
+can build a standalone preview on the dedicated branch. The release includes
+the `.deb` and shared `SHA256SUMS`. Actions keeps the installation and desktop
+verification logs under `alizarin-ubuntu-24.04-x64-attempt-*` and the WebdriverIO
+logs in a separate artifact for 90 days.
 [Ubuntu preview runs](https://github.com/sharebravery/alizarin/actions/workflows/ubuntu-preview.yml)
 
-On Ubuntu 24.04 Desktop x86_64, verify `SHA256SUMS` with `sha256sum -c SHA256SUMS`,
+On Ubuntu 24.04 Desktop x86_64, verify the downloaded `.deb` with
+`sha256sum --ignore-missing -c SHA256SUMS`,
 then install the downloaded package with `sudo apt install ./<filename>.deb`.
 The package registers the Markdown MIME handler for **Open With**. Project
 and third-party license notices are installed under `/usr/share/doc/alizarin/`.

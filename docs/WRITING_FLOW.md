@@ -26,10 +26,7 @@
 
 标题与段落间距随编辑器字号缩放。24px 正文的段内行高为 42.72px。表格、代码块、引用和列表继续使用自身的块样式，CSS 外边距折叠可使代码块后的间距由相邻块中较大的值决定。Markdown 空行仍由编辑器处理，HTML 和 Print/PDF 继续使用独立的中性样式。
 
-- [16px 改前](../test-results/writing-flow/evidence/before-16px.png)和 [16px 改后](../test-results/writing-flow/evidence/after-16px.png)
-- [24px 窄窗改前](../test-results/writing-flow/evidence/before-24px.png)和 [24px 窄窗改后](../test-results/writing-flow/evidence/after-24px.png)
-- [24px 窄窗表格与代码](../test-results/writing-flow/evidence/after-24px-table-code.png) · [窄窗侧栏新建按钮](../test-results/writing-flow/sidebar-new/evidence/after-minimum-en.png) · [外部目录中的中文新建提示](../test-results/writing-flow/sidebar-new/evidence/after-minimum-zh-external.png) · [窄窗中文全文搜索](../test-results/writing-flow/evidence/folder-search-zh-720.png)
-- [改前测量](../test-results/writing-flow/evidence/before-measurements.json)和 [改后测量](../test-results/writing-flow/evidence/after-measurements.json)
+产品截图展示实际编辑器中的正文排版和目录全文搜索。[正文编辑截图](screenshots/markdown-writing.webp) · [目录全文搜索截图](screenshots/folder-search.webp)
 
 ## 参考与以后可评估的细节
 
@@ -38,9 +35,9 @@
 - 大目录里如果字面匹配噪声较多，可评估在临时面板内提供区分大小写或全词匹配。 [Typora 搜索](https://support.typora.io/Search/)
 - 长稿经常回到某一节时，可评估把当前文档大纲接入键盘导航入口。 [iA Writer 导航](https://ia.net/writer/support/library/navigation)
 
-## 本地验证文件
+## macOS 验证记录
 
-[验证日志](../test-results/writing-flow/logs/)与[取证截图](../test-results/writing-flow/evidence/)位于本工作区。生产应用使用 bundle ID `com.alizarin.editor`，实机取证使用不同的 bundle ID、临时 Workspace 和独立的嵌入式 WebDriver 应用。
+生产应用使用 bundle ID `com.alizarin.editor`，实机验证使用独立的 bundle ID、临时 Workspace 和嵌入式 WebDriver 应用。发布包的构建和校验流程见[发布说明](RELEASING.md#assets-and-platform-coverage)。
 
 WKWebView 的真实拖放在 Retina 下复现了落点缩小一半。Wry 0.55.1 的 AppKit 路径提供逻辑点，Alizarin 在该路径保留坐标值。WebView2 路径按 Windows 客户区像素换算，GTK 路径使用控件坐标。 [Wry WKWebView 实现](https://github.com/tauri-apps/wry/blob/wry-v0.55.1/src/wkwebview/drag_drop.rs#L80-L93) · [Wry WebView2 实现](https://github.com/tauri-apps/wry/blob/wry-v0.55.1/src/webview2/drag_drop.rs#L225-L242)
 
@@ -52,8 +49,6 @@ WKWebView 的真实拖放在 Retina 下复现了落点缩小一半。Wry 0.55.1 
 | 定向 WKWebView 回归 | 两种搜索模式、中英文件名、同名相对路径、目录切换和失效结果、目标窗口定位、从外部窗口新建与 Workspace 实际落盘均通过。各自定向运行的编辑器、菜单及 Files 规格也通过。 |
 | 共享 macOS WKWebView 回归 | 最终 13 个规格、46 项通过。首轮菜单用例仍断言六个命令，已补上两个搜索入口。首轮窗口关闭切换和 Files Esc 检查随后通过定向复测与第二轮共享回归。 |
 | 原生输入 | 使用系统剪贴板粘贴 PNG，复核自动落盘、字节一致、撤销保留附件和普通文本粘贴。真实 AppKit 拖放覆盖可视、源码、单独文件窗口和标题栏外部落点。替换为符号链接的 `assets/` 拒绝写入，稿件和外部目录得到保留。真实右键打开 Files 根菜单，Esc 回到编辑器后可直接粘贴。 |
-| 侧栏新建 | macOS 实机在 720×480 窗口、200 px 侧栏上复核了原生窗控、拖窗、侧栏调整、键盘焦点和触发、收起后新建、外部目录提示及首次编辑保存位置。目录右键新建仍写入所选目录。 [实机日志](../test-results/writing-flow/sidebar-new/logs/native-wdio.log) |
-| 生产包 | macOS arm64 App 本机 ad hoc 签名，原包与 ZIP 解压副本均通过 `codesign --verify --deep --strict`，并分别启动、显示窗口和正常退出。新版 App 为 16,123,214 字节，ZIP 为 4,500,573 字节。 [签名和启动日志](../test-results/writing-flow/sidebar-new/logs/package-verification.log) · [体积对比](../test-results/writing-flow/sidebar-new/logs/package-comparison.txt) |
+| 侧栏新建 | macOS 实机在 720×480 窗口、200 px 侧栏上复核了原生窗控、拖窗、侧栏调整、键盘焦点和触发、收起后新建、外部目录提示及首次编辑保存位置。目录右键新建仍写入所选目录。 |
+| 生产包 | macOS arm64 App 本机 ad hoc 签名，原包与 ZIP 解压副本均通过 `codesign --verify --deep --strict`，并分别启动、显示窗口和正常退出。该次验证的 App 为 16,123,214 字节，ZIP 为 4,500,573 字节。 |
 | Windows | Windows 文件句柄、无重解析点遍历及独占重命名实现通过单独的 Windows 目标编译。WebView2 窗口和实际拖放待 Windows 实机验证。 |
-
-[共享桌面回归](../test-results/writing-flow/logs/wdio-shared-final.log) · [本地生产应用](<../src-tauri/target/release/bundle/macos/Alizarin.app>) · [本地生产 ZIP](../test-results/writing-flow/Alizarin-macOS-arm64.zip) · [包隔离检查](../test-results/writing-flow/logs/package-isolation.log) · [原生输入日志](../test-results/writing-flow/logs/wdio-native-handoff-2.log) · [剪贴板截图](../test-results/writing-flow/evidence/native-screenshot-pasted.png) · [源码落图](../test-results/writing-flow/evidence/native-source-drop.png) · [独立窗口落图](../test-results/writing-flow/evidence/native-secondary-drop.png)

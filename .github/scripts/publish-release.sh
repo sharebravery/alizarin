@@ -10,12 +10,14 @@ cd "${1:?Pass the verified artifact directory}"
 releases="repos/$GITHUB_REPOSITORY/releases"
 mac_zip="Alizarin-$RELEASE_TAG-macos-arm64-adhoc.zip"
 windows_zip="Alizarin-$RELEASE_TAG-windows-x64.zip"
-assets=("$mac_zip" "$windows_zip" SHA256SUMS)
+ubuntu_deb="Alizarin-$RELEASE_TAG-ubuntu-24.04-amd64.deb"
+packages=("$mac_zip" "$windows_zip" "$ubuntu_deb")
+assets=("${packages[@]}" SHA256SUMS)
 marker="<!-- alizarin-release run=$GITHUB_RUN_ID commit=$RELEASE_COMMIT tag-object=$RELEASE_TAG_OBJECT -->"
 
-zip_sums="$(sha256sum "$mac_zip" "$windows_zip")"
-printf '%s\n' "$zip_sums" | cmp -s - SHA256SUMS ||
-  fail "SHA256SUMS does not match both release ZIPs."
+package_sums="$(sha256sum "${packages[@]}")"
+printf '%s\n' "$package_sums" | cmp -s - SHA256SUMS ||
+  fail "SHA256SUMS does not match all three release packages."
 asset_sums="$(sha256sum "${assets[@]}")"
 expected="$(jq -Rn '
   [inputs | capture("^(?<hash>[0-9a-f]{64})  (?<name>.+)$") |
@@ -35,8 +37,8 @@ case "$(jq 'length' <<< "$matches")" in
   0)
     notes="## Alizarin desktop preview
 
-Download the ZIP for your platform and compare its SHA-256 with the matching
-line in \`SHA256SUMS\`. Both ZIPs include the MIT license and third-party notices.
+Download the package for your platform and compare its SHA-256 with the matching
+line in \`SHA256SUMS\`. Every package includes the MIT license and third-party notices.
 
 - **macOS 14+ on Apple Silicon**. Download \`$mac_zip\` and extract
   \`Alizarin.app\`. To compute the ZIP's hash, run \`shasum -a 256 $mac_zip\`.
@@ -50,6 +52,11 @@ line in \`SHA256SUMS\`. Both ZIPs include the MIT license and third-party notice
   about the unsigned installer. Build, silent installation and executable
   checks run on a Windows Server 2025 GitHub-hosted runner. Windows 11
   physical-device acceptance is pending.
+- **Ubuntu 24.04 Desktop x64 (preview)**. Download \`$ubuntu_deb\`, run
+  \`sha256sum $ubuntu_deb\` to compute its hash, then install with
+  \`sudo apt install ./$ubuntu_deb\`. The installed app is tested under X11.
+  GNOME Wayland and system input methods remain unverified. If WebKitGTK
+  cannot read a clipboard image, drag the image file into the editor.
 
 $marker"
     release="$(gh api --method POST "$releases" \
