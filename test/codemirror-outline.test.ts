@@ -140,6 +140,46 @@ describe('CodeMirrorOutlinePort', () => {
     ])
   })
 
+  it('preserves literal hashes when removing Markdown heading marks', () => {
+    const source = [
+      '# C#',
+      '',
+      '# Escaped \\#',
+      '',
+      '# Literal # hash ###',
+      '',
+      '# #',
+      '',
+      '#hashtag',
+      '===',
+      '',
+      'C#',
+      '---',
+      '',
+      '> # Nested C#',
+      '',
+      '> #nested',
+      '> ===',
+    ].join('\n')
+    handle.port.replaceMarkdown(source)
+
+    const items = outline.getItems()
+    expect(items.map((item) => item.text)).toEqual([
+      'C#',
+      'Escaped \\#',
+      'Literal # hash',
+      UNTITLED_HEADING,
+      '#hashtag',
+      'C#',
+      'Nested C#',
+      '#nested',
+    ])
+    expect(items.slice(-2).map((item) => item.position)).toEqual([
+      source.indexOf('# Nested C#'),
+      source.indexOf('#nested'),
+    ])
+  })
+
   it('extracts plain heading text and retains inline markdown text', () => {
     handle.port.replaceMarkdown(
       '# **Bold** [link](https://example.com) `code`',
