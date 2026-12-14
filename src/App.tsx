@@ -763,6 +763,7 @@ function App() {
   const [recoveryDialogOpen, setRecoveryDialogOpen] = useState(false)
   const [preferences, setPreferences] = useState<PreferencesV1 | null>(null)
   const [workspaceRuntime, setWorkspaceRuntime] = useState<WorkspaceRuntimeSnapshot | null>(null)
+  const [workspaceFallbackDismissed, setWorkspaceFallbackDismissed] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsError, setSettingsError] = useState<'preferences' | 'workspace' | null>(null)
   const [workspaceChangedThisSession, setWorkspaceChangedThisSession] = useState(false)
@@ -1936,6 +1937,13 @@ function App() {
               onReview={handleOpenRecoveryDialog}
             />
             <div className="pointer-events-none absolute right-3 bottom-3 z-10 flex w-[min(22rem,calc(100%_-_1.5rem))] flex-col items-end gap-1.5">
+              <EditorNoticeBanner
+                testId="workspace-fallback-notice"
+                message={isMain && !workspaceFallbackDismissed && workspaceRuntime?.fallbackNotice
+                  ? text('The selected Workspace folder is unavailable. Using the default Workspace.')
+                  : null}
+                onDismiss={() => setWorkspaceFallbackDismissed(true)}
+              />
               <EditorNoticeBanner
                 testId="source-mode-notice"
                 message={sourceModeNotice ? copy.sourceModeNotice.unsafeLoss : null}

@@ -16,7 +16,9 @@ local `.md` or `.markdown` file.
 
 - Start writing in a blank document. Alizarin creates a file for it in your
   Workspace and saves subsequent edits automatically. The default Workspace is
-  `Documents/Alizarin`. Choose another folder in Settings to use it on the next launch.
+  `Documents/Alizarin`. If that directory cannot be resolved or created, Alizarin can use the
+  `Alizarin` folder in your home directory. Choose another folder in Settings
+  to use it on the next launch.
 - Write with headings, lists, checkboxes, links, tables, code and images. Use
   **View → Source Mode** to edit the Markdown directly or **Edit → Find** and
   **Replace** to work across the current document.
@@ -96,7 +98,9 @@ in a browser. These interactive design references use sample documents.
 
 To build and run the editor, install Node.js 24, pnpm 10.34.5, and Rust 1.88 or
 later. On macOS, install the Xcode command line tools. On Windows, development
-requires the Microsoft C++ build tools and Evergreen WebView2.
+requires the Microsoft C++ build tools and Evergreen WebView2. For Ubuntu
+24.04, install WebKitGTK 4.1 and the other system build dependencies.
+[Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux)
 
 ```sh
 pnpm --version

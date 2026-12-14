@@ -12,7 +12,7 @@
 
 Alizarin 是一款用于 Markdown 写作的桌面编辑器。打开就能开始写，页面会随输入即时呈现排版效果。每篇文档都是普通的本地 `.md` 或 `.markdown` 文件。
 
-- 从空白文档开始写作。Alizarin 会在工作区中为文档创建文件，并自动保存后续编辑。默认工作区为 `Documents/Alizarin`。在设置中选择其他文件夹后，下次启动时生效。
+- 从空白文档开始写作。Alizarin 会在工作区中为文档创建文件，并自动保存后续编辑。默认工作区为 `Documents/Alizarin`。如果无法定位或创建该目录，Alizarin 会尝试使用主目录中的 `Alizarin` 文件夹。在设置中选择其他文件夹后，下次启动时生效。
 - 支持标题、列表、复选框、链接、表格、代码和图片。通过 **显示 → 源码模式** 直接编辑 Markdown，或通过 **编辑 → 查找** 和 **替换** 在当前文档中操作。
 - 打开侧栏即可查看 **文件** 或 **大纲**。通过 **文件 → 最近打开** 回到已有名称的文档。打开已在使用中的文件时，会切换到该文件所在的窗口。
 - 在 **设置 → 语言** 中选择 **跟随系统**、**简体中文** 或 **English**。语言设置会应用到所有已打开的窗口。选择跟随系统时，系统首选语言为中文就使用简体中文，其余情况使用英语。
@@ -50,7 +50,7 @@ Ubuntu 的 WebKitGTK 2.52.6 无法向编辑器提供剪贴板 PNG 文件，此�
 
 下载或克隆仓库后，在浏览器中打开[编辑器设计预览](designs/alizarin/Alizarin%20Prototype%20v6.html)或[桌面交互预览](designs/alizarin/Alizarin%20R8%20Prototype%20v6.html)。这两个交互式设计预览使用示例文档。
 
-要构建并运行编辑器，请安装 Node.js 24、pnpm 10.34.5 和 Rust 1.88 或更高版本。macOS 需要安装 Xcode 命令行工具。Windows 开发环境需要 Microsoft C++ 生成工具和 Evergreen WebView2。
+要构建并运行编辑器，请安装 Node.js 24、pnpm 10.34.5 和 Rust 1.88 或更高版本。macOS 需要安装 Xcode 命令行工具。Windows 开发环境需要 Microsoft C++ 生成工具和 Evergreen WebView2。Ubuntu 24.04 需要 WebKitGTK 4.1 等系统构建依赖。 [Tauri Linux 开发环境](https://v2.tauri.app/start/prerequisites/#linux)
 
 ```sh
 pnpm --version

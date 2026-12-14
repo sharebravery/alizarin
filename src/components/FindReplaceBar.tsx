@@ -38,6 +38,7 @@ export function FindReplaceBar({
   const [query, setQuery] = useState('')
   const [replacement, setReplacement] = useState('')
   const queryInputRef = useRef<HTMLInputElement>(null)
+  const composingInputRef = useRef<EventTarget | null>(null)
   const prevOpenRef = useRef(open)
   const portRef = useRef(port)
   portRef.current = port
@@ -86,7 +87,7 @@ export function FindReplaceBar({
   }
 
   const handleQueryKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter') {
       e.preventDefault()
       e.stopPropagation()
       if (e.shiftKey) {
@@ -98,7 +99,7 @@ export function FindReplaceBar({
   }
 
   const handleReplaceKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter') {
       e.preventDefault()
       e.stopPropagation()
       port?.replaceCurrent()
@@ -114,8 +115,18 @@ export function FindReplaceBar({
         'absolute top-1 right-4 z-20 grid w-max max-w-[calc(100%_-_2rem)] grid-cols-[minmax(0,12rem)_auto] gap-1 rounded-[var(--radius-menu)] border border-border bg-background/95 p-1 shadow-menu backdrop-blur-xs',
         className,
       )}
+      onCompositionStart={(event) => { composingInputRef.current = event.target }}
+      onCompositionEnd={(event) => {
+        if (composingInputRef.current === event.target) composingInputRef.current = null
+      }}
+      onKeyDownCapture={(event) => {
+        if ((event.key === 'Enter' || event.key === 'Escape') &&
+          (composingInputRef.current === event.target || event.nativeEvent.isComposing || event.keyCode === 229)) {
+          event.stopPropagation()
+        }
+      }}
       onKeyDown={(e) => {
-        if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+        if (e.key === 'Escape') {
           e.preventDefault()
           e.stopPropagation()
           onClose()

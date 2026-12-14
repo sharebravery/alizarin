@@ -1564,6 +1564,7 @@ function InlineEditorRow({
 }) {
   const text = useText()
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const composingRef = useRef(false)
   useEffect(() => {
     inputRef.current?.focus()
     inputRef.current?.select()
@@ -1582,14 +1583,17 @@ function InlineEditorRow({
         aria-label={text(edit.kind === 'rename' ? 'Rename item' : 'New item name')}
         className="h-7 min-w-0 select-text rounded-[5px] px-1.5 text-[11px] shadow-none disabled:opacity-60"
         onChange={(event) => actions.onInlineValueChange(event.target.value)}
+        onCompositionStart={() => { composingRef.current = true }}
+        onCompositionEnd={() => { composingRef.current = false }}
         onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== 'Escape') return
+          event.stopPropagation()
+          if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return
+
+          event.preventDefault()
           if (event.key === 'Enter') {
-            event.preventDefault()
-            event.stopPropagation()
             actions.onCommitInlineEdit()
-          } else if (event.key === 'Escape') {
-            event.preventDefault()
-            event.stopPropagation()
+          } else {
             actions.onCancelInlineEdit()
           }
         }}

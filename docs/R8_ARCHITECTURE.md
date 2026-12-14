@@ -128,7 +128,7 @@ choose existing directory
 
 There is no migration, copy, merge, scan or conversion step.
 
-If the configured directory is unavailable on the next launch, Alizarin falls back to the default system Documents + `Alizarin` directory and shows one concise recoverable notice.
+If the configured directory is unavailable on the next launch, Alizarin uses the default Workspace and shows a single dismissible notice in the main window. Alizarin tries the system Documents/Alizarin directory first. If that directory cannot be resolved or created, it tries Alizarin in the user’s home directory.
 
 The persisted next-launch path and the current process `effective_root` are deliberately separate so changing Settings cannot silently reroute an already-running app.
 

@@ -21,6 +21,7 @@ const simplifiedChinese: Partial<Record<string, string>> = {
   'Search results may be incomplete. Try a smaller folder or use Find in the document.': '搜索结果可能不完整。请缩小目录范围，或打开文档后使用“查找”。',
   'Current folder': '当前目录',
   'The selected document is no longer available.': '所选文档已不可用。',
+  'The selected Workspace folder is unavailable. Using the default Workspace.': '所选工作区文件夹不可用，当前使用默认工作区。',
   'The document opened, but the selected match changed.': '文档已打开，所选匹配已更改。',
   'The search selection was canceled or superseded.': '此次搜索选择已取消或被取代。',
   'Choose a supported local image under 8 MB.': '请选择小于 8 MB 的受支持本地图片。',

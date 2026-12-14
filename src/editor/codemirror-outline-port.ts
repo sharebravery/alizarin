@@ -41,27 +41,6 @@ const HEADING_LEVELS: Record<string, OutlineItem['level']> = {
   SetextHeading2: 2,
 }
 
-/**
- * Strip Markdown heading markers and trailing hashes, trim whitespace.
- * If the resulting title is empty, return UNTITLED_HEADING.
- */
-function extractHeadingText(raw: string, isSetext: boolean): string {
-  let text = raw
-  if (isSetext) {
-    const lines = text.split(/\r?\n/)
-    if (lines.length > 1) {
-      lines.pop()
-      text = lines.join('\n')
-    }
-  }
-  text = text.trim()
-  text = text.replace(/^#+/, '')
-  text = text.trim()
-  text = text.replace(/#+$/, '')
-  text = text.trim()
-  return text === '' ? UNTITLED_HEADING : text
-}
-
 /** Project H1-H6 from the CodeMirror Markdown syntax tree in document order. */
 function projectHeadings(state: EditorState): readonly OutlineItem[] {
   const tree = ensureSyntaxTree(state, state.doc.length, 500) ?? syntaxTree(state)
@@ -70,11 +49,21 @@ function projectHeadings(state: EditorState): readonly OutlineItem[] {
     enter(node) {
       const level = HEADING_LEVELS[node.name]
       if (level !== undefined) {
-        const raw = state.doc.sliceString(node.from, node.to)
-        const isSetext = node.name.startsWith('Setext')
+        const [firstMark, closingMark] = node.node.getChildren('HeaderMark')
+        let from = node.from
+        let to = node.to
+        if (firstMark) {
+          if (node.name.startsWith('Setext')) {
+            // The underline line can start with a block quote or list prefix.
+            to = state.doc.lineAt(firstMark.from).from
+          } else {
+            from = firstMark.to
+            to = closingMark?.from ?? node.to
+          }
+        }
         items.push({
           level,
-          text: extractHeadingText(raw, isSetext),
+          text: state.doc.sliceString(from, to).trim() || UNTITLED_HEADING,
           position: node.from,
         })
       }

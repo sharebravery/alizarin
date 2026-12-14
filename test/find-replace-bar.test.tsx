@@ -278,6 +278,39 @@ describe('FindReplaceBar', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('leaves Find and Replace shortcuts to the IME on WebKit', async () => {
+    await renderBar({ replaceExpanded: true })
+    const query = container.querySelector<HTMLInputElement>('[data-testid="find-query-input"]')!
+    const replacement = container.querySelector<HTMLInputElement>('[data-testid="replace-input"]')!
+
+    for (const input of [query, replacement]) {
+      await act(async () => {
+        input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        for (const key of ['Enter', 'Escape']) {
+          const composingKey = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+          input.dispatchEvent(composingKey)
+          expect(composingKey.defaultPrevented).toBe(false)
+        }
+        input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' }))
+        for (const key of ['Enter', 'Escape']) {
+          const finalKey = new KeyboardEvent('keydown', { key, keyCode: 229, bubbles: true, cancelable: true })
+          input.dispatchEvent(finalKey)
+          expect(finalKey.defaultPrevented).toBe(false)
+        }
+      })
+    }
+    expect(port.findNext).not.toHaveBeenCalled()
+    expect(port.replaceCurrent).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+
+    await act(async () => {
+      replacement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      replacement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(port.replaceCurrent).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('handles Escape on find bar container', async () => {
     await renderBar({ open: true })
 
