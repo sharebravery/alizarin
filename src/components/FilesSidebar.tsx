@@ -43,6 +43,7 @@ import {
 import type {
   FilesEntryMutationOutcome,
   FolderEntryOpenOutcome,
+  NewWorkspaceDraft,
   TrashActiveDocumentOutcome,
 } from '@/lifecycle/document-lifecycle-controller'
 import { useLifecycleCopy } from '@/lifecycle/copy'
@@ -71,6 +72,7 @@ export type OpenInNewWindowSeam = (entryId: string) => void | Promise<void>
 
 export type FilesSidebarProps = {
   sessionId: string | null
+  newWorkspaceDraft?: NewWorkspaceDraft | null
   isWorkspace?: boolean
   onNewDocument?: () => void
   revealPlan?: import('@/platform/windows').WorkspaceRevealPlan | null
@@ -260,6 +262,7 @@ export function FilesSidebar({
   rootMenuFocusRef,
   refreshOnFocus = false,
   sessionId,
+  newWorkspaceDraft,
   isWorkspace = false,
   onNewDocument,
   revealPlan,
@@ -275,6 +278,10 @@ export function FilesSidebar({
   const rootMenuFocus = useFilesMenuFocus(rootMenuFocusRef)
   const [folder, setFolder] = useState<OpenedFolder | null>(null)
   const folderRef = useRef<OpenedFolder | null>(null)
+  const latestDraftRef = useRef<NewWorkspaceDraft | null>(null)
+  const handledDraftRef = useRef<string | null>(null)
+  const draftOrderRef = useRef<readonly string[]>([])
+  latestDraftRef.current = isWorkspace ? newWorkspaceDraft ?? null : null
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [childrenByParent, setChildrenByParent] = useState<
     ReadonlyMap<string, FolderChild[]>
@@ -355,6 +362,7 @@ export function FilesSidebar({
       canPublishQuietly?: () => boolean,
     ): Promise<FolderChild[] | null> => {
       const request = Symbol()
+      const draft = parentId === null ? latestDraftRef.current : null
       branchRequestRef.current.set(parentId, request)
       const ownsRequest = () => generationRef.current === generation && branchRequestRef.current.get(parentId) === request
       const canPublish = () => ownsRequest() && (canPublishQuietly?.() ?? true)
@@ -378,8 +386,25 @@ export function FilesSidebar({
         }
         if (parentId === null) {
           const current = folderRef.current
-          if (current !== null && !sameFolderChildren(current.children, result.children)) {
-            const next = { ...current, children: result.children }
+          let children = result.children
+          const firstWrite = draft && draft === latestDraftRef.current && draft.sessionId !== handledDraftRef.current
+            ? draft
+            : null
+          if (draftOrderRef.current.length > 0 || firstWrite) {
+            const files = children.filter((child) => child.kind === 'file')
+            const filesById = new Map(files.map((child) => [child.id, child]))
+            let recent = draftOrderRef.current.flatMap((id) => filesById.get(id) ?? [])
+            if (firstWrite) {
+              handledDraftRef.current = firstWrite.sessionId
+              const created = files.find((child) => child.name === firstWrite.name)
+              if (created) recent = [created, ...recent.filter((child) => child.id !== created.id)]
+            }
+            draftOrderRef.current = recent.map((child) => child.id)
+            const prioritized = new Set(draftOrderRef.current)
+            children = [...recent, ...children.filter((child) => !prioritized.has(child.id))]
+          }
+          if (current !== null && !sameFolderChildren(current.children, children)) {
+            const next = { ...current, children }
             folderRef.current = next
             setFolder(next)
           }
@@ -498,6 +523,7 @@ export function FilesSidebar({
     if (parentId === null) {
       const current = folderRef.current
       if (current === null) return
+      draftOrderRef.current = draftOrderRef.current.filter((id) => id !== entryId)
       const next = { ...current, children: current.children.filter((child) => child.id !== entryId) }
       folderRef.current = next
       setFolder(next)
@@ -550,6 +576,8 @@ export function FilesSidebar({
     (next: OpenedFolder) => {
       generationRef.current += 1
       branchRequestRef.current.clear()
+      draftOrderRef.current = []
+      handledDraftRef.current = latestDraftRef.current?.sessionId ?? null
       folderRef.current = next
       setFolder(next)
       setActiveEntryId(null)

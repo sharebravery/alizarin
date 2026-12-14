@@ -108,6 +108,7 @@ prepareOpenFolderEntry(entryId)
 - immediate children only (lazy tree, not eager full recursive scan);
 - return folders plus `.md` / `.markdown` regular files;
 - deterministic name ordering: folders first, then files. Compare folder names and Markdown names before the extension case-insensitively, ordering digit runs by number. Use the case-insensitive full name, then the original name, to break ties;
+- the main Workspace root presents newly materialized drafts at the top for that window, most recently created first. The renderer matches the exact first-write completion to a listed root file and keeps other entries in their existing order. Ordinary Open and Save keep the listing order. Reopening the Workspace window starts from the normal name order;
 - hidden/system entries are not a special product feature in R6; follow normal directory listing unless unsafe/unreadable, but never expose unsupported files as selectable documents.
 
 `prepareOpenFolderEntry(entryId)`:

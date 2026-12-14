@@ -6,10 +6,10 @@
 //   3. close `main` -> New Document -> `main` recreates and New lifecycle runs exactly once
 //   4. repeated/concurrent ensure-main requests converge on one `main` with no hang or duplicate window
 //   5. secondary -> Go to Workspace leaves the secondary document/state unchanged
-//   6. first edits and reopened Workspace windows show the files saved to disk
+//   6. first edits place new drafts first, and reopening restores name order
 
 import assert from 'node:assert'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { withExecuteOptions } from '@wdio/tauri-service'
 import { E2E_VIEWPORT, setLogicalViewport } from './viewport'
@@ -382,46 +382,101 @@ describe('R8A2 Unified main Bootstrap + Workspace Home (Real-Tauri macOS Accepta
     assert.ok(await $('[data-testid="titlebar-dirty-dot"]').isExisting(), 'secondary dirty state must be preserved')
   })
 
-  it('lists drafts on first edit and reads them again when Workspace reopens', async () => {
+  it('places new Workspace drafts first until the Workspace window reopens', async () => {
     await normalizeMainWindow()
     await setLogicalViewport(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
     const { effectiveRoot } = await browser.tauri.execute(
       (tauri: { core: { invoke: (cmd: string) => Promise<{ effectiveRoot: string }> } }) =>
         tauri.core.invoke('get_workspace_runtime'),
     )
-    await $('[data-testid="sidebar-toggle"]').click()
-    await $('[data-testid="sidebar-tab-files"]').click()
-    const title = $('[data-testid="titlebar-doc-name"]')
-    assert.equal(await title.getText(), 'Untitled')
-    const drafts: string[] = []
-    for (const content of ['First workspace draft', 'Another workspace draft']) {
-      if (drafts.length) {
-        await $('[data-testid="sidebar-new-document"]').click()
-        await browser.waitUntil(async () => await title.getText() === 'Untitled')
-      }
-      await typeText('main', content)
-      await browser.waitUntil(async () => (await title.getText()).endsWith('.md'))
-      const name = await title.getText()
-      await $(`[data-testid="file-row"][data-entry-id="${name}"][aria-current="true"]`).waitForDisplayed()
-      assert.equal(readFileSync(path.join(effectiveRoot, name), 'utf8'), content)
-      drafts.push(name)
-    }
-    assert.notEqual(drafts[0], drafts[1])
-
-    secondaryLabel = await createEditorWindow('main')
-    await browser.tauri.switchWindow(secondaryLabel)
-    await destroyWindow('main', secondaryLabel)
-    await browser.waitUntil(async () => !(await browser.tauri.listWindows()).includes('main'))
-    assert.equal((await invokeGoToWorkspace(secondaryLabel)).recreated, true)
-    // Files stays mounted even if the sidebar preference is collapsed. Inspect
-    // its rows before switching back could trigger a window-focus refresh.
-    await browser.waitUntil(() => browser.tauri.execute(
-      (_tauri: unknown, names: string[]) => {
-        const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="file-row"]'))
-        return names.every((name) => rows.some((row) => row.dataset.entryId === name))
+    const folder = mkdtempSync(path.join(effectiveRoot, 'draft-order-'))
+    const folderName = path.basename(folder)
+    const existingFiles = [`A-${folderName}.md`, `B-${folderName}.md`]
+    const nestedFiles = ['a.md', 'b.md']
+    const readOrder = (rootOnly = false) => browser.tauri.execute(
+      (_tauri: unknown, rootOnly: boolean) => {
+        const tree = document.querySelector('[data-testid="files-tree"]')
+        const rows = tree?.querySelectorAll<HTMLElement>('[data-testid="folder-row"], [data-testid="file-row"]')
+        return Array.from(rows ?? [])
+          .filter((row) => !rootOnly || row.closest('ul') === tree)
+          .map((row) => row.dataset.entryId!)
       },
-      withExecuteOptions({ windowLabel: 'main' }), drafts,
-    ), { timeoutMsg: 'both saved files must appear in the recreated Workspace tree' })
+      withExecuteOptions({ windowLabel: 'main' }),
+      rootOnly,
+    )
+    try {
+      for (const name of existingFiles) {
+        writeFileSync(path.join(effectiveRoot, name), 'An existing draft', { flag: 'wx' })
+      }
+      for (const name of nestedFiles) {
+        writeFileSync(path.join(folder, name), 'A nested draft')
+      }
+      await $('[data-testid="sidebar-toggle"]').click()
+      await $('[data-testid="sidebar-tab-files"]').click()
+      const folderRow = $(`[data-testid="folder-row"][data-entry-id="${folderName}"]`)
+      // The fixtures arrived from outside the app. Exercise the normal focus refresh.
+      await $('[data-testid="files-tree"]').waitForExist()
+      await browser.execute(() => window.dispatchEvent(new FocusEvent('focus')))
+      await folderRow.waitForExist()
+      await folderRow.click()
+      await browser.waitUntil(async () => {
+        const rows = await readOrder()
+        return nestedFiles.every((name) => rows.includes(`${folderName}/${name}`))
+      })
+      const initialOrder = await readOrder()
+      const title = $('[data-testid="titlebar-doc-name"]')
+      assert.equal(await title.getText(), 'Untitled')
+      const drafts: string[] = []
+      for (const content of ['First workspace draft', 'Another workspace draft']) {
+        const diskBeforeNew = readdirSync(effectiveRoot).sort()
+        const previousEpoch = await getWindowEpoch('main', 'main')
+        await $('[data-testid="sidebar-new-document"]').click()
+        await browser.waitUntil(async () =>
+          await getWindowEpoch('main', 'main') > previousEpoch && await title.getText() === 'Untitled')
+        assert.deepStrictEqual(readdirSync(effectiveRoot).sort(), diskBeforeNew, 'an empty draft stays in memory')
+        assert.deepStrictEqual(await readOrder(), [...drafts, ...initialOrder])
+
+        await typeText('main', content)
+        await browser.waitUntil(async () => (await title.getText()).endsWith('.md'))
+        const name = await title.getText()
+        await $(`[data-testid="file-row"][data-entry-id="${name}"][aria-current="true"]`).waitForDisplayed()
+        assert.equal(readFileSync(path.join(effectiveRoot, name), 'utf8'), content)
+        assert.deepStrictEqual(readdirSync(effectiveRoot).sort(), [...diskBeforeNew, name].sort())
+        drafts.unshift(name)
+        await browser.waitUntil(async () => (await readOrder())[0] === name, {
+          timeoutMsg: 'the new draft must appear above the existing Workspace rows',
+        })
+        assert.deepStrictEqual(await readOrder(), [...drafts, ...initialOrder])
+        assert.equal(await browser.execute(() => {
+          const editor = document.activeElement
+          const selection = window.getSelection()
+          return editor?.matches('.milkdown [contenteditable]') === true &&
+            selection?.isCollapsed === true && editor.contains(selection.anchorNode)
+        }), true, 'materialization must keep the caret in the editor')
+      }
+      const olderName = existingFiles[0]
+      await $(`[data-testid="file-row"][data-entry-id="${olderName}"]`).click()
+      await browser.waitUntil(async () => await title.getText() === olderName)
+      await typeText('main', 'Later edit')
+      await browser.waitUntil(() => readFileSync(path.join(effectiveRoot, olderName), 'utf8').includes('Later edit'))
+      assert.deepStrictEqual(await readOrder(), [...drafts, ...initialOrder], 'opening and autosaving retain tree order')
+
+      secondaryLabel = await createEditorWindow('main')
+      await browser.tauri.switchWindow(secondaryLabel)
+      await destroyWindow('main', secondaryLabel)
+      await browser.waitUntil(async () => !(await browser.tauri.listWindows()).includes('main'))
+      assert.equal((await invokeGoToWorkspace(secondaryLabel)).recreated, true)
+      // Read the freshly mounted tree before causing a window-focus refresh.
+      // Only compare these files because earlier specs also use this Workspace.
+      const naturalOrder = [...existingFiles, ...drafts.toReversed()]
+      await browser.waitUntil(async () => {
+        const rows = (await readOrder(true)).filter((id) => naturalOrder.includes(id))
+        return rows.length === naturalOrder.length && rows.every((id, index) => id === naturalOrder[index])
+      }, { timeoutMsg: 'the recreated Workspace must show the saved drafts in name order' })
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+      for (const name of existingFiles) rmSync(path.join(effectiveRoot, name), { force: true })
+    }
   })
 
   after(async () => {

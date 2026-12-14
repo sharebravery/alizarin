@@ -44,6 +44,7 @@ import type {
   FolderEntryOpenOutcome,
   LifecycleErrorChoice,
   LifecycleErrorSurface,
+  NewWorkspaceDraft,
   NormalSaveOutcome,
   SaveAsDocumentOutcome,
   TrashActiveDocumentOutcome,
@@ -734,6 +735,7 @@ function App() {
   const lifecycleErrorResolverRef = useRef<((choice: LifecycleErrorChoice) => void) | null>(null)
   const [lifecycleError, setLifecycleError] = useState<LifecycleErrorSurface | null>(null)
   const [lifecycleState, setLifecycleState] = useState<DocumentLifecycleState | null>(null)
+  const [newWorkspaceDraft, setNewWorkspaceDraft] = useState<NewWorkspaceDraft | null>(null)
   const [imageLocationRevision, setImageLocationRevision] = useState(0)
   const imageLocationRevisionRef = useRef(0)
   const imageMoveBarrierRef = useRef<Promise<void> | null>(null)
@@ -1163,7 +1165,10 @@ function App() {
       return
     }
     setLifecycleState(controller.getState())
-    return controller.subscribe(setLifecycleState)
+    return controller.subscribe((state, draft) => {
+      if (draft) setNewWorkspaceDraft(draft)
+      setLifecycleState(state)
+    })
   }, [])
 
   useEffect(() => {
@@ -1882,6 +1887,7 @@ function App() {
         <Sidebar
           isWorkspace={isMain}
           sessionId={lifecycleState?.sessionId ?? null}
+          newWorkspaceDraft={newWorkspaceDraft}
           revealPlan={pendingRevealPlan}
           onRevealHandled={handleRevealHandled}
           onOpenFolderEntry={handleOpenFolderEntry}

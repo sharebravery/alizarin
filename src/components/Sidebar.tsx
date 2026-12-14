@@ -57,6 +57,7 @@ export interface SidebarProps extends FilesSidebarProps {
 
 export function Sidebar({
   sessionId,
+  newWorkspaceDraft,
   revealPlan,
   onRevealHandled,
   onOpenFolderEntry,
@@ -151,6 +152,7 @@ export function Sidebar({
               rootMenuFocusRef={filesTabRef}
               refreshOnFocus={sidebarVisible && sidebarView === 'files'}
               sessionId={sessionId}
+              newWorkspaceDraft={newWorkspaceDraft}
               revealPlan={revealPlan}
               onRevealHandled={onRevealHandled}
               onOpenFolderEntry={onOpenFolderEntry}

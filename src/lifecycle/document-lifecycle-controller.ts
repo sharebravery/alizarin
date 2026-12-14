@@ -48,8 +48,14 @@ export type DocumentLifecycleState = {
     | 'recovery-error'
 }
 
-/** A subscriber invoked with a snapshot of the current lifecycle state. */
-export type DocumentLifecycleListener = (state: DocumentLifecycleState) => void
+/** Presentation hint emitted only with a successfully attached first write. */
+export type NewWorkspaceDraft = { sessionId: string; name: string }
+
+/** Receive lifecycle state and any new Workspace draft attached by that update. */
+export type DocumentLifecycleListener = (
+  state: DocumentLifecycleState,
+  newWorkspaceDraft?: NewWorkspaceDraft,
+) => void
 
 /**
  * Dirty guard user choice, reported back through the presentation seam.
@@ -2852,7 +2858,7 @@ export class DocumentLifecycleController {
             displayPath: result.displayPath,
             saveState: 'idle',
             dirty: isLatestRevision ? false : this.state.dirty,
-          })
+          }, { sessionId: result.sessionId, name: result.displayPath })
           if (isLatestRevision) {
             const idsToClear = new Set<string>()
             if (this.recoveryId !== null) idsToClear.add(this.recoveryId)
@@ -2880,16 +2886,17 @@ export class DocumentLifecycleController {
     }
   }
 
-  private patchState(patch: Partial<DocumentLifecycleState>): void {
+  private patchState(patch: Partial<DocumentLifecycleState>, newWorkspaceDraft?: NewWorkspaceDraft): void {
     this.state = { ...this.state, ...patch }
-    this.emit()
+    this.emit(newWorkspaceDraft)
   }
 
-  private emit(): void {
+  private emit(newWorkspaceDraft?: NewWorkspaceDraft): void {
     const state = this.getState()
     for (const listener of this.listeners) {
       try {
-        listener(state)
+        if (newWorkspaceDraft) listener(state, newWorkspaceDraft)
+        else listener(state)
       } catch {
         /* one broken subscriber must not break the lifecycle observer */
       }
