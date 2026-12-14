@@ -77,7 +77,7 @@ Implement:
 - Rust `PreferencesV1` / `PreferencesState`;
 - theme, text size 13–24/default16, word count OFF, remember-sidebar ON, `sidebar_seed`, next-launch `workspace_folder`;
 - `WorkspaceRuntime.effective_root`, resolved once at startup;
-- default system Documents/Alizarin;
+- default system Documents/Alizarin, with the home directory’s Alizarin folder as a fallback;
 - unavailable configured root → default fallback + typed notice;
 - current effective root immutable after startup;
 - typed `src/platform/preferences` APIs/events;

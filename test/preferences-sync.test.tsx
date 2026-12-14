@@ -204,6 +204,26 @@ describe('Preferences live appearance and cross-window sync (R8A3)', () => {
     expect(mockedReportWindowReady).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the startup Workspace fallback once and lets the user dismiss it', async () => {
+    vi.mocked(platform.preferences.getWorkspaceRuntime).mockResolvedValueOnce({
+      effectiveRoot: '/default/workspace',
+      fallbackNotice: { configuredPath: '/offline/workspace', reason: 'Configured folder unavailable' },
+    })
+
+    act(() => { root.render(<App />) })
+    await flush()
+
+    const notice = container.querySelector('[data-testid="workspace-fallback-notice"]')
+    expect(notice?.querySelector('[role="status"]')?.textContent).toBe(
+      'The selected Workspace folder is unavailable. Using the default Workspace.',
+    )
+    act(() => { notice?.querySelector('button')?.click() })
+    expect(container.querySelector('[data-testid="workspace-fallback-notice"]')).toBeNull()
+
+    act(() => { preferencesChangeListener?.({ ...mockPreferences, theme: 'dark' }) })
+    expect(container.querySelector('[data-testid="workspace-fallback-notice"]')).toBeNull()
+  })
+
   it('handles getPreferences vs onPreferencesChanged race by buffering event and applying over stale snapshot', async () => {
     let resolveGetPreferences: ((p: PreferencesV1) => void) | null = null
     vi.mocked(platform.preferences.getPreferences).mockImplementation(

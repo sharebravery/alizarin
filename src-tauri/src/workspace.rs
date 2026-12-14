@@ -155,10 +155,40 @@ pub fn resolve_default_workspace_dir<R: Runtime>(
 pub fn resolve_default_workspace_dir<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<PathBuf, WorkspaceError> {
-    let doc_dir = app.path().document_dir().map_err(|err| {
+    let documents = app.path().document_dir().map_err(|err| {
         WorkspaceError::resolution_failed(format!("cannot resolve document directory: {err}"))
-    })?;
-    resolve_default_workspace_dir_at(&doc_dir)
+    });
+    resolve_documents_or_home_workspace(documents, || {
+        app.path().home_dir().map_err(|err| {
+            WorkspaceError::resolution_failed(format!("cannot resolve home directory: {err}"))
+        })
+    })
+}
+
+#[cfg(any(test, all(not(feature = "e2e"), not(target_os = "linux"))))]
+fn resolve_documents_or_home_workspace(
+    documents: Result<PathBuf, WorkspaceError>,
+    home: impl FnOnce() -> Result<PathBuf, WorkspaceError>,
+) -> Result<PathBuf, WorkspaceError> {
+    let resolve = |directory: PathBuf| {
+        if !directory.is_absolute() {
+            return Err(WorkspaceError::resolution_failed(format!(
+                "system directory is not absolute: {}",
+                directory.display()
+            )));
+        }
+        resolve_default_workspace_dir_at(&directory)
+    };
+    let documents_error = match documents.and_then(resolve) {
+        Ok(root) => return Ok(root),
+        Err(error) => error,
+    };
+
+    home().and_then(resolve).map_err(|home_error| {
+        WorkspaceError::resolution_failed(format!(
+            "Documents/Alizarin is unavailable ({documents_error}). Home/Alizarin is unavailable ({home_error})."
+        ))
+    })
 }
 
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
@@ -304,6 +334,77 @@ mod tests {
             resolve_linux_default_workspace(None, Some(&home)).unwrap(),
             home.join("Documents/Alizarin")
         );
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    fn test_home() -> PathBuf {
+        let home = std::env::temp_dir().join(format!("alizarin-home-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&home).unwrap();
+        canonicalize_existing(&home).unwrap()
+    }
+
+    #[test]
+    fn default_workspace_prefers_documents_without_resolving_home() {
+        let home = test_home();
+        let documents = home.join("Documents");
+        std::fs::create_dir(&documents).unwrap();
+        let root = resolve_documents_or_home_workspace(Ok(documents.clone()), || {
+            panic!("home must not be resolved when Documents is usable")
+        })
+        .unwrap();
+
+        assert_eq!(root, documents.join("Alizarin"));
+        assert!(root.is_dir());
+        assert!(!home.join("Alizarin").exists());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn default_workspace_falls_back_without_replacing_an_existing_file() {
+        let home = test_home();
+        let documents = home.join("Documents");
+        std::fs::create_dir(&documents).unwrap();
+        let collision = documents.join("Alizarin");
+        std::fs::write(&collision, b"existing file").unwrap();
+        let root = resolve_documents_or_home_workspace(Ok(documents), || Ok(home.clone())).unwrap();
+
+        assert_eq!(root, home.join("Alizarin"));
+        assert!(root.is_dir());
+        assert_eq!(std::fs::read(collision).unwrap(), b"existing file");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn default_workspace_falls_back_when_documents_lookup_fails() {
+        let home = test_home();
+        let documents = Err(WorkspaceError::resolution_failed(
+            "no system document directory",
+        ));
+        let root = resolve_documents_or_home_workspace(documents, || Ok(home.clone())).unwrap();
+
+        assert_eq!(root, home.join("Alizarin"));
+        assert!(root.is_dir());
+        assert!(!home.join("Documents").exists());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn default_workspace_reports_when_no_candidate_can_be_used() {
+        let home = test_home();
+        let documents = home.join("Documents");
+        std::fs::create_dir(&documents).unwrap();
+        let documents_file = documents.join("Alizarin");
+        let home_file = home.join("Alizarin");
+        std::fs::write(&documents_file, b"documents file").unwrap();
+        std::fs::write(&home_file, b"home file").unwrap();
+
+        let error = resolve_documents_or_home_workspace(Ok(documents), || Ok(home.clone()))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Documents/Alizarin is unavailable"));
+        assert!(error.contains("Home/Alizarin is unavailable"));
+        assert_eq!(std::fs::read(documents_file).unwrap(), b"documents file");
+        assert_eq!(std::fs::read(home_file).unwrap(), b"home file");
         std::fs::remove_dir_all(&home).unwrap();
     }
 
