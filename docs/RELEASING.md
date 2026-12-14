@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | CI | Pull requests targeting `main`, pushes to `main`, or manual dispatch | One Linux job runs TypeScript checks, Vitest, the production frontend build and `cargo check --locked --all-targets`. |
 | Platform CI | Manual dispatch | Native macOS and Windows `cargo test --locked`. Both jobs use the default Cargo features and skip the shared frontend setup and checks. |
-| Release | Initial version tag push, or manual dispatch from Actions | Validates versions, builds and verifies the macOS and Windows ZIPs and the Ubuntu preview `.deb`, and keeps the three packages and shared checksum as Actions artifacts for 7 days. Only a tag push to `sharebravery/alizarin` can publish a Release. |
+| Release | Initial version tag push, or manual dispatch from Actions | Validates versions, builds and verifies the macOS disk image, Windows installer and Ubuntu preview `.deb`, and keeps the three packages and shared checksum as Actions artifacts for 7 days. Only a tag push to `sharebravery/alizarin` can publish a Release. |
 | Ubuntu 24.04 preview | Push to `sharebravery/alizarin-ubuntu-lts`, or called by the Release workflow | Builds the native x86_64 production `.deb`, validates the bundle and runs an installed-app smoke test plus a focused WebKitGTK WDIO spec. Artifacts are retained for 90 days. |
 
 For a packaging preview, use **Actions → Release → Run workflow** and select
@@ -28,8 +28,8 @@ verifies it by installing and launching the editor.
    `src-tauri/Cargo.toml`. Update `src-tauri/Cargo.lock` for the new root
    package version and verify the locked build. Check CI on `main` and the
    read-only packaging preview for the same commit before tagging.
-2. Push one new tag for that commit, for example `v0.1.1` or
-   `v0.2.0-rc.1`. Use SemVer with a `v` prefix and no `+build` metadata.
+2. Push one new tag for that commit, for example `v1.0.0` or
+   `v1.1.0-rc.1`. Use SemVer with a `v` prefix and no `+build` metadata.
    Keep version tags fixed. Where available, configure a GitHub tag ruleset
    for `v*` that restricts updates and deletions. GitHub's immutable releases
    setting can protect a published release's tag and assets.
@@ -57,8 +57,8 @@ active publisher to stop before editing an unfinished draft.
 
 ## Assets and platform coverage
 
-The release contains `Alizarin-vX.Y.Z-macos-arm64-adhoc.zip`,
-`Alizarin-vX.Y.Z-windows-x64.zip`, `Alizarin-vX.Y.Z-ubuntu-24.04-amd64.deb`
+Starting with v1.0.0, the release contains `Alizarin-vX.Y.Z-macos-arm64.dmg`,
+`Alizarin-vX.Y.Z-windows-x64-setup.exe`, `Alizarin-vX.Y.Z-ubuntu-24.04-amd64.deb`
 and `SHA256SUMS`. Each package includes the project license and third-party
 notices. When downloading one platform, compare the hash of that package
 with its line in `SHA256SUMS`. To verify all three packages at once on macOS,
@@ -67,10 +67,11 @@ place them beside the checksum file and run
 
 ### macOS arm64
 
-The ZIP contains `Alizarin.app`.
-The workflow strictly verifies the app's ad hoc signature before archiving
-and after extraction. The signature has no Apple Developer ID or notarization
-ticket. If Gatekeeper warns or blocks the downloaded app, see
+Open the DMG and drag `Alizarin.app` to Applications. The image also contains
+the project license and third-party notices. The workflow strictly verifies
+the app's ad hoc signature before creating the image and again from the
+mounted image. The signature has no Apple Developer ID or notarization ticket.
+If Gatekeeper warns or blocks the downloaded app, see
 [Apple's guidance](https://support.apple.com/en-us/102445) or
 [build from source](../README.md#preview-or-run-locally).
 [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing)
@@ -84,21 +85,21 @@ same packaging script as CI after `pnpm install --frozen-lockfile`:
 ```sh
 rustup target add aarch64-apple-darwin
 rustup component add rust-docs
-cargo install cargo-about --version 0.9.3 --locked
+cargo install cargo-about --version 0.9.3 --locked --features cli
 output="$(mktemp -d)"
 CARGO_TARGET_DIR="$output/target.noindex" bash .github/scripts/package-macos.sh \
-  v0.1.1 "$output/files"
+  v1.0.0 "$output/files"
 ```
 
 Use the version checked into your branch. The temporary directory contains the
-build and ZIP.
+build and DMG.
 
 ### Windows x64
 
-Extract the ZIP and open `Alizarin-vX.Y.Z-windows-x64-setup.exe`. The NSIS
-installer installs for the current account. It downloads Microsoft's
-Evergreen WebView2 bootstrapper if the runtime is missing. SmartScreen may
-warn about the unsigned installer.
+Open `Alizarin-vX.Y.Z-windows-x64-setup.exe`. The NSIS installer installs
+Alizarin and its license notices for the current account. It downloads
+Microsoft's Evergreen WebView2 bootstrapper if the runtime is missing.
+SmartScreen may warn about the unsigned installer.
 [Tauri Windows Installer](https://v2.tauri.app/distribute/windows-installer/) ·
 [Tauri bundle configuration](https://v2.tauri.app/reference/config/#nsisinstallermode) ·
 [Rust MSVC targets](https://doc.rust-lang.org/stable/rustc/platform-support/windows-msvc.html) ·
@@ -106,11 +107,11 @@ warn about the unsigned installer.
 
 The release job runs `cargo check --locked --all-targets` for
 `x86_64-pc-windows-msvc` and builds the production NSIS package using the
-frozen pnpm and Cargo locks. It silently installs the built ZIP in a temporary directory before upload.
-The assembly job downloads the uploaded ZIP by artifact ID after the
-Windows job completes. The job verifies the NSIS setup
-version, current-user registration, WebView2 Runtime registration, and
-the installed x64 executable's version and hash against the NSIS payload.
+frozen pnpm and Cargo locks. It runs the built installer silently in a
+temporary directory before upload. It verifies the NSIS setup version,
+current-user registration, WebView2 Runtime registration, and the installed
+x64 executable's version and hash against the NSIS payload. The assembly job
+downloads the uploaded installer by artifact ID after the Windows job completes.
 When the runner has an
 interactive desktop, it checks the installed WebView2 editor window and
 normal process exit. See the Windows job log for the recorded outcome.

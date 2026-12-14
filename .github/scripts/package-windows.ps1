@@ -16,14 +16,10 @@ $stage = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]
 Push-Location (Join-Path $PSScriptRoot '../..')
 try {
     node .github/scripts/check-release.mjs $Tag
-    pnpm tauri build --ci --target $target --bundles nsis -- --locked
+    pnpm tauri build --ci --target $target --no-bundle -- --locked
 
-    $version = $Tag.Substring(1)
-    $installer = "src-tauri/target/$target/release/bundle/nsis/Alizarin_${version}_x64-setup.exe"
-    $distribution = New-Item -ItemType Directory -Path (Join-Path $stage 'distribution')
-    $notices = New-Item -ItemType Directory -Path (Join-Path $distribution.FullName 'Third-Party-Notices')
-    Copy-Item $installer (Join-Path $distribution.FullName "Alizarin-$Tag-windows-x64-setup.exe")
-    Copy-Item LICENSE $distribution.FullName
+    $notices = New-Item -ItemType Directory -Path (Join-Path $stage 'Third-Party-Notices')
+    Copy-Item LICENSE $stage
     Copy-Item -Path @(
         'licenses/SHADCN.txt'
         'licenses/FORMAT.txt'
@@ -40,8 +36,19 @@ try {
         --target $target --locked --fail --features tauri/custom-protocol `
         --output-file (Join-Path $notices.FullName 'native-licenses.md') licenses/native-licenses.hbs
 
-    Compress-Archive -Path (Join-Path $distribution.FullName '*') `
-        -DestinationPath (Join-Path $outputDirectory "Alizarin-$Tag-windows-x64.zip")
+    $resources = @{}
+    $resources[(Join-Path $stage 'LICENSE')] = 'LICENSE'
+    foreach ($notice in Get-ChildItem -LiteralPath $notices.FullName -File) {
+        $resources[$notice.FullName] = "Third-Party-Notices/$($notice.Name)"
+    }
+    $config = Join-Path $stage 'tauri.conf.json'
+    @{ bundle = @{ resources = $resources } } | ConvertTo-Json -Depth 4 |
+        Set-Content -LiteralPath $config -Encoding utf8NoBOM
+    pnpm tauri bundle --ci --target $target --bundles nsis --config $config
+
+    $version = $Tag.Substring(1)
+    $installer = "src-tauri/target/$target/release/bundle/nsis/Alizarin_${version}_x64-setup.exe"
+    Copy-Item -LiteralPath $installer -Destination (Join-Path $outputDirectory "Alizarin-$Tag-windows-x64-setup.exe")
 } finally {
     Pop-Location
     Remove-Item -LiteralPath $stage -Recurse -Force
