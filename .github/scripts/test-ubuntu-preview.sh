@@ -305,14 +305,18 @@ ingress)
   test "$(owner)" = "$instance"
   warm_next="$fixture/warm/另一个 note.md"
   printf '# Another Warm Markdown\n' > "$warm_next"
-  gio launch "$desktop" "$warm_next" "$cold" >> "$app_log" 2>&1
+  # The external-open FIFO handles the existing owner before the new file.
+  # Observing the new file then confirms the duplicate request has drained.
+  gio launch "$desktop" "$cold" "$warm_next" >> "$app_log" 2>&1
   wait_for "Warm GIO desktop launch routed a new file into the existing process." opened "$warm_next"
   test "$(owner)" = "$instance"
   wait_for "The four Markdown windows were visible before closing." app_window_count 4
-  for ((i = 0; i < 4; i++)); do
-    window="$(app_window)"
-    xdotool windowactivate --sync "$window"
-    close_active
+  window_ids="$(xdotool search --onlyvisible --name '^Alizarin$')"
+  mapfile -t windows <<< "$window_ids"
+  test "${#windows[@]}" -eq 4
+  # A global Alt+F4 can close a different window when focus changes.
+  for window in "${windows[@]}"; do
+    wmctrl -ic "$window"
     wait_for "The requested Markdown window closed." window_closed "$window"
   done
   wait_for "Closing file windows released the live single-instance bus name." app_stopped
