@@ -957,6 +957,57 @@ describe('FilesSidebar', () => {
     expect(document.querySelector('[data-testid="files-inline-editor"]')).toBeNull()
   })
 
+  it('leaves Enter and Escape to the IME before committing an inline name', async () => {
+    mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'folder_snapshot') {
+        return { kind: 'ready', displayName: 'Alizarin', activeEntryId: null }
+      }
+      if (cmd === 'list_folder_children') {
+        return { kind: 'children', children: ROOT_A_CHILDREN }
+      }
+      return { kind: 'none' }
+    })
+    const onRenameEntry = vi.fn().mockResolvedValue({ kind: 'unchanged', entryId: 'a.md' })
+    renderSidebar(() => Promise.resolve({ kind: 'canceled' }), null, { onRenameEntry })
+    await flush()
+
+    act(() => contextMenu(fileRow('a.md')!))
+    await flush()
+    act(() => menuItem('Rename')?.click())
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="files-inline-editor"] input')!
+
+    const onWindowKeyDown = vi.fn()
+    window.addEventListener('keydown', onWindowKeyDown)
+    try {
+      function composeKey(code: KeyboardEventInit) {
+        const event = new KeyboardEvent('keydown', { ...code, bubbles: true, cancelable: true })
+        act(() => { input.dispatchEvent(event) })
+        expect(event.defaultPrevented).toBe(false)
+        expect(onRenameEntry).not.toHaveBeenCalled()
+        expect(document.querySelector('[data-testid="files-inline-editor"] input')).toBe(input)
+      }
+
+      composeKey({ key: 'Enter', isComposing: true })
+      act(() => { input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })) })
+      act(() => setInputValue(input, 'zhong'))
+      composeKey({ key: 'Enter' })
+      composeKey({ key: 'Escape' })
+      act(() => {
+        setInputValue(input, '中文')
+        input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' }))
+      })
+      composeKey({ key: 'Enter', keyCode: 229 })
+      expect(onWindowKeyDown).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('keydown', onWindowKeyDown)
+    }
+
+    act(() => key(input, 'Enter'))
+    await flush()
+    expect(onRenameEntry).toHaveBeenCalledExactlyOnceWith('a.md', '中文.md')
+  })
+
   it('normalizes Markdown file rename: appends .md if missing, preserves .markdown, and rejects other extensions with zero rename calls', async () => {
     mockedInvoke.mockImplementation((cmd: string) => {
       if (cmd === 'folder_snapshot') {
