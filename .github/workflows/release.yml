@@ -131,6 +131,16 @@ jobs:
           targets: x86_64-pc-windows-msvc
           components: rust-docs
 
+      - name: Cache Windows Rust dependencies
+        if: github.repository == 'sharebravery/alizarin'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          key: windows-2025-x86_64-pc-windows-msvc
+          cache-bin: false
+          cache-workspace-crates: false
+          save-if: ${{ github.event_name == 'workflow_dispatch' }}
+
       - name: Install native license reporter
         run: |
           $directory = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/cargo-about"

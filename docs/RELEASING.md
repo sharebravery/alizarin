@@ -15,6 +15,13 @@ shared `SHA256SUMS`. The workflow builds on `macos-15` (Apple Silicon),
 `windows-2025` (x64) and `ubuntu-24.04` (amd64).
 [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
+Run the publish candidate's preview on `main` to warm the Windows Rust
+cache. A successful manual preview saves compiled dependencies, and the tag
+build restores a compatible cache from the default branch. Each tag build
+compiles Alizarin from the validated checkout, creates a fresh installer, and
+verifies it by installing and launching the editor.
+[GitHub Actions cache scope](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)
+
 ## Publish a version
 
 1. Set the same version in `package.json`, `src-tauri/tauri.conf.json` and
