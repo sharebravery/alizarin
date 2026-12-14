@@ -72,7 +72,7 @@ export type OpenInNewWindowSeam = (entryId: string) => void | Promise<void>
 
 export type FilesSidebarProps = {
   sessionId: string | null
-  newWorkspaceDraft?: NewWorkspaceDraft | null
+  subscribeToWorkspaceDrafts?: (onDraft: (draft: NewWorkspaceDraft) => void) => (() => void) | undefined
   isWorkspace?: boolean
   onNewDocument?: () => void
   revealPlan?: import('@/platform/windows').WorkspaceRevealPlan | null
@@ -262,7 +262,7 @@ export function FilesSidebar({
   rootMenuFocusRef,
   refreshOnFocus = false,
   sessionId,
-  newWorkspaceDraft,
+  subscribeToWorkspaceDrafts,
   isWorkspace = false,
   onNewDocument,
   revealPlan,
@@ -278,10 +278,9 @@ export function FilesSidebar({
   const rootMenuFocus = useFilesMenuFocus(rootMenuFocusRef)
   const [folder, setFolder] = useState<OpenedFolder | null>(null)
   const folderRef = useRef<OpenedFolder | null>(null)
-  const latestDraftRef = useRef<NewWorkspaceDraft | null>(null)
-  const handledDraftRef = useRef<string | null>(null)
+  const pendingDraftsRef = useRef<readonly NewWorkspaceDraft[]>([])
+  const latestDraftSessionRef = useRef<string | null>(null)
   const draftOrderRef = useRef<readonly string[]>([])
-  latestDraftRef.current = isWorkspace ? newWorkspaceDraft ?? null : null
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [childrenByParent, setChildrenByParent] = useState<
     ReadonlyMap<string, FolderChild[]>
@@ -362,7 +361,7 @@ export function FilesSidebar({
       canPublishQuietly?: () => boolean,
     ): Promise<FolderChild[] | null> => {
       const request = Symbol()
-      const draft = parentId === null ? latestDraftRef.current : null
+      const drafts = parentId === null ? pendingDraftsRef.current : []
       branchRequestRef.current.set(parentId, request)
       const ownsRequest = () => generationRef.current === generation && branchRequestRef.current.get(parentId) === request
       const canPublish = () => ownsRequest() && (canPublishQuietly?.() ?? true)
@@ -387,20 +386,19 @@ export function FilesSidebar({
         if (parentId === null) {
           const current = folderRef.current
           let children = result.children
-          const firstWrite = draft && draft === latestDraftRef.current && draft.sessionId !== handledDraftRef.current
-            ? draft
-            : null
-          if (draftOrderRef.current.length > 0 || firstWrite) {
+          if (draftOrderRef.current.length > 0 || drafts.length > 0) {
             const files = children.filter((child) => child.kind === 'file')
             const filesById = new Map(files.map((child) => [child.id, child]))
-            let recent = draftOrderRef.current.flatMap((id) => filesById.get(id) ?? [])
-            if (firstWrite) {
-              handledDraftRef.current = firstWrite.sessionId
-              const created = files.find((child) => child.name === firstWrite.name)
-              if (created) recent = [created, ...recent.filter((child) => child.id !== created.id)]
-            }
-            draftOrderRef.current = recent.map((child) => child.id)
-            const prioritized = new Set(draftOrderRef.current)
+            // Resolve presentation basenames to rows in this authoritative listing.
+            const filesByName = new Map(files.map((child) => [child.name, child]))
+            const recent = [...new Set([
+              ...drafts.flatMap((draft) => filesByName.get(draft.name) ?? []),
+              ...draftOrderRef.current.flatMap((id) => filesById.get(id) ?? []),
+            ])]
+            const handled = new Set(drafts.map((draft) => draft.sessionId))
+            pendingDraftsRef.current = pendingDraftsRef.current.filter((draft) => !handled.has(draft.sessionId))
+            const prioritized = new Set(recent.map((child) => child.id))
+            draftOrderRef.current = [...prioritized]
             children = [...recent, ...children.filter((child) => !prioritized.has(child.id))]
           }
           if (current !== null && !sameFolderChildren(current.children, children)) {
@@ -577,7 +575,8 @@ export function FilesSidebar({
       generationRef.current += 1
       branchRequestRef.current.clear()
       draftOrderRef.current = []
-      handledDraftRef.current = latestDraftRef.current?.sessionId ?? null
+      pendingDraftsRef.current = []
+      latestDraftSessionRef.current = null
       folderRef.current = next
       setFolder(next)
       setActiveEntryId(null)
@@ -663,14 +662,26 @@ export function FilesSidebar({
     }
   }, [revealPlan])
 
+  useEffect(() => {
+    if (!isWorkspace || !subscribeToWorkspaceDrafts) return
+    return subscribeToWorkspaceDrafts((draft) => {
+      latestDraftSessionRef.current = draft.sessionId
+      pendingDraftsRef.current = [draft, ...pendingDraftsRef.current]
+      if (folderRef.current === null) return
+      const reveal = pendingRevealPlanRef.current
+      if (reveal) void executeRevealPlanRef.current(reveal)
+      else void refreshParent(null)
+    })
+  }, [isWorkspace, refreshParent, subscribeToWorkspaceDrafts])
+
   const previousSessionRef = useRef(sessionId)
   useEffect(() => {
     const fromUntitled = previousSessionRef.current === null && sessionId !== null
     previousSessionRef.current = sessionId
 
-    // First edit can create a root file while Files is already open. A normal
-    // save keeps its session, so it never needs another directory read.
-    if (isWorkspace && fromUntitled && folderRef.current !== null) {
+    // An explicit first write already refreshes the root through its event.
+    // Other transitions out of Untitled (such as Save As) keep the existing refresh.
+    if (isWorkspace && fromUntitled && sessionId !== latestDraftSessionRef.current && folderRef.current !== null) {
       const reveal = pendingRevealPlanRef.current
       if (reveal) void executeRevealPlanRef.current(reveal)
       else void refreshParent(null)

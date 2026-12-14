@@ -14,7 +14,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
 import { SidebarProvider } from '../src/components/ui/sidebar'
 import { FilesSidebar, type FilesSidebarProps } from '../src/components/FilesSidebar'
-import type { FolderEntryOpenOutcome } from '../src/lifecycle/document-lifecycle-controller'
+import type { FolderEntryOpenOutcome, NewWorkspaceDraft } from '../src/lifecycle/document-lifecycle-controller'
 import type { FolderChild, ListFolderChildrenResult } from '../src/platform'
 import { applyPlatformHint } from '../src/lib/platform-hint'
 
@@ -49,7 +49,7 @@ let onRecoveryError: ReturnType<typeof vi.fn>
 
 type SidebarCallbacks = {
   isWorkspace?: boolean
-  newWorkspaceDraft?: FilesSidebarProps['newWorkspaceDraft']
+  subscribeToWorkspaceDrafts?: FilesSidebarProps['subscribeToWorkspaceDrafts']
   refreshOnFocus?: boolean
   onRenameEntry?: ReturnType<typeof vi.fn>
   onMoveEntry?: ReturnType<typeof vi.fn>
@@ -84,7 +84,7 @@ function renderSidebar(
       <SidebarProvider>
         <FilesSidebar
           isWorkspace={callbacks.isWorkspace}
-          newWorkspaceDraft={callbacks.newWorkspaceDraft}
+          subscribeToWorkspaceDrafts={callbacks.subscribeToWorkspaceDrafts}
           refreshOnFocus={callbacks.refreshOnFocus}
           sessionId={sessionId}
           revealPlan={callbacks.revealPlan}
@@ -201,6 +201,24 @@ function fileRow(entryId: string): HTMLElement | null {
     [...document.querySelectorAll<HTMLElement>('[data-testid="file-row"]')]
       .find((row) => row.dataset.entryId === entryId) ?? null
   )
+}
+
+function workspaceDraftEvents() {
+  const listeners = new Set<(draft: NewWorkspaceDraft) => void>()
+  return {
+    subscribeToWorkspaceDrafts: (listener: (draft: NewWorkspaceDraft) => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    emit: (draft: NewWorkspaceDraft) => {
+      act(() => { listeners.forEach((listener) => listener(draft)) })
+    },
+  }
+}
+
+function filesTreeOrder() {
+  return [...document.querySelectorAll<HTMLElement>('[data-testid="files-tree"] [data-entry-id]')]
+    .map((row) => row.dataset.entryId)
 }
 
 function folderRow(entryId: string): HTMLElement | null {
@@ -374,7 +392,8 @@ describe('FilesSidebar', () => {
       throw new Error(String(cmd))
     })
     const open = vi.fn().mockResolvedValue({ kind: 'completed' })
-    const workspace = { isWorkspace: true }
+    const drafts = workspaceDraftEvents()
+    const workspace = { isWorkspace: true, subscribeToWorkspaceDrafts: drafts.subscribeToWorkspaceDrafts }
     if (!pending) initial.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
     renderSidebar(open, null, workspace)
     await flush()
@@ -383,25 +402,53 @@ describe('FilesSidebar', () => {
 
     saved = true
     activeEntry = draft.id
-    const newWorkspaceDraft = { sessionId: 'first-session', name: draft.name }
-    renderSidebar(open, 'first-session', { ...workspace, newWorkspaceDraft })
+    drafts.emit({ sessionId: 'first-session', name: draft.name })
+    renderSidebar(open, 'first-session', workspace)
     await flush()
     initial.resolve({ kind: 'children', children: ROOT_A_CHILDREN })
     await flush()
     expect(fileRow(draft.id)?.getAttribute('aria-current')).toBe('true')
-    const order = () => [...document.querySelectorAll<HTMLElement>('[data-testid="files-tree"] [data-entry-id]')].map((row) => row.dataset.entryId)
-    expect(order()).toEqual([draft.id, 'sub', 'a.md'])
+    expect(filesTreeOrder()).toEqual([draft.id, 'sub', 'a.md'])
     expect(list).toHaveBeenCalledTimes(2)
 
-    renderSidebar(open, 'first-session', { ...workspace, newWorkspaceDraft })
+    renderSidebar(open, 'first-session', workspace)
     await flush()
     expect(list).toHaveBeenCalledTimes(2)
     expect(open).not.toHaveBeenCalled()
 
     activeEntry = 'a.md'
-    renderSidebar(open, 'opened-existing', { ...workspace, newWorkspaceDraft })
+    renderSidebar(open, 'opened-existing', workspace)
     await flush()
-    expect(order()).toEqual([draft.id, 'sub', 'a.md'])
+    expect(filesTreeOrder()).toEqual([draft.id, 'sub', 'a.md'])
+  })
+
+  it('puts both new drafts first if the first listing is superseded', async () => {
+    const first = { id: 'Untitled.md', name: 'Untitled.md', kind: 'file' } as const
+    const second = { id: 'Untitled 2.md', name: 'Untitled 2.md', kind: 'file' } as const
+    const delayed = deferred<ListFolderChildrenResult>()
+    const list = vi.fn()
+      .mockResolvedValueOnce({ kind: 'children', children: ROOT_A_CHILDREN })
+      .mockReturnValueOnce(delayed.promise)
+      .mockResolvedValueOnce({ kind: 'children', children: [...ROOT_A_CHILDREN, first, second] })
+    mockedInvoke.mockImplementation(async (cmd) => {
+      if (cmd === 'folder_snapshot') return { kind: 'ready', displayName: 'Workspace', activeEntryId: null }
+      if (cmd === 'list_folder_children') return list()
+      throw new Error(String(cmd))
+    })
+    const open = vi.fn().mockResolvedValue({ kind: 'completed' })
+    const drafts = workspaceDraftEvents()
+    renderSidebar(open, 'previous-session', { isWorkspace: true, subscribeToWorkspaceDrafts: drafts.subscribeToWorkspaceDrafts })
+    await flush()
+    expect(filesTreeOrder()).toEqual(['sub', 'a.md'])
+
+    // Neither event relies on React rendering an intermediate Untitled session.
+    drafts.emit({ sessionId: 'first-session', name: first.name })
+    drafts.emit({ sessionId: 'second-session', name: second.name })
+    await flush()
+    expect(filesTreeOrder()).toEqual([second.id, first.id, 'sub', 'a.md'])
+    delayed.resolve({ kind: 'children', children: [...ROOT_A_CHILDREN, first] })
+    await flush()
+    expect(filesTreeOrder()).toEqual([second.id, first.id, 'sub', 'a.md'])
   })
 
   it('routes file clicks through the lifecycle callback and shows entry errors compactly', async () => {
