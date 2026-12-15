@@ -3436,6 +3436,8 @@ describe('DocumentLifecycleController default workspace first-edit materializati
   it('first user edit triggers materializeUntitled and attaches session on success', async () => {
     const controller = new DocumentLifecycleController()
     const { port, emitUserEdit } = makePort('# New Title\n')
+    const listener = vi.fn()
+    controller.subscribe(listener)
     controller.bindDocumentPort(port)
 
     emitUserEdit()
@@ -3450,6 +3452,9 @@ describe('DocumentLifecycleController default workspace first-edit materializati
 
     await flush()
 
+    expect(listener.mock.calls.filter(([, draft]) => draft).map(([, draft]) => draft)).toEqual([
+      { sessionId: 'session-materialized-1', name: 'Untitled.md' },
+    ])
     expect(mockedMaterializeUntitled).toHaveBeenCalledTimes(1)
     expect(mockedMaterializeUntitled).toHaveBeenCalledWith('# New Title\n')
     expect(controller.getState()).toMatchObject({

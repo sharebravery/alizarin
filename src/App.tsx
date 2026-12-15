@@ -44,6 +44,7 @@ import type {
   FolderEntryOpenOutcome,
   LifecycleErrorChoice,
   LifecycleErrorSurface,
+  NewWorkspaceDraft,
   NormalSaveOutcome,
   SaveAsDocumentOutcome,
   TrashActiveDocumentOutcome,
@@ -1163,8 +1164,13 @@ function App() {
       return
     }
     setLifecycleState(controller.getState())
-    return controller.subscribe(setLifecycleState)
+    return controller.subscribe((state) => setLifecycleState(state))
   }, [])
+
+  const subscribeToWorkspaceDrafts = useCallback((onDraft: (draft: NewWorkspaceDraft) => void) =>
+    controllerRef.current?.subscribe((_state, draft) => {
+      if (draft) onDraft(draft)
+    }), [])
 
   useEffect(() => {
     controllerRef.current?.bindLifecycleErrorPresenter((surface) => {
@@ -1882,6 +1888,7 @@ function App() {
         <Sidebar
           isWorkspace={isMain}
           sessionId={lifecycleState?.sessionId ?? null}
+          subscribeToWorkspaceDrafts={subscribeToWorkspaceDrafts}
           revealPlan={pendingRevealPlan}
           onRevealHandled={handleRevealHandled}
           onOpenFolderEntry={handleOpenFolderEntry}

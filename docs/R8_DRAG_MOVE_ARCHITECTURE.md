@@ -68,7 +68,7 @@ External filesystem races are typed failures. The tree refreshes from authoritat
 - folder → folder/root;
 - invalid targets do not show a valid drop affordance;
 - successful drop refreshes affected source/destination branches;
-- filesystem sort order remains authoritative.
+- filesystem sort order remains authoritative for the affected branches, with the main Workspace root's first-write presentation defined in [R6 Files Sidebar](R6_FOLDER_SIDEBAR.md).
 
 No multi-select drag, copy-drag, external Finder/Explorer import, drag-out export or manual ordering is part of R8.
 
