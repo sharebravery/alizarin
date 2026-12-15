@@ -1,6 +1,6 @@
 [package]
 name = "alizarin"
-version = "1.0.0"
+version = "1.0.1"
 description = "Alizarin - local-first Markdown desktop editor"
 authors = ["Alizarin Authors"]
 repository = "https://github.com/sharebravery/alizarin"

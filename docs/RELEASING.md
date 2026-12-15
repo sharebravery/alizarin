@@ -28,7 +28,7 @@ verifies it by installing and launching the editor.
    `src-tauri/Cargo.toml`. Update `src-tauri/Cargo.lock` for the new root
    package version and verify the locked build. Check CI on `main` and the
    read-only packaging preview for the same commit before tagging.
-2. Push one new tag for that commit, for example `v1.0.0` or
+2. Push one new tag for that commit, for example `v1.0.1` or
    `v1.1.0-rc.1`. Use SemVer with a `v` prefix and no `+build` metadata.
    Keep version tags fixed. Where available, configure a GitHub tag ruleset
    for `v*` that restricts updates and deletions. GitHub's immutable releases
@@ -88,7 +88,7 @@ rustup component add rust-docs
 cargo install cargo-about --version 0.9.3 --locked --features cli
 output="$(mktemp -d)"
 CARGO_TARGET_DIR="$output/target.noindex" bash .github/scripts/package-macos.sh \
-  v1.0.0 "$output/files"
+  v1.0.1 "$output/files"
 ```
 
 Use the version checked into your branch. The temporary directory contains the

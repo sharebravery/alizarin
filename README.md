@@ -48,14 +48,14 @@ Each package includes the MIT license and third-party notices.
 [GitHub Releases](https://github.com/sharebravery/alizarin/releases)
 
 - **macOS 14+ on Apple Silicon**. Download the `macos-arm64.dmg` asset.
-  Compute the hash with `shasum -a 256 ./Alizarin-v1.0.0-macos-arm64.dmg`.
+  Compute the hash with `shasum -a 256 ./Alizarin-v1.0.1-macos-arm64.dmg`.
   Open the disk image and drag `Alizarin.app` to Applications. The app is
   ad hoc signed without Developer ID or Apple notarization, so Gatekeeper
   may warn or block it.
   [Apple's guidance on downloaded apps](https://support.apple.com/en-us/102445)
-- **Windows 11 x64**. Download `Alizarin-v1.0.0-windows-x64-setup.exe`.
+- **Windows 11 x64**. Download `Alizarin-v1.0.1-windows-x64-setup.exe`.
   Compute its hash in PowerShell with
-  `Get-FileHash -LiteralPath ./Alizarin-v1.0.0-windows-x64-setup.exe -Algorithm SHA256`.
+  `Get-FileHash -LiteralPath ./Alizarin-v1.0.1-windows-x64-setup.exe -Algorithm SHA256`.
   Open the installer to install for your account.
   Setup needs an internet connection to install Microsoft's Evergreen WebView2
   Runtime if it is missing. The installer is unsigned, so SmartScreen may warn.
@@ -67,12 +67,12 @@ Use your download's version in the filenames above.
 
 The Linux preview targets **Ubuntu 24.04 Desktop on x86_64 (amd64)**. Download
 the `.deb` and `SHA256SUMS` from the same release. In this example, change
-`v1.0.0` to match the version you downloaded.
+`v1.0.1` to match the version you downloaded.
 [GitHub Releases](https://github.com/sharebravery/alizarin/releases)
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
-sudo apt install ./Alizarin-v1.0.0-ubuntu-24.04-amd64.deb
+sudo apt install ./Alizarin-v1.0.1-ubuntu-24.04-amd64.deb
 ```
 
 Use **Open With → Alizarin** for local Markdown files. The default Workspace is

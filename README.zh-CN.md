@@ -25,21 +25,21 @@ Alizarin 是一款用于 Markdown 写作的桌面编辑器。打开就能开始�
 从同一个发布版本下载安装包和 `SHA256SUMS`。安装前，计算安装包的 SHA-256，并与 `SHA256SUMS` 中对应的值核对。各平台的安装包均附带 MIT 许可证和第三方声明。
 [GitHub Releases](https://github.com/sharebravery/alizarin/releases)
 
-- **Apple Silicon 芯片的 Mac，macOS 14 或更高版本**。下载 `macos-arm64.dmg`，运行 `shasum -a 256 ./Alizarin-v1.0.0-macos-arm64.dmg` 计算哈希值。打开磁盘映像，将 `Alizarin.app` 拖入「应用程序」。应用使用 ad hoc 签名，没有 Developer ID 签名或 Apple 公证，Gatekeeper 可能会提示或阻止打开。
+- **Apple Silicon 芯片的 Mac，macOS 14 或更高版本**。下载 `macos-arm64.dmg`，运行 `shasum -a 256 ./Alizarin-v1.0.1-macos-arm64.dmg` 计算哈希值。打开磁盘映像，将 `Alizarin.app` 拖入「应用程序」。应用使用 ad hoc 签名，没有 Developer ID 签名或 Apple 公证，Gatekeeper 可能会提示或阻止打开。
   [Apple 关于打开下载应用的说明](https://support.apple.com/en-us/102445)
-- **Windows 11 x64**。下载 `Alizarin-v1.0.0-windows-x64-setup.exe`，先在 PowerShell 中运行 `Get-FileHash -LiteralPath ./Alizarin-v1.0.0-windows-x64-setup.exe -Algorithm SHA256` 计算哈希值，再打开安装程序，为当前账户安装。如果缺少 Microsoft Evergreen WebView2 Runtime，安装程序需要联网安装它。安装程序未签名，SmartScreen 可能会发出警告。
+- **Windows 11 x64**。下载 `Alizarin-v1.0.1-windows-x64-setup.exe`，先在 PowerShell 中运行 `Get-FileHash -LiteralPath ./Alizarin-v1.0.1-windows-x64-setup.exe -Algorithm SHA256` 计算哈希值，再打开安装程序，为当前账户安装。如果缺少 Microsoft Evergreen WebView2 Runtime，安装程序需要联网安装它。安装程序未签名，SmartScreen 可能会发出警告。
   [Microsoft WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
 
 请将以上命令中的版本号换成实际下载的版本。
 
 ### Ubuntu 预览
 
-预览面向 **Ubuntu 24.04 Desktop x86_64（amd64）**。从同一个发布版本下载 `.deb` 和 `SHA256SUMS`。示例中的 `v1.0.0` 请换成实际下载的版本。
+预览面向 **Ubuntu 24.04 Desktop x86_64（amd64）**。从同一个发布版本下载 `.deb` 和 `SHA256SUMS`。示例中的 `v1.0.1` 请换成实际下载的版本。
 [GitHub Releases](https://github.com/sharebravery/alizarin/releases)
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
-sudo apt install ./Alizarin-v1.0.0-ubuntu-24.04-amd64.deb
+sudo apt install ./Alizarin-v1.0.1-ubuntu-24.04-amd64.deb
 ```
 
 在文件管理器中用 **打开方式 → Alizarin** 打开本地 Markdown 文件。默认工作区优先使用「文档」文件夹下的 `Alizarin`，不可用时使用 `~/Alizarin`。可在 **设置 → 工作区文件夹** 中选择下次启动时使用的目录。运行 `sudo apt remove alizarin` 卸载。
