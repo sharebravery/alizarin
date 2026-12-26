@@ -225,6 +225,32 @@ describe('UI Foundation checkpoint in the real Tauri app', () => {
     await browser.saveScreenshot('/tmp/alizarin-ui-titlebar.png')
   })
 
+  it('zooms and restores the macOS window from the titlebar drag region', async function () {
+    if (process.platform !== 'darwin') this.skip()
+
+    await waitForEditor()
+    const original = await readViewport()
+    const title = await $('[data-testid="titlebar-doc-name"]')
+    const doubleClick = () => browser.execute((target: HTMLElement) => {
+      // Drive WKWebView's titlebar event handler and let Tauri resize the native window.
+      const init = { bubbles: true, button: 0, detail: 2 }
+      target.dispatchEvent(new MouseEvent('mousedown', init))
+      target.dispatchEvent(new MouseEvent('mouseup', init))
+    }, title)
+
+    await doubleClick()
+    await browser.waitUntil(async () => {
+      const viewport = await readViewport()
+      return viewport.width > original.width || viewport.height > original.height
+    }, { timeoutMsg: 'double-clicking the titlebar should zoom the window' })
+
+    await doubleClick()
+    await browser.waitUntil(async () => {
+      const viewport = await readViewport()
+      return viewport.width === original.width && viewport.height === original.height
+    }, { timeoutMsg: 'double-clicking again should restore the window' })
+  })
+
   it('opens the overflow menu with the writing commands, Alizarin styling, and closes on Escape', async () => {
     await openOverflowMenu()
 
