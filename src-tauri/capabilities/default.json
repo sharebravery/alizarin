@@ -5,6 +5,7 @@
   "windows": ["main", "editor-*"],
   "permissions": [
     "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
     "core:window:allow-destroy",
     "core:window:allow-get-all-windows",
     "core:window:allow-set-focus",
