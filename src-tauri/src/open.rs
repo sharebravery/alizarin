@@ -29,6 +29,7 @@
 // privileged side and only its resolved selection reaches this core
 // (DOCUMENT_LIFECYCLE.md §8).
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
@@ -39,7 +40,10 @@ use crate::documents::{
     DocumentOpKind, DocumentOpPhase, Documents, DocumentsError, FileSession, PendingDocumentOp,
     PendingFileCandidate, WindowLabel,
 };
-use crate::files::{canonicalize_existing, read_markdown, FileError};
+use crate::files::{
+    canonicalize_existing, decode_markdown, read_markdown, scoped, FileError, ReadMarkdown,
+};
+use crate::quit::{WindowInstanceId, WindowRouteAdmission};
 use crate::state::AppState;
 
 /// Typed outcome of an Open prepare (DOCUMENT_LIFECYCLE.md §13).
@@ -73,6 +77,25 @@ pub enum OpenDocumentResult {
     /// Another window already holds a pending final-target reservation for
     /// the same canonical path.
     Busy { display_path: String },
+}
+
+/// Focus checks only consult the active file in the calling window.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum DocumentReloadResult {
+    Unchanged,
+    Changed,
+    Unavailable,
+    Superseded,
+    Prepared {
+        op_id: Uuid,
+        markdown: String,
+        display_path: String,
+    },
 }
 
 /// Typed result of a successful Open commit.
@@ -433,7 +456,16 @@ fn commit_open_locked(
         .pending_op(&op_id)
         .expect("validated op exists")
         .clone();
-    let Some(candidate) = op.candidate.clone() else {
+    activate_prepared_file(&mut documents, caller, op)
+}
+
+fn activate_prepared_file(
+    documents: &mut Documents,
+    caller: &str,
+    op: PendingDocumentOp,
+) -> Result<OpenCommitResult, OpenDocumentError> {
+    let op_id = op.id;
+    let Some(candidate) = op.candidate else {
         // A Prepared op always carries the single-read candidate; a missing
         // candidate means invariant corruption - fail closed on the op.
         documents.remove_pending_op(op_id);
@@ -443,7 +475,7 @@ fn commit_open_locked(
     let display_path = display_path(&op.target_path);
     let session = FileSession {
         id: Uuid::new_v4(),
-        canonical_path: op.target_path.clone(),
+        canonical_path: op.target_path,
         baseline: candidate.baseline,
         envelope: candidate.envelope,
     };
@@ -480,6 +512,194 @@ fn commit_open_locked(
         session_id,
         display_path,
     })
+}
+
+/// Stage a read of the same canonical file while the renderer is free to
+/// continue editing. The pending record stores only metadata and is not a
+/// reservation against an explicit Open, Save As, or move.
+pub(crate) fn prepare_document_reload_core(
+    state: &AppState,
+    caller: &WindowInstanceId,
+    session_id: Uuid,
+    allow_reload: bool,
+) -> Result<DocumentReloadResult, OpenDocumentError> {
+    use DocumentReloadResult::*;
+
+    if !reload_allowed(state, caller) {
+        return Ok(Superseded);
+    }
+    let (epoch, path) = {
+        let documents = lock_documents(state)?;
+        let Some((epoch, session)) = reload_session(&documents, caller, session_id) else {
+            return Ok(Superseded);
+        };
+        (epoch, session.canonical_path.clone())
+    };
+
+    let lane_guard = state.path_lanes().acquire(&path);
+    let _lane = lane_guard.lock();
+    {
+        let documents = lock_documents(state)?;
+        if !reload_session(&documents, caller, session_id)
+            .is_some_and(|(current, session)| current == epoch && session.canonical_path == path)
+        {
+            return Ok(Superseded);
+        }
+    }
+
+    let read = read_reload_file(&path);
+    if !reload_allowed(state, caller) {
+        return Ok(Superseded);
+    }
+    let mut documents = lock_documents(state)?;
+    let Some((current_epoch, session)) = reload_session(&documents, caller, session_id) else {
+        return Ok(Superseded);
+    };
+    if current_epoch != epoch || session.canonical_path != path {
+        return Ok(Superseded);
+    }
+    let Some(read) = read else {
+        return Ok(Unavailable);
+    };
+    if read.snapshot.materially_matches(&session.baseline) {
+        return Ok(Unchanged);
+    }
+    if !allow_reload {
+        return Ok(Changed);
+    }
+
+    let kind = DocumentOpKind::Reload {
+        generation: caller.generation,
+        session_id,
+        baseline: Box::new(session.baseline.clone()),
+    };
+    // A fresh candidate supersedes any prior unconsumed candidate from this
+    // exact window. A lost IPC response cannot accumulate pending records.
+    documents
+        .pending_ops
+        .retain(|_, op| !reload_matches_window(op, caller));
+    let op_id = Uuid::new_v4();
+    let display_path = display_path(&path);
+    documents
+        .insert_pending_op(PendingDocumentOp {
+            id: op_id,
+            window: caller.label.clone(),
+            epoch,
+            target_path: path,
+            kind,
+            phase: DocumentOpPhase::Prepared,
+            search_target: None,
+            candidate: Some(PendingFileCandidate {
+                baseline: read.snapshot,
+                envelope: read.envelope,
+            }),
+        })
+        .map_err(|error| OpenDocumentError::recovery_error(format!("cannot stage reload: {error:?}")))?;
+    Ok(Prepared {
+        op_id,
+        markdown: read.markdown,
+        display_path,
+    })
+}
+
+fn read_reload_file(path: &Path) -> Option<ReadMarkdown> {
+    // Resolve the authoritative path without accepting a replacement symlink
+    // or reparse point at any component. An editor's atomic replacement with
+    // a different regular file at this same path is allowed.
+    let parent = scoped::directory(path.parent()?).ok()?;
+    let mut file = scoped::child_file(&parent, path.file_name()?).ok()?;
+    let metadata = file.metadata().ok()?;
+    let mut raw = Vec::new();
+    file.read_to_end(&mut raw).ok()?;
+    decode_markdown(path, metadata, raw).ok()
+}
+
+pub(crate) fn commit_document_reload_core(
+    state: &AppState,
+    caller: &WindowInstanceId,
+    op_id: Uuid,
+) -> Result<OpenCommitResult, OpenDocumentError> {
+    let path = {
+        let documents = lock_documents(state)?;
+        documents
+            .pending_op(&op_id)
+            .filter(|op| reload_matches_window(op, caller))
+            .ok_or_else(|| OpenDocumentError::superseded(op_id))?
+            .target_path
+            .clone()
+    };
+    let lane_guard = state.path_lanes().acquire(&path);
+    let _lane = lane_guard.lock();
+    let allowed = reload_allowed(state, caller);
+    let mut documents = lock_documents(state)?;
+    let op = documents
+        .pending_op(&op_id)
+        .filter(|op| reload_matches_window(op, caller))
+        .cloned()
+        .ok_or_else(|| OpenDocumentError::superseded(op_id))?;
+    let DocumentOpKind::Reload {
+        session_id, baseline, ..
+    } = &op.kind else {
+        unreachable!("reload_matches_window requires a reload operation");
+    };
+    let current = reload_session(&documents, caller, *session_id);
+    if !allowed
+        || op.phase != DocumentOpPhase::Prepared
+        || !current.is_some_and(|(epoch, session)| {
+            epoch == op.epoch
+                && session.canonical_path == path
+                && session.baseline.materially_matches(baseline)
+        })
+    {
+        documents.remove_pending_op(op_id);
+        return Err(OpenDocumentError::superseded(op_id));
+    }
+    activate_prepared_file(&mut documents, &caller.label, op)
+}
+
+pub(crate) fn abort_document_reload_core(
+    state: &AppState,
+    caller: &WindowInstanceId,
+    op_id: Uuid,
+) -> Result<AbortOpenResult, OpenDocumentError> {
+    let mut documents = lock_documents(state)?;
+    if let Some(op) = documents.pending_op(&op_id) {
+        if !reload_matches_window(op, caller) {
+            return Err(OpenDocumentError::superseded(op_id));
+        }
+        documents.remove_pending_op(op_id);
+    }
+    Ok(AbortOpenResult::Aborted)
+}
+
+fn reload_matches_window(op: &PendingDocumentOp, caller: &WindowInstanceId) -> bool {
+    op.window == caller.label
+        && matches!(op.kind, DocumentOpKind::Reload { generation, .. } if generation == caller.generation)
+}
+
+fn reload_allowed(state: &AppState, caller: &WindowInstanceId) -> bool {
+    caller
+        .generation
+        .is_none_or(|generation| state.coordinator().generation() == generation)
+        && state.app_quit().route_admission_gate() == WindowRouteAdmission::Open
+}
+
+fn reload_session<'a>(
+    documents: &'a Documents,
+    caller: &WindowInstanceId,
+    session_id: Uuid,
+) -> Option<(u64, &'a FileSession)> {
+    let window = documents.window(&caller.label)?;
+    let session = window.active.as_ref()?;
+    if session.id != session_id
+        || documents.owner_of(&session.canonical_path) != Some(&caller.label)
+        || documents
+            .file_reservations()
+            .any(|op| op.window == caller.label)
+    {
+        return None;
+    }
+    Some((window.epoch, session))
 }
 
 /// Abort the caller's own Open op. Idempotent: aborting an unknown/already
@@ -604,8 +824,7 @@ pub fn prepare_routed_open_core(
         }
 
         let is_busy = documents
-            .pending_ops
-            .values()
+            .file_reservations()
             .any(|o| o.target_path == canonical_target && o.id != op_id);
         if is_busy {
             documents.remove_pending_op(op_id);
@@ -635,8 +854,7 @@ pub fn prepare_routed_open_core(
         }
 
         let is_busy = documents
-            .pending_ops
-            .values()
+            .file_reservations()
             .any(|o| o.target_path == canonical_target && o.id != op_id);
         if is_busy {
             documents.remove_pending_op(op_id);
@@ -745,6 +963,288 @@ mod tests {
             .attach_session(&label.to_owned(), session)
             .expect("attach session");
         id
+    }
+
+    #[test]
+    fn reload_commits_the_exact_atomic_replacement_read_during_prepare() {
+        use crate::files::atomic_write;
+        use crate::save::{save_document_core, SaveDocumentResult};
+
+        let state = AppState::new();
+        let caller = WindowInstanceId::editor("editor-1");
+        register(&state, &caller.label);
+        let file = fixture(&test_dir("reload"), "draft.md", b"# original\n");
+        let session_id = attach(&state, &caller.label, &file);
+        assert_eq!(
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap(),
+            DocumentReloadResult::Unchanged
+        );
+
+        let external = b"\xEF\xBB\xBF# external\r\n";
+        atomic_write(&file, external).unwrap();
+        assert_eq!(
+            prepare_document_reload_core(&state, &caller, session_id, false).unwrap(),
+            DocumentReloadResult::Changed
+        );
+        assert!(state.lock_documents().unwrap().pending_ops.is_empty());
+
+        let DocumentReloadResult::Prepared { op_id, markdown, display_path } =
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap()
+        else {
+            panic!("expected a prepared reload");
+        };
+        assert_eq!(markdown, "# external\n");
+        assert_eq!(display_path, "draft.md");
+        assert!(state.lock_documents().unwrap().pending_op_targeting(&file).is_none());
+        assert_eq!(active(&state, &caller.label).unwrap().id, session_id);
+
+        atomic_write(&file, b"# changed again\n").unwrap();
+        let OpenCommitResult::Committed { session_id: new_id, .. } =
+            commit_document_reload_core(&state, &caller, op_id).unwrap();
+        let current = active(&state, &caller.label).unwrap();
+        assert_ne!(new_id, session_id);
+        assert_eq!(current.id, new_id);
+        assert_eq!(current.canonical_path, file);
+        assert_eq!(current.envelope, TextEnvelope::detect(external));
+        assert_eq!(
+            current.baseline.raw_fingerprint,
+            Some(DiskSnapshot::raw_fingerprint(external))
+        );
+        assert_eq!(epoch_of(&state, &caller.label), 1);
+        let docs = state.lock_documents().unwrap();
+        assert_eq!(docs.owner_of(&file), Some(&caller.label));
+        assert!(docs.pending_ops.is_empty());
+        drop(docs);
+        assert_eq!(
+            save_document_core(&state, &caller.label, new_id, "# local\n").unwrap(),
+            SaveDocumentResult::Conflict
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"# changed again\n");
+    }
+
+    #[test]
+    fn unavailable_reload_keeps_the_prior_session_and_baseline() {
+        let state = AppState::new();
+        let caller = WindowInstanceId::editor("editor-1");
+        register(&state, &caller.label);
+        let file = fixture(&test_dir("reload-unavailable"), "draft.md", b"# original\n");
+        let session_id = attach(&state, &caller.label, &file);
+        let prior = active(&state, &caller.label);
+
+        fs::remove_file(&file).unwrap();
+        assert_eq!(
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap(),
+            DocumentReloadResult::Unavailable
+        );
+        fs::write(&file, b"\xff").unwrap();
+        assert_eq!(
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap(),
+            DocumentReloadResult::Unavailable
+        );
+        assert_eq!(active(&state, &caller.label), prior);
+        assert!(state.lock_documents().unwrap().pending_ops.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reload_does_not_follow_a_replacement_symlink() {
+        let state = AppState::new();
+        let caller = WindowInstanceId::editor("editor-1");
+        register(&state, &caller.label);
+        let dir = test_dir("reload-link");
+        let file = fixture(&dir, "draft.md", b"# original\n");
+        let session_id = attach(&state, &caller.label, &file);
+        let target = fixture(&dir, "other.md", b"# unrelated\n");
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(target, &file).unwrap();
+        assert_eq!(
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap(),
+            DocumentReloadResult::Unavailable
+        );
+        assert_eq!(active(&state, &caller.label).unwrap().id, session_id);
+    }
+
+    #[test]
+    fn reload_rejects_foreign_and_moved_sessions() {
+        let state = AppState::new();
+        let caller = WindowInstanceId::editor("editor-1");
+        let foreign = WindowInstanceId::editor("editor-2");
+        register(&state, &caller.label);
+        register(&state, &foreign.label);
+        let dir = test_dir("reload-move");
+        let file = fixture(&dir, "draft.md", b"# original\n");
+        let session_id = attach(&state, &caller.label, &file);
+        fs::write(&file, b"# external\n").unwrap();
+        let DocumentReloadResult::Prepared { op_id, .. } =
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap()
+        else {
+            panic!("expected a prepared reload");
+        };
+        assert_eq!(
+            prepare_document_reload_core(&state, &foreign, session_id, true).unwrap(),
+            DocumentReloadResult::Superseded
+        );
+        assert!(abort_document_reload_core(&state, &foreign, op_id).is_err());
+        assert!(commit_document_reload_core(&state, &foreign, op_id).is_err());
+        assert!(op_of(&state, op_id).is_some());
+
+        let moved = fixture(&dir, "moved.md", b"# external\n");
+        let mut session = active(&state, &caller.label).unwrap();
+        session.canonical_path = moved.clone();
+        state.lock_documents().unwrap().attach_session(&caller.label, session).unwrap();
+        // Files move keeps both the session UUID and epoch.
+        assert_eq!(epoch_of(&state, &caller.label), 0);
+        assert!(matches!(
+            commit_document_reload_core(&state, &caller, op_id),
+            Err(OpenDocumentError::Superseded { .. })
+        ));
+        assert_eq!(active(&state, &caller.label).unwrap().canonical_path, moved);
+        assert!(op_of(&state, op_id).is_none());
+    }
+
+    #[test]
+    fn reload_commit_and_abort_require_the_preparing_main_generation() {
+        let state = AppState::new();
+        let crate::bootstrap::EnsureMainDecision::BeginBootstrap { generation, .. } =
+            state.coordinator().prepare_ensure_main().unwrap()
+        else {
+            panic!("expected a new main window generation");
+        };
+        let caller = WindowInstanceId::main(generation);
+        let other = WindowInstanceId::main(generation + 1);
+        register(&state, &caller.label);
+        let file = fixture(&test_dir("reload-generation"), "draft.md", b"# original\n");
+        let session_id = attach(&state, &caller.label, &file);
+        fs::write(&file, b"# external\n").unwrap();
+        let DocumentReloadResult::Prepared { op_id, .. } =
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap()
+        else {
+            panic!("expected a prepared reload");
+        };
+
+        assert_eq!(
+            prepare_document_reload_core(&state, &other, session_id, true).unwrap(),
+            DocumentReloadResult::Superseded
+        );
+        assert!(abort_document_reload_core(&state, &other, op_id).is_err());
+        assert!(commit_document_reload_core(&state, &other, op_id).is_err());
+        assert!(op_of(&state, op_id).is_some());
+        assert!(commit_document_reload_core(&state, &caller, op_id).is_ok());
+        assert!(op_of(&state, op_id).is_none());
+    }
+
+    #[test]
+    fn reload_discards_a_candidate_if_save_advanced_the_active_baseline() {
+        use crate::save::{save_document_core, SaveDocumentResult};
+
+        let state = AppState::new();
+        let caller = WindowInstanceId::editor("editor-1");
+        register(&state, &caller.label);
+        let file = fixture(&test_dir("reload-save"), "draft.md", b"# original\n");
+        let session_id = attach(&state, &caller.label, &file);
+        fs::write(&file, b"# external\n").unwrap();
+        let DocumentReloadResult::Prepared { op_id, .. } =
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap()
+        else {
+            panic!("expected a prepared reload");
+        };
+
+        fs::write(&file, b"# original\n").unwrap();
+        assert_eq!(
+            save_document_core(&state, &caller.label, session_id, "# local\n").unwrap(),
+            SaveDocumentResult::Saved
+        );
+        assert!(matches!(
+            commit_document_reload_core(&state, &caller, op_id),
+            Err(OpenDocumentError::Superseded { .. })
+        ));
+        assert_eq!(active(&state, &caller.label).unwrap().id, session_id);
+        assert!(op_of(&state, op_id).is_none());
+        assert_eq!(fs::read(&file).unwrap(), b"# local\n");
+    }
+
+    #[test]
+    fn unconsumed_reload_candidate_does_not_block_routed_open_after_switching_files() {
+        let state = AppState::new();
+        let caller = WindowInstanceId::editor("editor-1");
+        let other = "editor-2".to_owned();
+        register(&state, &caller.label);
+        register(&state, &other);
+        let dir = test_dir("reload-switch");
+        let file = fixture(&dir, "draft.md", b"# original\n");
+        let next = fixture(&dir, "next.md", b"# second file\n");
+        let session_id = attach(&state, &caller.label, &file);
+        fs::write(&file, b"# external\n").unwrap();
+        let DocumentReloadResult::Prepared { op_id: reload, .. } =
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap()
+        else {
+            panic!("expected a prepared reload");
+        };
+
+        let OpenDocumentResult::Prepared { op_id: open_next, .. } =
+            open_prepare_core(&state, &caller.label, &next).unwrap()
+        else {
+            panic!("expected switching to the next file to succeed");
+        };
+        commit_open_core(&state, &caller.label, open_next).unwrap();
+        let routed = Uuid::new_v4();
+        state.lock_documents().unwrap().insert_pending_op(PendingDocumentOp {
+            id: routed,
+            window: other.clone(),
+            epoch: 0,
+            target_path: file.clone(),
+            kind: DocumentOpKind::Open,
+            phase: DocumentOpPhase::Routed,
+            search_target: None,
+            candidate: None,
+        }).unwrap();
+        assert!(matches!(
+            prepare_routed_open_core(&state, &other, routed).unwrap(),
+            OpenDocumentResult::Prepared { .. }
+        ));
+        commit_open_core(&state, &other, routed).unwrap();
+        assert!(matches!(
+            commit_document_reload_core(&state, &caller, reload),
+            Err(OpenDocumentError::Superseded { .. })
+        ));
+        assert_eq!(active(&state, &caller.label).unwrap().canonical_path, next);
+        assert_eq!(active(&state, &other).unwrap().canonical_path, file);
+        assert!(op_of(&state, reload).is_none());
+    }
+
+    #[test]
+    fn newer_reload_replaces_only_the_callers_candidate_and_quit_discards_it() {
+        let state = AppState::new();
+        let caller = WindowInstanceId::editor("editor-1");
+        register(&state, &caller.label);
+        let file = fixture(&test_dir("reload-retry"), "draft.md", b"# original\n");
+        let session_id = attach(&state, &caller.label, &file);
+        fs::write(&file, b"# external\n").unwrap();
+        let DocumentReloadResult::Prepared { op_id: old, .. } =
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap()
+        else {
+            panic!("expected a prepared reload");
+        };
+        let DocumentReloadResult::Prepared { op_id, .. } =
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap()
+        else {
+            panic!("expected a replacement reload");
+        };
+        assert_eq!(abort_document_reload_core(&state, &caller, old), Ok(AbortOpenResult::Aborted));
+        assert!(op_of(&state, old).is_none());
+        assert!(op_of(&state, op_id).is_some());
+
+        state.app_quit().begin_sealing().unwrap();
+        assert_eq!(
+            prepare_document_reload_core(&state, &caller, session_id, true).unwrap(),
+            DocumentReloadResult::Superseded
+        );
+        assert!(matches!(
+            commit_document_reload_core(&state, &caller, op_id),
+            Err(OpenDocumentError::Superseded { .. })
+        ));
+        assert!(op_of(&state, op_id).is_none());
+        assert_eq!(active(&state, &caller.label).unwrap().id, session_id);
     }
 
     fn active(state: &AppState, label: &str) -> Option<FileSession> {

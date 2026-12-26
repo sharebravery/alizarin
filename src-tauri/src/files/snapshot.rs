@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use super::error::FileError;
 
 /// A point-in-time view of one file's on-disk state.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskSnapshot {
     /// Whether the file existed at snapshot time.
     pub exists: bool,

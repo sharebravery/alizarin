@@ -244,7 +244,11 @@ export function Titlebar({
                 </Button>
               }
             />
-            <TooltipContent>{lifecycleCopy.titlebarStatus.showError}</TooltipContent>
+            <TooltipContent>
+              {state?.saveState === 'conflict'
+                ? lifecycleCopy.conflict.title
+                : lifecycleCopy.titlebarStatus.showError}
+            </TooltipContent>
           </Tooltip>
         )}
       </div>

@@ -273,6 +273,11 @@ type IdentityOperationContext = {
   previousMarkdown: string
 }
 
+type ExternalCheck = {
+  canInteract: () => boolean
+  refocus: (() => Promise<void>) | null
+}
+
 const INITIAL_STATE: DocumentLifecycleState = {
   sessionId: null,
   displayPath: null,
@@ -355,9 +360,11 @@ export class DocumentLifecycleController {
 
   /** Sequential write lane: all saves and checks serialize behind this. */
   private writeTail: Promise<void> = Promise.resolve()
+  private pendingWrites = 0
 
   /** Identity lane execution queue. */
   private identityTail: Promise<void> = Promise.resolve()
+  private externalCheck: ExternalCheck | null = null
 
   /** Permanent fail-closed recovery latch. */
   private recoveryError = false
@@ -592,6 +599,98 @@ export class DocumentLifecycleController {
     return this.enqueueIdentity(() => this.runOpenIdentity())
   }
 
+  /** Check only the document that was active when this window was focused. */
+  async checkForExternalUpdate(canInteract: () => boolean): Promise<void> {
+    const port = this.port
+    const { sessionId, displayPath, dirty, editRevision } = this.state
+    if (!port || sessionId === null) return
+
+    const generation = this.documentGeneration
+    const writeTail = this.writeTail
+    let identityTail = this.identityTail
+    const isOriginalDocument = () =>
+      this.port === port && this.documentGeneration === generation &&
+      this.state.sessionId === sessionId && this.state.displayPath === displayPath &&
+      this.state.editRevision === editRevision
+    const canProceed = () =>
+      isOriginalDocument() && !this.recoveryError && !this.quitAttempt &&
+      !this.identityActive && this.state.transitionState === 'idle' &&
+      this.identityTail === identityTail && this.pendingWrites === 0 &&
+      this.writeTail === writeTail &&
+      !port.isComposing() && canInteract()
+    if (!canProceed()) return
+
+    if (this.externalCheck) {
+      if (!this.externalCheck.canInteract()) {
+        // A later activation gets its own check. Drop it if the document or
+        // activation changed while the earlier read was being released.
+        this.externalCheck.refocus = async () => {
+          if (canProceed()) {
+            await this.checkForExternalUpdate(canInteract)
+          }
+        }
+      }
+      return
+    }
+
+    const pending: ExternalCheck = {
+      canInteract,
+      refocus: null,
+    }
+    this.externalCheck = pending
+    try {
+      const result = await platform.documents.prepareDocumentReload(sessionId, !dirty)
+      if (result.kind === 'changed' && this.state.dirty && canProceed()) {
+        this.patchState({ saveState: 'conflict' })
+      }
+      if (result.kind !== 'prepared') return
+
+      let continuationStarted = false
+      try {
+        if (canProceed()) {
+          const operation = this.enqueueIdentity(async () => {
+            if (!canProceed() || this.state.dirty) return
+            await this.runIdentityOperation<OpenDocumentOutcome>(
+              'opening',
+              false,
+              { kind: 'canceled' },
+              (context) => {
+                if (!isOriginalDocument() || this.quitAttempt || this.state.dirty ||
+                    this.identityTail !== identityTail || this.writeTail !== writeTail ||
+                    port.isComposing() || !canInteract()) {
+                  return Promise.resolve({ kind: 'canceled' } as const)
+                }
+                continuationStarted = true
+                return this.runPreparedOpen(context.port, context.previousMarkdown, result, {
+                  reload: true,
+                })
+              },
+              { restoreFocus: false },
+            )
+          })
+          identityTail = this.identityTail
+          await operation
+        }
+      } finally {
+        if (!continuationStarted) {
+          try {
+            await platform.documents.abortDocumentReload(result.opId)
+          } catch (error) {
+            if (!isAbortOpenError(error) || error.kind !== 'superseded') throw error
+          }
+        }
+      }
+    } catch (error) {
+      if (isOpenDocumentError(error) && error.kind === 'recovery-error' &&
+          canProceed()) {
+        this.enterRecoveryError()
+      }
+    } finally {
+      this.externalCheck = null
+      await pending.refocus?.()
+    }
+  }
+
   /**
    * Public entry for applying an externally-routed Open transition
    * (e.g. from Global Open router / secondary window bootstrap).
@@ -691,7 +790,9 @@ export class DocumentLifecycleController {
       case 'busy':
         return { kind: 'busy', displayPath: preparedRes.displayPath }
       case 'prepared':
-        return this.runPreparedOpen(context.port, context.previousMarkdown, preparedRes, options?.onCommitted)
+        return this.runPreparedOpen(context.port, context.previousMarkdown, preparedRes, {
+          onCommitted: options?.onCommitted,
+        })
     }
   }
 
@@ -1055,11 +1156,10 @@ export class DocumentLifecycleController {
   }
 
   private enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
+    this.pendingWrites += 1
     const result = this.writeTail.then(operation)
-    this.writeTail = result.then(
-      () => undefined,
-      () => undefined,
-    )
+    const finish = () => { this.pendingWrites -= 1 }
+    this.writeTail = result.then(finish, finish)
     return result
   }
 
@@ -1090,6 +1190,7 @@ export class DocumentLifecycleController {
     guardDirty: boolean,
     canceledOutcome: T,
     core: (context: IdentityOperationContext) => Promise<T>,
+    options?: { restoreFocus: false },
   ): Promise<T | IdentityGateOutcome> {
     if (this.recoveryError) {
       return { kind: 'recovery-error' }
@@ -1163,11 +1264,13 @@ export class DocumentLifecycleController {
             return { kind: 'recovery-error' }
           }
 
-          try {
-            port.focus()
-          } catch {
-            // Focus restoration is deliberate and best-effort. It must never
-            // roll back an already-committed identity or touch the DOM directly.
+          if (options?.restoreFocus !== false) {
+            try {
+              port.focus()
+            } catch {
+              // Focus restoration is deliberate and best-effort. It must never
+              // roll back an already-committed identity or touch the DOM directly.
+            }
           }
         }
 
@@ -1601,53 +1704,74 @@ export class DocumentLifecycleController {
     port: DocumentPort,
     previousMarkdown: string,
     prepared: Extract<OpenDocumentResult, { kind: 'prepared' }>,
-    onCommitted?: (sessionId: string) => void,
+    options?: {
+      onCommitted?: (sessionId: string) => void
+      reload?: true
+    },
   ): Promise<OpenDocumentOutcome> {
-    const replacement = port.replaceMarkdown(prepared.markdown)
-    if (!replacement.ok) {
-      return this.abortPreparedOpenAfterReplaceFailure(prepared.opId)
+    const commit = options?.reload
+      ? platform.documents.commitDocumentReload
+      : platform.documents.commitOpen
+    const abort = options?.reload
+      ? platform.documents.abortDocumentReload
+      : platform.documents.abortOpen
+    // A reload can change the file's envelope without changing logical Markdown.
+    const replace = !options?.reload || previousMarkdown !== prepared.markdown
+    if (replace && !port.replaceMarkdown(prepared.markdown).ok) {
+      const outcome = await this.abortPreparedOpenAfterReplaceFailure(
+        prepared.opId, abort, options?.reload,
+      )
+      if (options?.reload) {
+        const current = port.getMarkdown()
+        if (!current.ok || current.markdown !== previousMarkdown) {
+          return this.rollbackPreparedOpen(port, previousMarkdown, outcome)
+        }
+      }
+      return outcome
     }
 
     try {
-      const committed = await platform.documents.commitOpen(prepared.opId)
+      const committed = await commit(prepared.opId)
       this.applyCommittedFileIdentity(
         committed.sessionId,
         committed.displayPath,
       )
       this.recoveryId = null
       this.recoveryOriginId = null
-      onCommitted?.(committed.sessionId)
+      options?.onCommitted?.(committed.sessionId)
       return { kind: 'completed' }
     } catch (error) {
       if (isCommitOpenError(error)) {
         if (error.kind === 'already-open') {
-          return this.rollbackAfterOpenCommitFailure(port, previousMarkdown, {
+          const outcome = {
             kind: 'already-open',
             window: error.window,
             displayPath: error.displayPath,
-          })
+          } as const
+          return replace ? this.rollbackPreparedOpen(port, previousMarkdown, outcome) : outcome
         }
         if (error.kind === 'superseded') {
-          return this.rollbackAfterOpenCommitFailure(port, previousMarkdown, {
-            kind: 'superseded',
-          })
+          const outcome = { kind: 'superseded' } as const
+          return replace ? this.rollbackPreparedOpen(port, previousMarkdown, outcome) : outcome
         }
       }
 
       this.enterRecoveryError()
-      this.bestEffortReplace(port, previousMarkdown)
+      if (replace) this.bestEffortReplace(port, previousMarkdown)
       return { kind: 'recovery-error' }
     }
   }
 
   private async abortPreparedOpenAfterReplaceFailure(
     opId: string,
+    abort: typeof platform.documents.abortOpen,
+    reload?: true,
   ): Promise<OpenDocumentOutcome> {
     try {
-      await platform.documents.abortOpen(opId)
+      await abort(opId)
       return { kind: 'editor-unavailable' }
     } catch (error) {
-      if (isAbortOpenError(error) && error.kind === 'superseded') {
+      if (isAbortOpenError(error) ? error.kind === 'superseded' : reload) {
         return { kind: 'editor-unavailable' }
       }
 
@@ -1656,7 +1780,7 @@ export class DocumentLifecycleController {
     }
   }
 
-  private rollbackAfterOpenCommitFailure(
+  private rollbackPreparedOpen(
     port: DocumentPort,
     previousMarkdown: string,
     outcome: OpenDocumentOutcome,

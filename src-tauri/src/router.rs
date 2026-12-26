@@ -293,10 +293,7 @@ async fn route_target_core<
                 display_path: disp_path.clone(),
             }))
         } else if route_to_main
-            && documents
-                .pending_ops_for_window(&"main".to_string())
-                .next()
-                .is_some()
+            && documents.file_reservations().any(|op| op.window == "main")
         {
             Some(Err(GlobalOpenError::Busy {
                 display_path: disp_path.clone(),
@@ -987,7 +984,7 @@ pub(crate) fn reserve_routed_open(
     };
 
     // Destination identity admission: reject if dest already has an in-flight op
-    if documents.pending_ops_for_window(&dest_window).next().is_some() {
+    if documents.file_reservations().any(|op| op.window == dest_window) {
         return Err(GlobalOpenError::Busy {
             display_path: disp_path.to_string(),
         });

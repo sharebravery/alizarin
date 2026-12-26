@@ -754,6 +754,62 @@ pub fn abort_open(
     res
 }
 
+/// Check the current named document by Rust-issued session id. The renderer
+/// supplies neither a target path nor a disk baseline.
+#[tauri::command]
+pub async fn prepare_document_reload(
+    window: WebviewWindow,
+    session_id: Uuid,
+    allow_reload: bool,
+) -> Result<crate::open::DocumentReloadResult, OpenDocumentError> {
+    let Ok(caller) = crate::directory_search::window_instance(&window) else {
+        return Ok(crate::open::DocumentReloadResult::Superseded);
+    };
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::open::prepare_document_reload_core(
+            &app.state::<AppState>(),
+            &caller,
+            session_id,
+            allow_reload,
+        )
+    })
+    .await
+    .map_err(|error| {
+        OpenDocumentError::recovery_error(format!("document reload worker failed: {error}"))
+    })?
+}
+
+/// Install the same-file candidate through the existing file-session commit
+/// core. Reload does not present windows or record a Recent document.
+#[tauri::command]
+pub async fn commit_document_reload(
+    window: WebviewWindow,
+    op_id: Uuid,
+) -> Result<crate::open::OpenCommitResult, OpenDocumentError> {
+    let caller = crate::directory_search::window_instance(&window)
+        .map_err(|_| OpenDocumentError::Superseded { op_id: op_id.to_string() })?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::open::commit_document_reload_core(&app.state::<AppState>(), &caller, op_id)
+    })
+    .await
+    .map_err(|error| {
+        OpenDocumentError::recovery_error(format!("document reload commit worker failed: {error}"))
+    })?
+}
+
+#[tauri::command]
+pub fn abort_document_reload(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    op_id: Uuid,
+) -> Result<crate::open::AbortOpenResult, OpenDocumentError> {
+    let caller = crate::directory_search::window_instance(&window)
+        .map_err(|_| OpenDocumentError::Superseded { op_id: op_id.to_string() })?;
+    crate::open::abort_document_reload_core(&state, &caller, op_id)
+}
+
 /// Lazy immediate-children listing inside the caller window's authoritative
 /// `FolderContext`.
 ///

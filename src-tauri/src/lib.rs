@@ -89,6 +89,7 @@ use commands::{
     report_window_route_admitted, report_window_route_rejected,
     report_app_quit_prepared, report_app_quit_rejected, report_app_quit_aborted,
     request_app_quit, export_html_file, read_document_image,
+    abort_document_reload, commit_document_reload, prepare_document_reload,
 };
 #[cfg(feature = "e2e")]
 use commands::{
@@ -353,6 +354,9 @@ pub fn run() {
                 open_document,
                 commit_open,
                 abort_open,
+                prepare_document_reload,
+                commit_document_reload,
+                abort_document_reload,
                 clear_active,
                 save_as_document,
                 commit_save_as,

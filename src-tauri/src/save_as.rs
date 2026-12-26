@@ -754,8 +754,7 @@ fn resolve_and_mark_written(
     // A competing final-target reservation is busy - but our own pending op
     // is never treated as busy (FILE_SAFETY.md §11.3).
     let conflicting = documents
-        .pending_ops
-        .values()
+        .file_reservations()
         .any(|op| op.target_path == final_canonical && op.id != op_id);
     if conflicting {
         documents.remove_pending_op(op_id);

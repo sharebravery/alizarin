@@ -624,8 +624,7 @@ fn move_prevalidation(
         // rejected before mutation: commit paths attach without a PathLane,
         // so only this check keeps a prepared target from vanishing mid-op.
         if documents
-            .pending_ops
-            .values()
+            .file_reservations()
             .any(|op| op.target_path.starts_with(source_canonical))
         {
             return Ok(MovePrevalidation::PendingOp);
@@ -634,8 +633,7 @@ fn move_prevalidation(
     }
 
     if documents
-        .pending_ops
-        .values()
+        .file_reservations()
         .any(|op| op.target_path == source_canonical)
     {
         return Ok(MovePrevalidation::PendingOp);
@@ -1188,7 +1186,7 @@ fn publish_rewritten_move(
                 return Err(expired_move_confirmation());
             }
             if documents.owner_of(&target).is_some()
-                || documents.pending_ops.values().any(|op| op.target_path == target)
+                || documents.pending_op_targeting(&target).is_some()
             {
                 return Err(FilesMutationError::mutation_failed("the move destination is reserved"));
             }
@@ -1302,11 +1300,7 @@ fn post_move_revalidation_under_documents(
                     )));
                 }
             }
-            if documents
-                .pending_ops
-                .values()
-                .any(|op| op.target_path == *new_canonical)
-            {
+            if documents.pending_op_targeting(new_canonical).is_some() {
                 return Err(FilesMutationError::recovery_error(
                     "new canonical path has a pending reservation after the move",
                 ));
@@ -1345,7 +1339,7 @@ fn post_move_revalidation_under_documents(
                         path.display()
                     )));
                 }
-                if documents.pending_ops.values().any(|op| {
+                if documents.file_reservations().any(|op| {
                     op.target_path.starts_with(source_canonical)
                         || op.target_path.starts_with(new_canonical)
                 }) {
@@ -1364,7 +1358,7 @@ fn post_move_revalidation_under_documents(
                         "new canonical path is owned after the move: {owner}"
                     )));
                 }
-                if documents.pending_ops.values().any(|op| {
+                if documents.file_reservations().any(|op| {
                     op.target_path == *source_canonical || op.target_path == *new_canonical
                 }) {
                     return Err(FilesMutationError::recovery_error(
