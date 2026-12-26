@@ -52,11 +52,20 @@ export function DirectorySearchDialog({ mode, returnFocus, nextSequence, onDismi
   } else if (!page) {
     status = text('The folder changed or could not be searched.')
   } else if (hasQuery && page.limited) {
-    status = text(mode === 'files'
+    const count = page.rows.length
+    const shown = text(count === 1 ? 'Showing {count} result. {hint}' : 'Showing {count} results. {hint}')
+    const hint = text(mode === 'files'
       ? 'Search results may be incomplete. Try a smaller folder or a more specific name or path.'
       : 'Search results may be incomplete. Try a smaller folder or use Find in the document.')
-  } else if (rows.length === 0) {
+    status = shown.replace('{count}', String(count)).replace('{hint}', hint)
+  } else if (page.rows.length === 0) {
     status = text(hasQuery ? 'No results' : mode === 'files' ? 'No recent files in this folder' : 'Enter text to search this folder')
+  } else if (hasQuery) {
+    const count = page.rows.length
+    const countLabel = mode === 'files'
+      ? count === 1 ? '{count} file' : '{count} files'
+      : count === 1 ? '{count} match' : '{count} matches'
+    status = text(countLabel).replace('{count}', String(count))
   }
 
   useEffect(() => {

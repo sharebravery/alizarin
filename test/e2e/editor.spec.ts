@@ -245,6 +245,69 @@ describe('Alizarin R2 editor', () => {
     assert.equal(await isEditable('main'), true, 'editor surface must be editable')
   })
 
+  it('shows live Find counts, reveals an off-screen match and highlights matches in Source Mode', async () => {
+    await waitForEditor()
+    await replaceMarkdown('main', `# Find demo\n\n${'Ordinary paragraph.\n\n'.repeat(50)}rare needle\n`)
+    const shortcut = (key: string) => browser.execute((key, mac) => {
+      window.dispatchEvent(new KeyboardEvent('keydown', {
+        key, metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true,
+      }))
+    }, key, process.platform === 'darwin')
+    const query = () => $('[data-testid="find-query-input"]')
+    const count = () => $('[data-testid="find-match-count"]')
+    const close = () => $('[data-testid="find-close-button"]')
+    const source = () => $('.cm-content')
+
+    try {
+      await shortcut('f')
+      await query().waitForDisplayed()
+      await query().setValue('rare needle')
+      await browser.waitUntil(async () => await count().getText() === '1 match')
+      await browser.execute(() => {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Enter', bubbles: true, cancelable: true,
+        }))
+      })
+      await browser.waitUntil(() => browser.execute(() => {
+        const viewport = document.querySelector('[data-testid="editor-root"]')?.parentElement
+        const target = viewport?.querySelector('.ProseMirror-active-search-match')
+        if (!viewport || !target || viewport.scrollTop === 0) return false
+        const match = target.getBoundingClientRect()
+        const area = viewport.getBoundingClientRect()
+        return match.top >= area.top && match.bottom <= area.bottom
+      }))
+      assert.equal(await browser.execute(() => document.activeElement?.getAttribute('data-testid')), 'find-query-input')
+
+      await replaceMarkdown('main', '# Another document\n\nrare needle; rare needle\n')
+      await browser.waitUntil(async () => await count().getText() === '2 matches')
+      assert.equal(await query().getValue(), 'rare needle')
+      await close().click()
+      await shortcut('/')
+      await source().waitForDisplayed()
+      await $('[data-testid="document-menu-button"]').click()
+      const modeItem = $('[data-testid="document-menu-toggle-source"]')
+      await browser.waitUntil(async () => (await modeItem.getText()).includes('Visual Mode'))
+      await browser.keys(Key.Escape)
+      await modeItem.waitForDisplayed({ reverse: true })
+      await shortcut('f')
+      await query().waitForDisplayed()
+      await browser.waitUntil(async () => await count().getText() === '2 matches' &&
+        await browser.execute(() => {
+          const matches = [...document.querySelectorAll('.cm-searchMatch')]
+          return matches.length === 2 && matches.every((match) => {
+            const color = getComputedStyle(match).backgroundColor
+            return color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent'
+          })
+        }))
+    } finally {
+      if (await close().isDisplayed()) await close().click()
+      if (await source().isDisplayed()) {
+        await shortcut('/')
+        await source().waitForDisplayed({ reverse: true })
+      }
+    }
+  })
+
   it('supports ordinary typing', async () => {
     await typeText('main', 'Hello Alizarin')
     const md = await getMarkdown('main')

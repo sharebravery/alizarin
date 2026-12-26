@@ -105,7 +105,7 @@ export function createEditor(
   const imagePreviews = createImagePreviews(options.getScrollContainer)
   const port = new MilkdownDocumentPort(imagePreviews.reset)
   const outlinePort = new MilkdownOutlinePort()
-  const findReplacePort = new ProseMirrorFindReplacePort()
+  const findReplacePort = new ProseMirrorFindReplacePort(options.getScrollContainer)
   const initialEditable = options.editable ?? true
   const autoFocus = options.autoFocus ?? true
 
@@ -175,6 +175,7 @@ export function createEditor(
 
   // First-party observer -> onUserEdit(). Must be added before `create()`.
   editor.use(port.userEditPlugin())
+  editor.use(findReplacePort.matchCountPlugin())
   // First-party heading projection -> OutlinePort. Must be added before
   // `create()` so the initial EditorView carries the plugin.
   editor.use(outlinePort.outlinePlugin())

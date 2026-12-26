@@ -83,8 +83,8 @@ describe('DirectorySearchDialog', () => {
   }
 
   it.each([
-    ['en', 'Search results may be incomplete. Try a smaller folder or use Find in the document.'],
-    ['zh-CN', '搜索结果可能不完整。请缩小目录范围，或打开文档后使用“查找”。'],
+    ['en', 'Showing 0 results. Search results may be incomplete. Try a smaller folder or use Find in the document.'],
+    ['zh-CN', '已显示 0 条结果。搜索结果可能不完整。请缩小目录范围，或打开文档后使用“查找”。'],
   ] as const)('announces a limited scan with no matches in %s', async (language, expected) => {
     const { status } = await search('contents', language, true)
 
@@ -97,11 +97,33 @@ describe('DirectorySearchDialog', () => {
       { id: 'one', name: 'Atlas.md', parent: '', match: null },
     ])
 
-    expect(status.textContent).toBe('Search results may be incomplete. Try a smaller folder or a more specific name or path.')
+    expect(status.textContent).toBe('Showing 1 result. Search results may be incomplete. Try a smaller folder or a more specific name or path.')
     const result = document.querySelector<HTMLElement>('[data-testid="directory-search-result"]')!
     expect(result.textContent).toBe('Atlas.md')
     await act(async () => result.click())
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('generation', 'one')
+  })
+
+  it.each([
+    ['files', 'en', 1, '1 file'],
+    ['files', 'en', 2, '2 files'],
+    ['files', 'zh-CN', 2, '2 个文件'],
+    ['contents', 'en', 1, '1 match'],
+    ['contents', 'en', 2, '2 matches'],
+    ['contents', 'zh-CN', 2, '2 处匹配'],
+  ] as const)('announces completed %s results in %s at count %d', async (mode, language, count, expected) => {
+    const rows = Array.from({ length: count }, (_, index) => ({
+      id: String(index),
+      name: mode === 'files' ? `Atlas-${index}.md` : 'Atlas.md',
+      parent: '',
+      match: mode === 'contents'
+        ? { query: 'atlas', prefix: '', suffix: '', line: index + 1, column: 1, preview: 'atlas' }
+        : null,
+    }))
+    const { status } = await search(mode, language, false, rows)
+
+    expect(status.textContent).toBe(expected)
+    expect(status.getAttribute('aria-live')).toBe('polite')
   })
 
   it('shows No results after a complete scan with no matches', async () => {
@@ -121,6 +143,7 @@ describe('DirectorySearchDialog', () => {
     mockedQuery.mockReturnValueOnce(new Promise((resolve) => { resolveSearch = resolve }))
     const { input, onSelect, status } = await mount('files', 'en')
     const old = document.querySelector<HTMLElement>('[data-testid="directory-search-result"]')!
+    expect(status.textContent).toBe('')
 
     await type(input, 'a')
     await type(input, 'arc')
@@ -144,17 +167,19 @@ describe('DirectorySearchDialog', () => {
     }))
     const latest = document.querySelector<HTMLElement>('[data-testid="directory-search-result"]')!
     expect(latest.textContent).toBe('Archive.md')
+    expect(status.textContent).toBe('1 file')
     await act(async () => latest.click())
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('new', 'new')
   })
 
   it('does not search or act on Enter during IME composition', async () => {
     mockedQuery.mockResolvedValue({ generation: 'g', scopeName: 'Workspace', limited: false, rows: [] })
-    const { input, onSelect } = await mount('contents', 'zh-CN')
+    const { input, onSelect, status } = await mount('contents', 'zh-CN')
     await act(async () => input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
     await type(input, 'zhong')
     await act(async () => vi.advanceTimersByTimeAsync(100))
     expect(mockedQuery).toHaveBeenCalledTimes(1)
+    expect(status.textContent).toBe('')
 
     await type(input, '中文')
     await act(async () => {

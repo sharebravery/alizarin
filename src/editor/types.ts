@@ -145,6 +145,10 @@ export type FindReplaceResult =
 export interface FindReplacePort {
   /** Highlight one uniquely identifiable match in the current editor document. */
   locate?(hint: import('./match-context').LiteralMatchContext): boolean
+  /** Number of matches for the current query in the live editor. */
+  getMatchCount(): number
+  /** Subscribe when the live match count changes. */
+  onMatchCountChange(listener: () => void): Unsubscribe
   /**
    * Set search query and replacement text.
    * Empty query clears highlights and search state.

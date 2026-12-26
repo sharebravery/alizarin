@@ -25,6 +25,7 @@
  */
 
 import { history, isolateHistory } from '@codemirror/commands'
+import { getSearchQuery, setSearchQuery } from '@codemirror/search'
 import { imageRangeTouched, type ImageAnchor, type ImageInsertionRange, type InsertionPoint } from './image-import'
 import type { Extension } from '@codemirror/state'
 import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
@@ -255,7 +256,11 @@ export class CodeMirrorDocumentPort implements DocumentPort {
         doc: markdown,
         extensions: this.extensionsFactory(this.editable),
       })
-      this.view.setState(newState)
+      const query = getSearchQuery(this.view.state)
+      const stateWithQuery = query.valid
+        ? newState.update({ effects: setSearchQuery.of(query) }).state
+        : newState
+      this.view.setState(stateWithQuery)
       return { ok: true }
     } catch (error) {
       return {

@@ -583,11 +583,13 @@ html[lang='zh-CN'] .alizarin-image-unavailable > [lang='zh-CN'] {
 }
 
 /* ---- Search highlights (R7 Find/Replace: quiet match styling from semantic tokens) ---- */
-.ProseMirror-search-match {
+.ProseMirror-search-match,
+.alizarin-source-editor .cm-searchMatch {
   background-color: var(--accent-soft);
   border-radius: 2px;
 }
-.ProseMirror-active-search-match {
+.ProseMirror-active-search-match,
+.alizarin-source-editor .cm-searchMatch-selected {
   background-color: var(--selection);
   border-radius: 2px;
   outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);

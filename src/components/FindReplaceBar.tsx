@@ -1,5 +1,5 @@
 import { useText } from '@/lib/locale'
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -42,6 +42,17 @@ export function FindReplaceBar({
   const prevOpenRef = useRef(open)
   const portRef = useRef(port)
   portRef.current = port
+  const subscribeToMatchCount = useCallback((notify: () => void) => {
+    if (open && port) return port.onMatchCountChange(notify)
+    return () => {}
+  }, [open, port])
+  const matchCount = useSyncExternalStore(
+    subscribeToMatchCount,
+    () => open && port ? port.getMatchCount() : 0,
+  )
+  const matchStatus = query && port
+    ? text(matchCount === 1 ? '{count} match' : '{count} matches').replace('{count}', String(matchCount))
+    : ''
 
   useEffect(() => {
     if (open) {
@@ -112,7 +123,7 @@ export function FindReplaceBar({
       aria-label={text('Find and Replace')}
       data-testid="find-replace-bar"
       className={cn(
-        'absolute top-1 right-4 z-20 grid w-max max-w-[calc(100%_-_2rem)] grid-cols-[minmax(0,12rem)_auto] gap-1 rounded-[var(--radius-menu)] border border-border bg-background/95 p-1 shadow-menu backdrop-blur-xs',
+        'absolute top-1 right-4 z-20 grid w-max max-w-[calc(100%_-_2rem)] grid-cols-[minmax(0,12rem)_auto_auto] gap-1 rounded-[var(--radius-menu)] border border-border bg-background/95 p-1 shadow-menu backdrop-blur-xs',
         className,
       )}
       onCompositionStart={(event) => { composingInputRef.current = event.target }}
@@ -133,7 +144,7 @@ export function FindReplaceBar({
         }
       }}
     >
-      <div className="col-span-2 grid grid-cols-subgrid items-center gap-1">
+      <div className="col-span-3 grid grid-cols-subgrid items-center gap-1">
         <Input
           ref={queryInputRef}
           type="text"
@@ -148,6 +159,9 @@ export function FindReplaceBar({
           onKeyDown={handleQueryKeyDown}
           className="h-7 min-w-0 rounded-sm px-2 text-xs"
         />
+        <span role="status" className="whitespace-nowrap px-1 text-xs tabular-nums text-muted-foreground" data-testid="find-match-count">
+          {matchStatus}
+        </span>
         <div className="flex items-center justify-end gap-1">
           <Tooltip>
             <TooltipTrigger
@@ -204,7 +218,7 @@ export function FindReplaceBar({
       </div>
 
       {replaceExpanded && (
-        <div className="col-span-2 grid grid-cols-subgrid items-center gap-1">
+        <div className="col-span-3 grid grid-cols-subgrid items-center gap-1">
           <Input
             type="text"
             name="replace"
@@ -216,7 +230,7 @@ export function FindReplaceBar({
             value={replacement}
             onChange={handleReplacementChange}
             onKeyDown={handleReplaceKeyDown}
-            className="h-7 min-w-0 rounded-sm px-2 text-xs"
+            className="col-span-2 h-7 min-w-0 rounded-sm px-2 text-xs"
           />
           <div className="flex items-center justify-end gap-1">
             <Button

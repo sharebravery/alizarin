@@ -279,7 +279,8 @@ v1 semantics:
 - literal text;
 - case-insensitive by default;
 - wrap at document boundaries;
-- no regex, whole-word, case toggle, multi-file/project search, or result-count requirement.
+- show the current document's live match count for a nonempty query;
+- no regex, whole-word, case toggle, or multi-file/project search.
 
 Query/replacement strings may live in window-local React presentation state because they are not document Markdown.
 

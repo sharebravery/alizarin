@@ -10,7 +10,7 @@
  * - Local state updates query/replacement on port.
  * - Auto-focuses query input on open.
  * - Calls port.clear() when open transitions to false or unmounts.
- * - Does not render prohibited controls (regex, case toggle, whole word, result count).
+ * - Shows the current live match count and keeps the approved literal search controls.
  */
 
 import { act } from 'react'
@@ -23,6 +23,8 @@ import type { FindReplacePort } from '../src/editor'
 
 function createStubPort(): FindReplacePort {
   return {
+    getMatchCount: vi.fn(() => 0),
+    onMatchCountChange: vi.fn(() => () => {}),
     setQuery: vi.fn(() => ({ ok: true })),
     findNext: vi.fn(() => ({ ok: true, found: true })),
     findPrevious: vi.fn(() => ({ ok: true, found: true })),
@@ -377,14 +379,44 @@ describe('FindReplaceBar', () => {
     expect(port.clear).toHaveBeenCalledTimes(1)
   })
 
-  it('does not render prohibited controls (result count, regex, case match, whole word, history)', async () => {
+  it('shows and updates the match count for a nonempty query', async () => {
+    await renderBar()
+    const input = container.querySelector<HTMLInputElement>('[data-testid="find-query-input"]')!
+    const status = container.querySelector('[role="status"]')!
+    expect(status.textContent).toBe('')
+
+    const getCount = vi.mocked(port.getMatchCount)
+    const [notify] = vi.mocked(port.onMatchCountChange).mock.calls[0]
+    await act(async () => {
+      getCount.mockReturnValue(2)
+      setInputValue(input, 'draft')
+      notify()
+    })
+    expect(status.textContent).toBe('2 matches')
+
+    await act(async () => {
+      getCount.mockReturnValue(1)
+      notify()
+    })
+    expect(status.textContent).toBe('1 match')
+
+    await act(async () => {
+      getCount.mockReturnValue(0)
+      notify()
+    })
+    expect(status.textContent).toBe('0 matches')
+
+    await act(async () => setInputValue(input, ''))
+    expect(status.textContent).toBe('')
+  })
+
+  it('does not render regex, case match, whole-word or history controls', async () => {
     await renderBar({ open: true, replaceExpanded: true })
 
     const text = container.textContent || ''
     expect(text).not.toMatch(/match case/i)
     expect(text).not.toMatch(/whole word/i)
     expect(text).not.toMatch(/regex/i)
-    expect(text).not.toMatch(/\d+\s+of\s+\d+/i)
 
     const inputs = container.querySelectorAll('input')
     expect(inputs.length).toBe(2) // Only query input and replace input
