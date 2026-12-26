@@ -203,7 +203,15 @@ impl Documents {
     /// Open/Save As owner/pending validation to reject duplicate final-target
     /// reservations with `busy` (DOCUMENT_LIFECYCLE.md §7).
     pub fn pending_op_targeting(&self, path: &Path) -> Option<&PendingDocumentOp> {
-        self.pending_ops.values().find(|op| op.target_path == path)
+        self.file_reservations().find(|op| op.target_path == path)
+    }
+
+    /// Reload candidates are speculative reads of an already-owned file.
+    /// Foreground operations may proceed and invalidate them.
+    pub(crate) fn file_reservations(&self) -> impl Iterator<Item = &PendingDocumentOp> {
+        self.pending_ops
+            .values()
+            .filter(|op| !matches!(op.kind, DocumentOpKind::Reload { .. }))
     }
 
     /// All pending ops belonging to one window. Other windows' ops are never
@@ -276,7 +284,7 @@ impl Documents {
             return Err(DocumentsError::PendingOpKindMismatch {
                 id: op_id,
                 expected: expected_kind,
-                actual: op.kind,
+                actual: op.kind.clone(),
             });
         }
 
@@ -323,7 +331,7 @@ impl Documents {
             return Err(DocumentsError::PendingOpKindMismatch {
                 id: op_id,
                 expected: DocumentOpKind::Open,
-                actual: op.kind,
+                actual: op.kind.clone(),
             });
         }
 
@@ -409,12 +417,16 @@ pub struct PendingFileCandidate {
     pub envelope: TextEnvelope,
 }
 
-/// In-flight identity transition kind. R4 implements exactly Open and SaveAs
-/// (DOCUMENT_LIFECYCLE.md §6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// In-flight identity transition kind (DOCUMENT_LIFECYCLE.md §6).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocumentOpKind {
     Open,
     SaveAs,
+    Reload {
+        generation: Option<u64>,
+        session_id: Uuid,
+        baseline: Box<DiskSnapshot>,
+    },
 }
 
 /// In-flight phase (DOCUMENT_LIFECYCLE.md §7):

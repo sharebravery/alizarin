@@ -35,6 +35,10 @@ export type OpenDocumentResult =
     }
   | { kind: 'canceled' }
 
+export type PrepareDocumentReloadResult =
+  | Extract<OpenDocumentResult, { kind: 'prepared' }>
+  | { kind: 'unchanged' | 'changed' | 'unavailable' | 'superseded' }
+
 /**
  * Stable semantic Open errors, mirroring the Rust `OpenDocumentError`.
  * `superseded` surfaces when the Reserved → Prepared re-validation finds
@@ -98,4 +102,20 @@ export function commitOpen(opId: string): Promise<CommitOpenResult> {
  */
 export function abortOpen(opId: string): Promise<AbortOpenResult> {
   return invoke<AbortOpenResult>('abort_open', { opId })
+}
+
+/** Check the caller's active session. A dirty editor only requests a check. */
+export function prepareDocumentReload(
+  sessionId: string,
+  allowReload: boolean,
+): Promise<PrepareDocumentReloadResult> {
+  return invoke<PrepareDocumentReloadResult>('prepare_document_reload', { sessionId, allowReload })
+}
+
+export function commitDocumentReload(opId: string): Promise<CommitOpenResult> {
+  return invoke<CommitOpenResult>('commit_document_reload', { opId })
+}
+
+export function abortDocumentReload(opId: string): Promise<AbortOpenResult> {
+  return invoke<AbortOpenResult>('abort_document_reload', { opId })
 }

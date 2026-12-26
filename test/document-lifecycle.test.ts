@@ -36,6 +36,9 @@ vi.mock('@/platform', () => ({
       openDocument: vi.fn(),
       commitOpen: vi.fn(),
       abortOpen: vi.fn(),
+      prepareDocumentReload: vi.fn(),
+      commitDocumentReload: vi.fn(),
+      abortDocumentReload: vi.fn(),
       saveAsDocument: vi.fn(),
       commitSaveAs: vi.fn(),
       abortSaveAs: vi.fn(),
@@ -70,6 +73,9 @@ const mockedClearActive = vi.mocked(platform.documents.clearActive)
 const mockedOpenDocument = vi.mocked(platform.documents.openDocument)
 const mockedCommitOpen = vi.mocked(platform.documents.commitOpen)
 const mockedAbortOpen = vi.mocked(platform.documents.abortOpen)
+const mockedPrepareDocumentReload = vi.mocked(platform.documents.prepareDocumentReload)
+const mockedCommitDocumentReload = vi.mocked(platform.documents.commitDocumentReload)
+const mockedAbortDocumentReload = vi.mocked(platform.documents.abortDocumentReload)
 const mockedSaveAsDocument = vi.mocked(platform.documents.saveAsDocument)
 const mockedCommitSaveAs = vi.mocked(platform.documents.commitSaveAs)
 const mockedAbortSaveAs = vi.mocked(platform.documents.abortSaveAs)
@@ -247,6 +253,206 @@ function makeUntitledController(markdown: string) {
   portHarness.emitUserEdit()
   return { controller, ...portHarness }
 }
+
+describe('DocumentLifecycleController external file refresh', () => {
+  const original = '# original'
+  const updated = '# external update'
+  const prepared = {
+    kind: 'prepared',
+    opId: 'reload-1',
+    markdown: updated,
+    displayPath: 'note.md',
+  } as const
+
+  function makeOpenDocument() {
+    const controller = new DocumentLifecycleController()
+    const portHarness = makePort(original)
+    controller.bindDocumentPort(portHarness.port)
+    controller.applyCommittedFileIdentity('session-1', 'note.md')
+    return { controller, ...portHarness }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mockedPrepareDocumentReload.mockReset()
+    mockedCommitDocumentReload.mockReset()
+    mockedCommitDocumentReload.mockResolvedValue({
+      kind: 'committed', sessionId: 'session-2', displayPath: 'note.md',
+    })
+    mockedAbortDocumentReload.mockReset()
+    mockedAbortDocumentReload.mockResolvedValue({ kind: 'aborted' })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('checks without blocking typing and finishes the reload after committing its baseline', async () => {
+    const { controller, port } = makeOpenDocument()
+    const read = deferred<typeof prepared>()
+    const commit = deferred<CommitOpenResult>()
+    mockedPrepareDocumentReload.mockReturnValueOnce(read.promise)
+    mockedCommitDocumentReload.mockReturnValueOnce(commit.promise)
+
+    const refresh = controller.checkForExternalUpdate(() => true)
+    await controller.checkForExternalUpdate(() => true)
+    expect(mockedPrepareDocumentReload).toHaveBeenCalledExactlyOnceWith('session-1', true)
+    expect(port.setEditable).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+
+    read.resolve(prepared)
+    await flush()
+    expect(port.replaceMarkdown).toHaveBeenCalledWith(updated)
+    expect(port.setEditable).toHaveBeenCalledExactlyOnceWith(false)
+    expect(mockedCommitDocumentReload).toHaveBeenCalledExactlyOnceWith(prepared.opId)
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1', transitionState: 'opening',
+    })
+
+    commit.resolve({ kind: 'committed', sessionId: 'session-2', displayPath: 'note.md' })
+    await refresh
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-2', dirty: false, editRevision: 0, transitionState: 'idle',
+    })
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+    expect(port.focus).not.toHaveBeenCalled()
+    expect(mockedAbortDocumentReload).not.toHaveBeenCalled()
+  })
+
+  it('preserves a dirty draft and marks the known external conflict', async () => {
+    const { controller, port, setMarkdown, emitUserEdit } = makeOpenDocument()
+    setMarkdown('# local draft')
+    emitUserEdit()
+    mockedPrepareDocumentReload.mockResolvedValueOnce({ kind: 'changed' })
+
+    await controller.checkForExternalUpdate(() => true)
+
+    expect(mockedPrepareDocumentReload).toHaveBeenCalledExactlyOnceWith('session-1', false)
+    expect(port.getMarkdown()).toEqual({ ok: true, markdown: '# local draft' })
+    expect(controller.getState()).toMatchObject({ sessionId: 'session-1', dirty: true, saveState: 'conflict' })
+    expect(port.setEditable).not.toHaveBeenCalled()
+    expect(mockedCommitDocumentReload).not.toHaveBeenCalled()
+  })
+
+  it.each(['edit', 'document', 'IME', 'quit'] as const)(
+    'aborts only its own prepared operation if interrupted by %s',
+    async (interruption) => {
+      const { controller, port, emitUserEdit, setComposing } = makeOpenDocument()
+      const read = deferred<typeof prepared>()
+      mockedPrepareDocumentReload.mockReturnValueOnce(read.promise)
+      const refresh = controller.checkForExternalUpdate(() => true)
+
+      if (interruption === 'edit') emitUserEdit()
+      if (interruption === 'document') controller.applyCommittedFileIdentity('new-session', 'note.md')
+      if (interruption === 'IME') setComposing(true)
+      if (interruption === 'quit') controller.installQuitAttempt(15)
+      const originalState = controller.getState()
+      read.resolve(prepared)
+      await refresh
+
+      expect(mockedAbortDocumentReload).toHaveBeenCalledExactlyOnceWith(prepared.opId)
+      expect(port.replaceMarkdown).not.toHaveBeenCalled()
+      expect(mockedCommitDocumentReload).not.toHaveBeenCalled()
+      expect(controller.getState()).toEqual(originalState)
+    },
+  )
+
+  it('checks again for a new activation while the blurred activation finishes reading', async () => {
+    const { controller, port } = makeOpenDocument()
+    const read = deferred<typeof prepared>()
+    let firstFocus = true
+    const latest = { ...prepared, opId: 'reload-2', markdown: '# latest' }
+    mockedPrepareDocumentReload.mockReturnValueOnce(read.promise).mockResolvedValueOnce(latest)
+
+    const firstRefresh = controller.checkForExternalUpdate(() => firstFocus)
+    firstFocus = false
+    await controller.checkForExternalUpdate(() => true)
+    read.resolve(prepared)
+    await firstRefresh
+
+    expect(mockedPrepareDocumentReload).toHaveBeenCalledTimes(2)
+    expect(mockedAbortDocumentReload).toHaveBeenCalledExactlyOnceWith(prepared.opId)
+    expect(mockedCommitDocumentReload).toHaveBeenCalledExactlyOnceWith(latest.opId)
+    expect(port.replaceMarkdown).toHaveBeenCalledExactlyOnceWith(latest.markdown)
+  })
+
+  it('leaves a queued save alone', async () => {
+    const { controller, emitUserEdit } = makeOpenDocument()
+    const originalSave = deferred<SaveDocumentResult>()
+    mockedSaveDocument.mockReturnValueOnce(originalSave.promise)
+    emitUserEdit()
+
+    const save = controller.save()
+    await controller.checkForExternalUpdate(() => true)
+    expect(mockedPrepareDocumentReload).not.toHaveBeenCalled()
+    originalSave.resolve({ kind: 'saved' })
+    await save
+  })
+
+  it('rechecks focus after readonly admission and before replacing Markdown', async () => {
+    const { controller, port } = makeOpenDocument()
+    let focused = true
+    mockedPrepareDocumentReload.mockResolvedValueOnce(prepared)
+    vi.mocked(port.setEditable).mockImplementationOnce(() => {
+      focused = false
+      return { ok: true }
+    })
+
+    await controller.checkForExternalUpdate(() => focused)
+
+    expect(mockedAbortDocumentReload).toHaveBeenCalledExactlyOnceWith(prepared.opId)
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(port.setEditable).toHaveBeenLastCalledWith(true)
+  })
+
+  it('leaves the editor writable when a speculative read or abort loses its response', async () => {
+    const { controller, port } = makeOpenDocument()
+    mockedPrepareDocumentReload.mockRejectedValueOnce(new Error('read response lost'))
+
+    await controller.checkForExternalUpdate(() => true)
+
+    const read = deferred<typeof prepared>()
+    let focused = true
+    mockedPrepareDocumentReload.mockReturnValueOnce(read.promise)
+    mockedAbortDocumentReload.mockRejectedValueOnce(new Error('abort response lost'))
+    const refresh = controller.checkForExternalUpdate(() => focused)
+    focused = false
+    read.resolve(prepared)
+    await refresh
+
+    expect(mockedAbortDocumentReload).toHaveBeenCalledExactlyOnceWith(prepared.opId)
+    expect(controller.getState()).toMatchObject({
+      sessionId: 'session-1', saveState: 'idle', transitionState: 'idle',
+    })
+    expect(port.setEditable).not.toHaveBeenCalled()
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+  })
+
+  it('preserves editor history when only the disk envelope changed', async () => {
+    const { controller, port } = makeOpenDocument()
+    mockedPrepareDocumentReload.mockResolvedValueOnce({ ...prepared, markdown: original })
+    await controller.checkForExternalUpdate(() => true)
+
+    expect(mockedCommitDocumentReload).toHaveBeenCalledExactlyOnceWith(prepared.opId)
+    expect(port.replaceMarkdown).not.toHaveBeenCalled()
+    expect(controller.getState().sessionId).toBe('session-2')
+  })
+
+  it.each([
+    [{ kind: 'superseded', opId: prepared.opId }, 'idle'],
+    [new Error('commit response lost'), 'recovery-error'],
+  ] as const)('rolls the editor back on a rejected commit %#', async (error, transitionState) => {
+    const { controller, port } = makeOpenDocument()
+    mockedPrepareDocumentReload.mockResolvedValueOnce(prepared)
+    mockedCommitDocumentReload.mockRejectedValueOnce(error)
+
+    await controller.checkForExternalUpdate(() => true)
+
+    expect(port.getMarkdown()).toEqual({ ok: true, markdown: original })
+    expect(controller.getState()).toMatchObject({ sessionId: 'session-1', transitionState })
+    expect(port.setEditable).toHaveBeenLastCalledWith(transitionState === 'idle')
+  })
+})
 
 describe('DocumentLifecycleController foundation', () => {
   it('starts in the exact frozen initial state', () => {

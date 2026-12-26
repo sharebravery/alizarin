@@ -727,7 +727,7 @@ function App() {
   // state only (sidebarOpen / sidebarView).
   const [outlinePort, setOutlinePort] = useState<OutlinePort | null>(null)
   const [mode, setMode] = useState<'wysiwyg' | 'source'>('wysiwyg')
-  const [switching, setSwitching] = useState(false)
+  const switchingModeRef = useRef(false)
   const [sourceModeNotice, setSourceModeNotice] = useState<boolean>(false)
   const [outputError, setOutputError] = useState<'print' | 'export' | null>(null)
   const printSurfaceRef = useRef<HTMLDivElement>(null)
@@ -965,6 +965,45 @@ function App() {
   const blockingDialogOpenRef = useRef(blockingDialogOpen)
   blockingDialogOpenRef.current = blockingDialogOpen
 
+  useEffect(() => {
+    let focusGeneration = 0
+
+    function onWindowBlur(event: FocusEvent) {
+      if (event.target === window) focusGeneration += 1
+    }
+
+    function onWindowFocus(event: FocusEvent) {
+      if (event.target !== window) return
+      const controller = controllerRef.current
+      const host = editorHostRef.current
+      const delegate = host?.getActiveDelegate()
+      if (!controller || !host || !delegate) return
+
+      const generation = focusGeneration
+      const canInteract = () =>
+        focusGeneration === generation &&
+        controllerRef.current === controller &&
+        editorHostRef.current === host &&
+        host.getActiveDelegate() === delegate &&
+        isReadyRef.current &&
+        quitAttemptRef.current === null &&
+        !blockingDialogOpenRef.current &&
+        !switchingModeRef.current
+
+      void controller.checkForExternalUpdate(canInteract).catch((error: unknown) => {
+        console.error('Could not check for an external document change', error)
+      })
+    }
+
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('focus', onWindowFocus)
+    return () => {
+      focusGeneration += 1
+      window.removeEventListener('blur', onWindowBlur)
+      window.removeEventListener('focus', onWindowFocus)
+    }
+  }, [])
+
   handleSearchDestinationRef.current = async (target, sessionId, operation) => {
     const identity = identityRef.current
     if (!identity || target.instance.label !== identity.label ||
@@ -1120,10 +1159,10 @@ function App() {
     if (host === null || !host.getExternalEditable() || host.isDestroyed()) {
       return
     }
-    if (switching) {
+    if (switchingModeRef.current) {
       return
     }
-    setSwitching(true)
+    switchingModeRef.current = true
     try {
       const outcome = await editorPaneRef.current?.toggleMode()
       if (outcome && outcome.ok) {
@@ -1131,9 +1170,9 @@ function App() {
         setSourceModeNotice(false)
       }
     } finally {
-      setSwitching(false)
+      switchingModeRef.current = false
     }
-  }, [switching])
+  }, [])
 
   const refreshRecoveryCandidates = useCallback(async () => {
     try {
