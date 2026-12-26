@@ -76,6 +76,7 @@ describe('Writing flow in the desktop app', () => {
     await editor.click()
     const input = await search('files', '双语')
     const rows = await waitForSearchRows(2)
+    assert.equal(await $('[data-testid="directory-search-status"]').getText(), '2 files')
     const copies = [await rows[0].getText(), await rows[1].getText()]
     assert.ok(copies.some((copy) => copy.includes('Archive')))
     assert.ok(copies.some((copy) => copy.includes('Drafts')))
@@ -99,6 +100,7 @@ describe('Writing flow in the desktop app', () => {
   it('opens the exact full-text hit and discards a result from a changed directory', async () => {
     await search('contents', '雨后 insight')
     const matches = await waitForSearchRows(2)
+    assert.equal(await $('[data-testid="directory-search-status"]').getText(), '2 matches')
     assert.match(await matches[0].getText(), /2:|3:/)
     await matches[0].click()
     await waitForName(sharedName)

@@ -18,7 +18,7 @@
  * Instead the adapter installs one first-party ProseMirror observer plugin
  * (the sanctioned extension seam, ARCHITECTURE.md §7 "future first-party
  * Milkdown plugins") whose `view.update` fires *synchronously* during
- * `view.dispatch` inside `replaceAll`. That makes `try/finally` suppression
+ * the editor state update. That makes `try/finally` suppression
  * work exactly as specified: the flag is set before the dispatch, seen by the
  * synchronous `update`, and cleared in `finally`. The observer also fires only
  * when `prevState.doc` differs from the new doc, so selection/metadata-only
@@ -27,12 +27,13 @@
  */
 
 import type { Editor } from '@milkdown/kit/core'
-import { EditorStatus, editorViewCtx } from '@milkdown/kit/core'
-import { $prose, getMarkdown, replaceAll } from '@milkdown/kit/utils'
+import { EditorStatus, editorStateOptionsCtx, editorViewCtx, parserCtx, prosePluginsCtx, schemaCtx } from '@milkdown/kit/core'
+import { $prose, getMarkdown } from '@milkdown/kit/utils'
 import { Fragment, Slice } from '@milkdown/kit/prose/model'
 import { historyProviderPlugin } from '@milkdown/kit/plugin/history'
-import { Plugin, PluginKey, Selection } from '@milkdown/kit/prose/state'
+import { EditorState, Plugin, PluginKey, Selection } from '@milkdown/kit/prose/state'
 import { closeHistory } from '@milkdown/kit/prose/history'
+import { getSearchState, setSearchState } from 'prosemirror-search'
 import { imageRangeTouched, type ImageAnchor, type ImageInsertionRange, type InsertionPoint } from './image-import'
 import type { MilkdownPlugin } from '@milkdown/kit/ctx'
 import type { DocumentPort, EditorReadResult, EditorResult, ImageLinkEdit, Unsubscribe } from './types'
@@ -293,15 +294,23 @@ export class MilkdownDocumentPort implements DocumentPort {
     }
     this.suppressing = true
     try {
-      // flush=true replaces the whole EditorState instead of dispatching a
-      // transaction, so the previous document's history is NOT kept: undo can
-      // never restore the pre-replacement document. `replaceMarkdown()` serves
-      // New/Open/Switch/rollback identity transitions, and a user must not be
-      // able to undo back into a different document (PRD §6). The Editor itself
-      // is not recreated. `view.updateState` still runs the observer's `update`
-      // synchronously inside this call, so the suppression flag below covers it
-      // exactly like the transaction path.
-      this.editor.action(replaceAll(markdown, true))
+      // Build fresh history and restore the query before publishing either
+      // to the live view. Undo cannot reach the previous document (PRD §6).
+      const replaced = this.editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        const doc = ctx.get(parserCtx)(markdown)
+        if (!doc) return false
+        const query = getSearchState(view.state)?.query
+        const options = ctx.get(editorStateOptionsCtx)({
+          schema: ctx.get(schemaCtx),
+          doc,
+          plugins: ctx.get(prosePluginsCtx),
+        })
+        const state = EditorState.create(options)
+        view.updateState(query?.valid ? state.apply(setSearchState(state.tr, query)) : state)
+        return true
+      })
+      if (!replaced) return { ok: false, message: 'could not parse Markdown' }
       this.resetImagePreviews?.()
       return { ok: true }
     } catch (error) {

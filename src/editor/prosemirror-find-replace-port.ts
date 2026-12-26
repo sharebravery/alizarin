@@ -16,30 +16,74 @@
  * changes through ProseMirror transactions, triggering existing `onUserEdit`.
  */
 
-import { TextSelection } from '@milkdown/kit/prose/state'
+import { Plugin, TextSelection } from '@milkdown/kit/prose/state'
+import type { EditorView } from '@milkdown/kit/prose/view'
 import { matchesContext, type LiteralMatchContext } from './match-context'
 import type { Editor } from '@milkdown/kit/core'
 import { EditorStatus, editorViewCtx } from '@milkdown/kit/core'
+import { $prose } from '@milkdown/kit/utils'
 import {
   findNext as pmFindNext,
   findPrev as pmFindPrev,
+  getMatchHighlights,
   getSearchState,
   replaceAll as pmReplaceAll,
   replaceCurrent as pmReplaceCurrent,
   SearchQuery,
   setSearchState,
 } from 'prosemirror-search'
-import type { EditorResult, FindReplacePort, FindReplaceResult } from './types'
+import type { EditorResult, FindReplacePort, FindReplaceResult, Unsubscribe } from './types'
 
 export class ProseMirrorFindReplacePort implements FindReplacePort {
   private editor: Editor | null = null
   private destroyed = false
-  private currentQuery = ''
-  private currentReplacement = ''
+  private matchCount = 0
+  private readonly matchCountListeners = new Set<() => void>()
+
+  constructor(private readonly getScrollContainer?: () => HTMLElement | null) {}
 
   /** Bind the adapter to its Milkdown Editor. Called once during construction. */
   attach(editor: Editor): void {
     this.editor = editor
+  }
+
+  getMatchCount(): number {
+    return this.matchCount
+  }
+
+  onMatchCountChange(listener: () => void): Unsubscribe {
+    this.matchCountListeners.add(listener)
+    return () => { this.matchCountListeners.delete(listener) }
+  }
+
+  matchCountPlugin() {
+    return $prose(() => new Plugin({
+      view: (view) => {
+        this.updateMatchCount(view)
+        return {
+          update: (view, previous) => {
+            if (previous.doc !== view.state.doc ||
+                getSearchState(previous)?.query.search !== getSearchState(view.state)?.query.search) {
+              this.updateMatchCount(view)
+            }
+          },
+        }
+      },
+    }))
+  }
+
+  private updateMatchCount(view: EditorView): void {
+    if (this.destroyed) return
+    const count = getMatchHighlights(view.state).find().length
+    if (count === this.matchCount) return
+    this.matchCount = count
+    for (const listener of this.matchCountListeners) {
+      try {
+        listener()
+      } catch {
+        /* A subscriber fault must leave the editor usable. */
+      }
+    }
   }
 
   setQuery(query: string, replacement: string): EditorResult {
@@ -47,8 +91,6 @@ export class ProseMirrorFindReplacePort implements FindReplacePort {
       return { ok: false, message: 'editor unavailable' }
     }
     try {
-      this.currentQuery = query
-      this.currentReplacement = replacement
       const searchQuery = new SearchQuery({
         search: query,
         replace: replacement,
@@ -96,19 +138,45 @@ export class ProseMirrorFindReplacePort implements FindReplacePort {
       }
       if (!unique || view.state !== state) return false
       view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, unique.from, unique.to)).scrollIntoView())
+      this.revealUnfocusedSelection(view)
       return true
     })
   }
 
   findNext(): FindReplaceResult {
+    return this.find('next')
+  }
+
+  findPrevious(): FindReplaceResult {
+    return this.find('previous')
+  }
+
+  private find(direction: 'next' | 'previous'): FindReplaceResult {
     if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
       return { ok: false, message: 'editor unavailable' }
     }
     try {
-      let found = false
-      this.editor.action((ctx) => {
+      const found = this.editor.action((ctx) => {
         const view = ctx.get(editorViewCtx)
-        found = pmFindNext(view.state, view.dispatch, view)
+        const command = direction === 'next' ? pmFindNext : pmFindPrev
+        if (!command(view.state, view.dispatch, view)) {
+          // Native wrapping searches either side of the selection, so a
+          // match crossing the caret can be absent from both ranges.
+          const { state } = view
+          const search = getSearchState(state)
+          if (!search?.query.valid) return false
+          const range = search.range ?? { from: 0, to: state.doc.content.size }
+          const match = direction === 'next'
+            ? search.query.findNext(state, range.from, range.to)
+            : search.query.findPrev(state, range.to, range.from)
+          if (!match) return false
+          const selection = TextSelection.create(state.doc, match.from, match.to)
+          if (!selection.eq(state.selection)) {
+            view.dispatch(state.tr.setSelection(selection).scrollIntoView())
+          }
+        }
+        this.revealUnfocusedSelection(view)
+        return true
       })
       return { ok: true, found }
     } catch (error) {
@@ -119,22 +187,16 @@ export class ProseMirrorFindReplacePort implements FindReplacePort {
     }
   }
 
-  findPrevious(): FindReplaceResult {
-    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
-      return { ok: false, message: 'editor unavailable' }
-    }
-    try {
-      let found = false
-      this.editor.action((ctx) => {
-        const view = ctx.get(editorViewCtx)
-        found = pmFindPrev(view.state, view.dispatch, view)
-      })
-      return { ok: true, found }
-    } catch (error) {
-      return {
-        ok: false,
-        message: error instanceof Error ? error.message : String(error),
-      }
+  private revealUnfocusedSelection(view: EditorView): void {
+    // The native search command scrolls its DOM selection only when that
+    // selection belongs to the editor. The Find input keeps keyboard focus.
+    if (view.hasFocus()) return
+    const container = this.getScrollContainer?.()
+    if (!container) return
+    const { top, bottom } = container.getBoundingClientRect()
+    const match = view.coordsAtPos(view.state.selection.from)
+    if (match.top < top || match.bottom > bottom) {
+      container.scrollTop += (match.top + match.bottom - top - bottom) / 2
     }
   }
 
@@ -197,32 +259,7 @@ export class ProseMirrorFindReplacePort implements FindReplacePort {
   }
 
   clear(): EditorResult {
-    if (!this.editor || this.destroyed || this.editor.status !== EditorStatus.Created) {
-      return { ok: false, message: 'editor unavailable' }
-    }
-    try {
-      this.currentQuery = ''
-      this.currentReplacement = ''
-      const emptyQuery = new SearchQuery({
-        search: '',
-        replace: '',
-        caseSensitive: false,
-        literal: true,
-        regexp: false,
-        wholeWord: false,
-      })
-      this.editor.action((ctx) => {
-        const view = ctx.get(editorViewCtx)
-        const tr = setSearchState(view.state.tr, emptyQuery)
-        view.dispatch(tr)
-      })
-      return { ok: true }
-    } catch (error) {
-      return {
-        ok: false,
-        message: error instanceof Error ? error.message : String(error),
-      }
-    }
+    return this.setQuery('', '')
   }
 
   /**
@@ -232,7 +269,7 @@ export class ProseMirrorFindReplacePort implements FindReplacePort {
     if (this.destroyed) return
     this.destroyed = true
     this.editor = null
-    this.currentQuery = ''
-    this.currentReplacement = ''
+    this.matchCount = 0
+    this.matchCountListeners.clear()
   }
 }

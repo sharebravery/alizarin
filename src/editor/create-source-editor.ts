@@ -105,6 +105,7 @@ export function createSourceEditor(
   const port = new CodeMirrorDocumentPort()
   const outline = new CodeMirrorOutlinePort()
   const findReplace = new CodeMirrorFindReplacePort()
+  const searchPresentation = findReplace.searchPresentation()
   const initialEditable = options.editable ?? true
 
   const extensionsFactory: ExtensionsFactory = (editable: boolean): Extension[] => [
@@ -115,6 +116,7 @@ export function createSourceEditor(
     EditorView.lineWrapping,
     sourceTheme,
     search(),
+    searchPresentation,
     port.getEditableCompartment().of([
       EditorView.editable.of(editable),
       EditorState.readOnly.of(!editable),

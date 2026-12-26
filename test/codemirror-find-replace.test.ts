@@ -6,6 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { searchPanelOpen } from '@codemirror/search'
 import {
   CodeMirrorFindReplacePort,
   createSourceEditor,
@@ -26,6 +27,42 @@ describe('CodeMirrorFindReplacePort', () => {
     handle?.destroy()
     handle = null
     container.remove()
+  })
+
+  it('counts and highlights source matches in the shared bar without opening the native panel', () => {
+    handle = createSourceEditor(container, { defaultValue: '# Target\n\n**target**' })
+    const { view, port, findReplace } = handle
+    const counts: number[] = []
+    const stop = findReplace.onMatchCountChange(() => counts.push(findReplace.getMatchCount()))
+
+    findReplace.setQuery('target', 'updated')
+    expect(counts).toEqual([2])
+    expect(searchPanelOpen(view.state)).toBe(false)
+    expect(container.querySelectorAll('.cm-searchMatch')).toHaveLength(2)
+    expect(findReplace.findNext()).toEqual({ ok: true, found: true })
+    expect(container.querySelectorAll('.cm-searchMatch-selected')).toHaveLength(1)
+
+    port.replaceMarkdown('Other target text and another TARGET.')
+    expect(counts).toEqual([2])
+    expect(container.querySelectorAll('.cm-searchMatch')).toHaveLength(2)
+
+    view.dispatch({ changes: { from: view.state.doc.length, insert: ' More target.' } })
+    expect(counts).toEqual([2, 3])
+    expect(findReplace.replaceAll()).toEqual({ ok: true, found: true })
+    expect(counts).toEqual([2, 3, 0])
+    expect(container.querySelectorAll('.cm-searchMatch')).toHaveLength(0)
+    stop()
+  })
+
+  it.each(['findNext', 'findPrevious'] as const)('%s wraps to a sole match containing the caret', (navigate) => {
+    handle = createSourceEditor(container, { defaultValue: 'one target here' })
+    const { view, findReplace } = handle
+    view.dispatch({ selection: { anchor: 7 } })
+    findReplace.setQuery('target', '')
+
+    expect(findReplace[navigate]()).toEqual({ ok: true, found: true })
+    expect(view.state.selection.main.from).toBe(4)
+    expect(view.state.selection.main.to).toBe(10)
   })
 
   it('exposes findReplace on handle and fires onFindReplaceReady', () => {

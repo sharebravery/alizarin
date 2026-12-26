@@ -15,6 +15,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { editorViewCtx } from '@milkdown/kit/core'
+import { TextSelection } from '@milkdown/kit/prose/state'
 import { getMatchHighlights } from 'prosemirror-search'
 import {
   createEditor,
@@ -100,6 +101,27 @@ describe('ProseMirrorFindReplacePort', () => {
     expect(typeof handle.findReplace.replaceCurrent).toBe('function')
     expect(typeof handle.findReplace.replaceAll).toBe('function')
     expect(typeof handle.findReplace.clear).toBe('function')
+  })
+
+  it('counts rendered matches and retains the query when the document is replaced', () => {
+    port.replaceMarkdown('# Target\n\nA **target** here.')
+    const counts: number[] = []
+    const stop = findReplace.onMatchCountChange(() => counts.push(findReplace.getMatchCount()))
+
+    findReplace.setQuery('target', 'updated')
+    expect(findReplace.getMatchCount()).toBe(2)
+    expect(findReplace.findNext()).toEqual({ ok: true, found: true })
+
+    port.replaceMarkdown('Other target text and another TARGET.')
+    expect(counts).toEqual([2])
+    expect(findReplace.findNext()).toEqual({ ok: true, found: true })
+
+    port.replaceMarkdown('One target in this document.')
+    expect(counts).toEqual([2, 1])
+    expect(findReplace.replaceAll()).toEqual({ ok: true, found: true })
+    expect(counts).toEqual([2, 1, 0])
+    expect(port.getMarkdown()).toMatchObject({ markdown: expect.stringContaining('One updated') })
+    stop()
   })
 
   it('setQuery sets query and replacement without firing onUserEdit', () => {
@@ -197,6 +219,19 @@ describe('ProseMirrorFindReplacePort', () => {
       expect(editCount).toBe(0)
     } finally {
       unsub()
+    }
+  })
+
+  it('wraps in both directions when the caret is inside the only match', () => {
+    port.replaceMarkdown('target')
+    findReplace.setQuery('target', '')
+    const view = viewOf(handle)
+
+    for (const method of ['findNext', 'findPrevious'] as const) {
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3)))
+      expect(findReplace[method]()).toEqual({ ok: true, found: true })
+      const { from, to } = view.state.selection
+      expect(view.state.doc.textBetween(from, to)).toBe('target')
     }
   })
 

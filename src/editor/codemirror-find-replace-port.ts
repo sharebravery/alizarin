@@ -12,14 +12,42 @@
  */
 
 import { matchesContext, type LiteralMatchContext } from './match-context'
-import { SearchQuery, setSearchQuery } from '@codemirror/search'
-import { EditorView } from '@codemirror/view'
-import type { EditorResult, FindReplacePort, FindReplaceResult } from './types'
+import { getSearchQuery, SearchQuery, setSearchQuery } from '@codemirror/search'
+import type { EditorState } from '@codemirror/state'
+import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
+import type { EditorResult, FindReplacePort, FindReplaceResult, Unsubscribe } from './types'
+
+const matchMark = Decoration.mark({ class: 'cm-searchMatch' })
+const activeMatchMark = Decoration.mark({ class: 'cm-searchMatch cm-searchMatch-selected' })
+
+function visibleMatches(view: EditorView, query: SearchQuery) {
+  if (!query.valid) return Decoration.none
+  const { state } = view
+  const matches = []
+  let lastEnd = 0
+  for (const { from, to } of view.visibleRanges) {
+    const start = Math.max(lastEnd, from - query.search.length)
+    const end = Math.min(state.doc.length, to + query.search.length)
+    if (start >= end) continue
+
+    const cursor = query.getCursor(state, start, end)
+    for (let step = cursor.next(); !step.done; step = cursor.next()) {
+      const match = step.value
+      if (match.to <= from || match.from >= to) continue
+      const active = state.selection.ranges.some((range) =>
+        range.from === match.from && range.to === match.to)
+      matches.push((active ? activeMatchMark : matchMark).range(match.from, match.to))
+      lastEnd = match.to
+    }
+  }
+  return Decoration.set(matches)
+}
 
 export class CodeMirrorFindReplacePort implements FindReplacePort {
   private view: EditorView | null = null
   private destroyed = false
-  private currentQuery: SearchQuery | null = null
+  private matchCount = 0
+  private readonly matchCountListeners = new Set<() => void>()
 
   /**
    * Bind the adapter to its CodeMirror EditorView.
@@ -27,6 +55,56 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
    */
   attach(view: EditorView): void {
     this.view = view
+  }
+
+  getMatchCount(): number {
+    return this.matchCount
+  }
+
+  onMatchCountChange(listener: () => void): Unsubscribe {
+    this.matchCountListeners.add(listener)
+    return () => { this.matchCountListeners.delete(listener) }
+  }
+
+  /** CodeMirror's built-in marks are tied to its panel. Render marks for our bar. */
+  searchPresentation() {
+    const port = this
+    return ViewPlugin.fromClass(class {
+      decorations
+
+      constructor(view: EditorView) {
+        const query = getSearchQuery(view.state)
+        port.updateMatchCount(view.state, query)
+        this.decorations = visibleMatches(view, query)
+      }
+
+      update(update: ViewUpdate) {
+        const query = getSearchQuery(update.state)
+        const changed = update.docChanged || query.search !== getSearchQuery(update.startState).search
+        if (changed) port.updateMatchCount(update.state, query)
+        if (changed || update.viewportChanged || update.selectionSet) {
+          this.decorations = visibleMatches(update.view, query)
+        }
+      }
+    }, { decorations: (plugin) => plugin.decorations })
+  }
+
+  private updateMatchCount(state: EditorState, query: SearchQuery): void {
+    if (this.destroyed) return
+    let count = 0
+    if (query.valid) {
+      const cursor = query.getCursor(state)
+      while (!cursor.next().done) count += 1
+    }
+    if (count === this.matchCount) return
+    this.matchCount = count
+    for (const listener of this.matchCountListeners) {
+      try {
+        listener()
+      } catch {
+        /* A subscriber fault must leave the editor usable. */
+      }
+    }
   }
 
   /**
@@ -48,7 +126,6 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
         wholeWord: false,
       })
 
-      this.currentQuery = searchQuery
       this.view.dispatch({
         effects: setSearchQuery.of(searchQuery),
       })
@@ -91,7 +168,8 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
       return { ok: false, message: 'editor unavailable' }
     }
 
-    if (!this.currentQuery || !this.currentQuery.valid || !this.currentQuery.search) {
+    const query = getSearchQuery(this.view.state)
+    if (!query.valid) {
       return { ok: true, found: false }
     }
 
@@ -101,13 +179,18 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
       const docLength = state.doc.length
 
       // Search from selection head to end of document
-      let cursor = this.currentQuery.getCursor(state, head, docLength)
+      let cursor = query.getCursor(state, head, docLength)
       let match = cursor.next()
 
       // Wrap around from start to head if not found
       if (match.done) {
-        cursor = this.currentQuery.getCursor(state, 0, head)
+        cursor = query.getCursor(state, 0, head)
         match = cursor.next()
+      }
+
+      // The caret can split the only match across the two ranges.
+      if (match.done) {
+        match = query.getCursor(state).next()
       }
 
       if (match.done) {
@@ -138,7 +221,8 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
       return { ok: false, message: 'editor unavailable' }
     }
 
-    if (!this.currentQuery || !this.currentQuery.valid || !this.currentQuery.search) {
+    const query = getSearchQuery(this.view.state)
+    if (!query.valid) {
       return { ok: true, found: false }
     }
 
@@ -146,24 +230,15 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
       const state = this.view.state
       const from = state.selection.main.from
 
-      // Search backward before current selection `from`
-      let cursor = this.currentQuery.getCursor(state, 0, from)
       let lastMatch: { from: number; to: number } | null = null
-
-      while (true) {
-        const step = cursor.next()
-        if (step.done) break
-        lastMatch = { from: step.value.from, to: step.value.to }
-      }
-
-      // Wrap around to end of document if no match before `from`
-      if (!lastMatch) {
-        cursor = this.currentQuery.getCursor(state, from, state.doc.length)
-        while (true) {
-          const step = cursor.next()
-          if (step.done) break
+      // Search backward to the start, then wrap to the end. The final range
+      // also covers a match split by the caret.
+      for (const [start, end] of [[0, from], [from, state.doc.length], [0, state.doc.length]]) {
+        const cursor = query.getCursor(state, start, end)
+        for (let step = cursor.next(); !step.done; step = cursor.next()) {
           lastMatch = { from: step.value.from, to: step.value.to }
         }
+        if (lastMatch) break
       }
 
       if (!lastMatch) {
@@ -196,20 +271,21 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
       return { ok: false, message: 'editor unavailable' }
     }
 
-    if (!this.currentQuery || !this.currentQuery.valid || !this.currentQuery.search) {
+    const query = getSearchQuery(this.view.state)
+    if (!query.valid) {
       return { ok: true, found: false }
     }
 
     try {
       const state = this.view.state
       const { from, to } = state.selection.main
-      const replacement = this.currentQuery.replace
+      const replacement = query.replace
 
       // Check if current selection matches query
       let isCurrentMatch = false
       if (from < to) {
         const selectedText = state.sliceDoc(from, to)
-        if (selectedText.toLowerCase() === this.currentQuery.search.toLowerCase()) {
+        if (selectedText.toLowerCase() === query.search.toLowerCase()) {
           isCurrentMatch = true
         }
       }
@@ -229,11 +305,11 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
       const head = state.selection.main.head
       const docLength = state.doc.length
 
-      let cursor = this.currentQuery.getCursor(state, head, docLength)
+      let cursor = query.getCursor(state, head, docLength)
       let match = cursor.next()
 
       if (match.done) {
-        cursor = this.currentQuery.getCursor(state, 0, head)
+        cursor = query.getCursor(state, 0, head)
         match = cursor.next()
       }
 
@@ -270,15 +346,16 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
       return { ok: false, message: 'editor unavailable' }
     }
 
-    if (!this.currentQuery || !this.currentQuery.valid || !this.currentQuery.search) {
+    const query = getSearchQuery(this.view.state)
+    if (!query.valid) {
       return { ok: true, found: false }
     }
 
     try {
       const state = this.view.state
-      const cursor = this.currentQuery.getCursor(state, 0, state.doc.length)
+      const cursor = query.getCursor(state, 0, state.doc.length)
       const changes: Array<{ from: number; to: number; insert: string }> = []
-      const replacement = this.currentQuery.replace
+      const replacement = query.replace
 
       while (true) {
         const step = cursor.next()
@@ -312,31 +389,7 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
    * Clear active query and match highlights.
    */
   clear(): EditorResult {
-    if (!this.view || this.destroyed) {
-      return { ok: false, message: 'editor unavailable' }
-    }
-
-    try {
-      const emptyQuery = new SearchQuery({
-        search: '',
-        replace: '',
-        caseSensitive: false,
-        literal: true,
-        regexp: false,
-        wholeWord: false,
-      })
-
-      this.currentQuery = null
-      this.view.dispatch({
-        effects: setSearchQuery.of(emptyQuery),
-      })
-      return { ok: true }
-    } catch (error) {
-      return {
-        ok: false,
-        message: error instanceof Error ? error.message : String(error),
-      }
-    }
+    return this.setQuery('', '')
   }
 
   /**
@@ -345,7 +398,8 @@ export class CodeMirrorFindReplacePort implements FindReplacePort {
   destroy(): void {
     if (this.destroyed) return
     this.destroyed = true
-    this.currentQuery = null
+    this.matchCount = 0
+    this.matchCountListeners.clear()
     this.view = null
   }
 }
